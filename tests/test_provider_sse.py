@@ -1,6 +1,7 @@
 import asyncio
 
 import httpx
+import pytest
 
 from letitcook.providers import _http
 from letitcook.providers.base import Message
@@ -51,7 +52,6 @@ def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
 
 
 def test_lost_event_cannot_turn_two_fragments_into_a_command(monkeypatch):
-    import pytest
     from letitcook.providers.base import ProviderError
 
     body = (
@@ -84,3 +84,62 @@ def test_held_open_stream_never_blocks_after_its_terminal_event(monkeypatch):
 
     allow_end = asyncio.Event()
     asyncio.run(check())
+
+
+def run_planner(monkeypatch, body, stop=False):
+    from test_brain import make
+
+    brain, _, backend, _ = make("", verify_done=False)
+    brain.provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        if stop:
+            brain.killswitch.trigger("user stop")
+        return httpx.Response(200, text=body)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            return await brain.run("Read the label")
+
+    result = asyncio.run(run())
+    assert len(requests) == 1 and b"data:image/" in requests[0].content
+    assert not backend.posted
+    return result
+
+
+@pytest.mark.parametrize(
+    "body,problem",
+    [
+        (": keepalive\n\n", "no stream events"),
+        ("<html>login</html>", "no stream events"),
+        ('{"choices":[{"message":{"content":"hello"}}]}', "no stream events"),
+        ("data: [DONE]", "no text"),
+        ('data: {"choices":[], "usage":{"prompt_tokens":7}}', "no text"),
+        ('data: {"choices":[{"delta":{"role":"assistant"}}]}', "no text"),
+        ('data: {"choices":[{"delta":{"content":"   "}}]}', "no text"),
+        ('data: {"choices":[{"delta":{},"finish_reason":"length"}]}', "incomplete"),
+    ],
+)
+def test_empty_planner_does_not_resend_the_screen(monkeypatch, body, problem):
+    result = run_planner(monkeypatch, body)
+    assert result.status == "error" and result.failed_model == "openai-compatible:test"
+    assert problem in result.error and not result.commands
+
+
+def test_stop_before_first_token_preserves_user_stop(monkeypatch):
+    result = run_planner(monkeypatch, "data: [DONE]", stop=True)
+    assert result.status == "stopped" and result.summary == "user stop" and not result.failed_model
+
+
+def test_blank_tokens_can_precede_a_real_plan(monkeypatch):
+    body = (
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":" \\n"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"done \\"ready\\""}}]}\n\n'
+        'data: {"choices":[],"usage":{"prompt_tokens":7}}\n\ndata: [DONE]'
+    )
+    result = run_planner(monkeypatch, body)
+    assert result.status == "done" and result.summary == "ready" and result.commands == 1

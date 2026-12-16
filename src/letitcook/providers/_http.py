@@ -119,7 +119,9 @@ async def _sse_data(lines) -> AsyncIterator[str | None]:
             data = line[5:].strip()
             if data == "[DONE]":
                 await _finish_stream(lines)
-                break
+                yield None  # finish any multiline event before the terminator
+                yield data
+                return
             if data:
                 yield data
     yield None
@@ -152,6 +154,8 @@ async def sse_json(
         lines = resp.aiter_lines()
         seen = False
         async for data in _sse_data(lines):
+            if data == "[DONE]":
+                return
             if data is None:
                 if not pending:
                     continue

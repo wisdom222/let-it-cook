@@ -42,7 +42,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, unreadable_reply
+from ..providers.base import Message, Provider, ProviderError, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -1745,7 +1745,6 @@ class Brain:
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
-        text_parts: list[str] = []
 
         done_queued = False
 
@@ -1806,7 +1805,6 @@ class Brain:
                     break
                 if not chunk:
                     continue
-                text_parts.append(chunk)
                 if line_start is None and chunk.strip():
                     line_start = now
                 if "\n" in chunk:
@@ -1821,6 +1819,8 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif not guard.text.strip() and not self._stopping():
+                    raise ProviderError("the planner returned no text")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
@@ -1857,7 +1857,7 @@ class Brain:
             "turn_done",
             turn=turn,
             commands=n_cmds,
-            text="".join(text_parts),
+            text=guard.text,
             prose=parser.prose[-5:],
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
