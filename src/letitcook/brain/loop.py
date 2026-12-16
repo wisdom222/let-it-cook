@@ -426,9 +426,9 @@ class Brain:
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
-        self.hints: list[str] = []
-        # Hints that go to the model but stay out of run logs (the user's memory).
-        self.private_hints: list[str] = []
+        self.public_hints: list[str] = []
+        self.recall: Callable[[], list[str]] | None = None
+        self.handoff = ""
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -481,6 +481,18 @@ class Brain:
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
+    @property
+    def private_hints(self) -> list[str]:
+        # Recheck live consent and expiry when assembling each request.
+        hints = self.recall() if self.recall else []
+        if self.handoff:
+            hints.append(self.handoff)
+        return hints
+
+    @property
+    def hints(self) -> list[str]:
+        return self.public_hints + self.private_hints
+
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
@@ -583,7 +595,7 @@ class Brain:
                 labels.append((lbl, el))
         if len(labels) < 2:
             if labels:
-                self.hints.append(f"Element under the cursor: {labels[0][0]}")
+                self.public_hints.append(f"Element under the cursor: {labels[0][0]}")
             return
         answers = await self._decide(
             [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
@@ -596,7 +608,7 @@ class Brain:
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
-        self.hints.append(f"User most likely means: {answers[0].choice}{where}")
+        self.public_hints.append(f"User most likely means: {answers[0].choice}{where}")
         self.print(f"target -> {answers[0].choice}{where}")
 
     # ---------------------------------------------------------------- dispatch
@@ -1670,15 +1682,6 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{
-                **parts,
-                "hints": [h for h in self.hints if h not in self.private_hints],
-                "app_notes": None,
-                "pointed_px": None,
-            }
-        )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -1697,15 +1700,18 @@ class Brain:
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
-        self._log(
-            "turn",
-            turn=turn,
-            frame_seq=frame.seq,
-            frame_t=frame.t,
-            request_t=request_t,
-            context=logged,
-            elements=len(table) if table else 0,
-        )
+        if self.telemetry:
+            # Rebuild only for an enabled run log, using public inputs.
+            parts.update(hints=self.public_hints, app_notes=None, pointed_px=None)
+            self._log(
+                "turn",
+                turn=turn,
+                frame_seq=frame.seq,
+                frame_t=frame.t,
+                request_t=request_t,
+                context=build_context(**parts),
+                elements=len(table) if table else 0,
+            )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()

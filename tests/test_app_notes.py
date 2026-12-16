@@ -174,16 +174,24 @@ def test_the_model_sees_an_apps_notes_only_while_that_app_is_in_front(store):
     assert MAIL_NOTE not in second and "notes for" not in second  # the user switched to Notes
 
 
-def test_notes_reach_the_model_but_never_the_run_log(store):
+def test_notes_reach_the_model_but_never_the_run_log(store, tmp_path):
+    from letitcook.telemetry import Telemetry, read_run
+
     store.add("Mail", MAIL_NOTE)
     brain, provider, _, _ = make(['done "ok"\n'])
     brain.app_notes = store
     brain.frontmost_app = lambda: "Mail"
-    logged = []
-    brain._log = lambda type_, **fields: logged.append((type_, fields))
-    assert asyncio.run(brain.run("reply to Anna")).status == "done"
-    assert MAIL_NOTE in provider.calls[0]["messages"][1].content
-    assert logged and all(MAIL_NOTE not in json.dumps(f, default=str) for _, f in logged)
+    brain.telemetry = Telemetry(tmp_path, brain.clock)
+    brain.pointed = lambda _: (20, 10)
+    try:
+        assert asyncio.run(brain.run("reply to Anna")).status == "done"
+    finally:
+        brain.telemetry.close()
+    context = provider.calls[0]["messages"][1].content
+    assert MAIL_NOTE in context and "User pointed at" in context
+    log = read_run(brain.telemetry.path)
+    assert any("reply to Anna" in f["context"] for f in log if f["type"] == "turn")
+    assert MAIL_NOTE not in json.dumps(log) and "User pointed at" not in json.dumps(log)
 
 
 def test_no_store_or_unknown_app_means_no_notes(store):

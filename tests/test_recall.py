@@ -260,3 +260,54 @@ def test_clearing_or_correcting_while_a_reply_is_in_flight_forgets_the_late_resu
             assert [turn[0] for turn in session.history] == ["Explain weather alerts"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["clear", "correct", "expire", "legacy", "restart", "unchanged"])
+def test_planner_rechecks_personal_context_between_turns(tmp_path, monkeypatch, change):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.owner = True
+            seen = []
+            now = 1000
+            monkeypatch.setattr("letitcook.server.recall.time.time", lambda: now)
+            await sim.receive(
+                "memory.set", preferences=["Reply in French"], tasks=["Review invoices"], expires=[1050] * 2
+            )
+            s._history = [(s.clock.now(), s.mode, "List invoices", "reviewed earlier", True)]
+
+            class Planner(FakeProvider):
+                async def stream(self, messages, **kwargs):
+                    nonlocal now
+                    seen.append(messages[-1].content)
+                    if len(seen) == 1:
+                        if change == "clear":
+                            await sim.receive("memory.set", text="")
+                        elif change == "correct":
+                            await sim.receive("memory.set", preferences=["Reply in Polish"], tasks=[])
+                        elif change == "legacy":
+                            await sim.receive("memory.set", text="Reply in Polish")
+                        elif change == "restart":
+                            await sim.receive("memory.set", text="")
+                            await sim.receive("memory.set", preferences=["Reply in French"], tasks=[])
+                        elif change == "expire":
+                            now = 1050
+                            s._history[0] = (-5000, *s._history[0][1:])
+                        yield "inspect 0 0 24 20\n"
+                    else:
+                        yield 'done "ok"\n'
+
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: Planner())
+            result = await sim.ask("Summarize invoices")
+            assert result["state"] == "done" and len(seen) == 2
+            log = s.telemetry.path.read_text()
+            turns = [e["context"] for e in map(json.loads, log.splitlines()) if e["type"] == "turn"]
+            assert len(turns) == 2 and all("Summarize invoices" in c for c in turns)
+            for text in ("French", "Review invoices", "reviewed earlier"):
+                assert text in seen[0] and text not in log
+                assert (text in seen[1]) == (change == "unchanged")
+            assert "Polish" not in seen[1]  # only a new request can pick up a new preference
+
+    asyncio.run(run())

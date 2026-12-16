@@ -825,11 +825,12 @@ class Session:
                     self.memory = Recall(d)
                 else:
                     raise ValueError("memory snapshots require the built-in brain")
-                if not self.memory or (
-                    isinstance(previous, Recall)
-                    and isinstance(self.memory, Recall)
-                    and previous.preferences != self.memory.preferences
-                ):
+                # A normal task appends to the recent list. A different
+                # preference, changed legacy text or an explicit reset revokes
+                # context for the remainder of an active request.
+                before = previous.preferences if isinstance(previous, Recall) else previous
+                after = self.memory.preferences if isinstance(self.memory, Recall) else self.memory
+                if not self.memory or before != after:
                     self._history.clear()
                     self._skip_history = self.current is not None  # a late result cannot undo a clear or correction
             case "answer.insert":
@@ -987,30 +988,32 @@ class Session:
             ),
         )
         if planning and not self.local and self.mode == "background":
-            b.hints.append(BACKGROUND_HINT)
+            b.public_hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
-            b.hints.extend(self.draw_notes)
+            b.public_hints.extend(self.draw_notes)
             self.draw_notes = []
         # ax_focus (app text: a name and dialog text) is for the safety gate
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent", "pointer")}
         if state_hint:
-            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
-        context, earlier = self.memory, self.history if planning else []
+            b.public_hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+        if planning:
+            b.recall = lambda: self.recall(query, guide)
+        return b
+
+    def recall(self, query, guide):
+        if self.current is not None and self._skip_history:
+            return []  # cleared or corrected during this task
+        context, earlier = self.memory, self.history
         if guide and not context:
             context = GUIDE_CONTEXT
-        if planning and isinstance(context, Recall):
+        if isinstance(context, Recall):
             context, earlier = context.select(query, earlier)
-        if planning and context:
-            hint = memory_hint(context)
-            b.hints.append(hint)
-            b.private_hints.append(hint)  # in the prompt, never in the run log
+        hints = [memory_hint(context)] if context else []
         if earlier:
-            hint = history_hint(earlier)
-            b.hints.append(hint)
-            b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
-        return b
+            hints.append(history_hint(earlier))
+        return hints
 
     @property
     def history(self):
@@ -1209,8 +1212,7 @@ class Session:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True, query=routine.request)
-                            b.hints.append(hint)
-                            b.private_hints.append(hint)
+                            b.handoff = hint
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
