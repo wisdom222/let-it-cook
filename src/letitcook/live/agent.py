@@ -144,7 +144,8 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     a.frombytes(pcm[: len(pcm) // 2 * 2][:4800])  # first 100 ms is plenty
     if not a:
         return False
-    return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
+    samples = a[::4]
+    return math.sqrt(sum(x * x for x in samples) / len(samples)) / 32768 > threshold
 
 
 def diff_box(
@@ -268,6 +269,7 @@ class LiveAgent:
         # Spoken replies are opt-in: the model's voice goes to the client only
         # when it asked for it (live.start speak: true); transcripts always do.
         self.speak = speak
+        self._activity = asyncio.Event()
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -339,7 +341,10 @@ class LiveAgent:
                 return
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
-                self.last_voice_t = self.s.clock.now()
+                now = self.s.clock.now()
+                if now - self.last_voice_t >= 1.0:
+                    self._activity.set()
+                self.last_voice_t = now
             await self.backend.send_audio(pcm, 24000)
 
     def frame_gap(self) -> float:
@@ -364,9 +369,14 @@ class LiveAgent:
                 if f is not None and prev is not None and idle > self.keepalive_s:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
-            # Wait out the gap, but wake early when the user starts talking.
+            # Recheck the provider's rate cap when speech or a tool ends an idle gap.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
-                await asyncio.sleep(min(wait, 0.1))
+                self._activity.clear()
+                try:
+                    async with asyncio.timeout(wait):
+                        await self._activity.wait()
+                except TimeoutError:
+                    pass
             f = ring.visible()
             if f is None:
                 continue
@@ -484,6 +494,7 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        self._activity.set()
         handler = {
             "act": self.tool_act,
             "find": self.tool_find,

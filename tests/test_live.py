@@ -592,6 +592,61 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
     assert not acted
 
 
+@pytest.mark.parametrize("activity", ["voice", "tool"])
+def test_frame_gap_wakes_on_activity_and_reads_only_the_newest_frame(activity):
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"))
+        backend = FakeLiveBackend()
+        agent = LiveAgent(s, backend, None, None, idle_gap_s=30)
+        waiting = asyncio.Event()
+        sent = []
+        gap = agent.frame_gap
+
+        def frame_gap():
+            if sent:
+                if waiting.is_set():
+                    assert gap() < agent.idle_gap_s, "unnecessary wake during silence"
+                waiting.set()
+            return gap()
+
+        def push(n):
+            s.ring.push(Frame(jpeg(n, 48), n, 48, s.clock.now()))
+
+        async def send(frame, note=""):
+            sent.append(frame.width)
+            if len(sent) == 2:
+                raise StopAsyncIteration
+            push(80)
+            return True
+
+        agent.frame_gap = frame_gap
+        backend.send_frame = send
+        backend.max_fps = 25
+        push(64)
+        frames = asyncio.create_task(agent._frames())
+        audio = asyncio.create_task(agent._audio())
+        try:
+            await waiting.wait()
+            agent.feed_audio(bytes(1920))
+            await asyncio.sleep(0.16)
+            push(96)
+            if activity == "voice":
+                agent.feed_audio(b"\x00\x20" * 960)
+            else:
+                await agent._tool(LiveEvent("tool_call", name="unknown", call_id="fixture"))
+            with pytest.raises(StopAsyncIteration):
+                await frames
+            assert sent == [64, 96]
+            assert agent.metrics.frames_sent == 1
+        finally:
+            frames.cancel()
+            audio.cancel()
+            await asyncio.gather(frames, audio, return_exceptions=True)
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
         s, _ = local_session()
