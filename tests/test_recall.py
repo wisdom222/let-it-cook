@@ -184,6 +184,75 @@ def test_questions_about_calls_do_not_retrieve_a_personal_name():
     assert memory.select("What should you call me?", [])[0] == "Preference: Call me Ari"
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "我的名字是什么",
+        "你知道我的名字嗎",
+        "我叫什麼名字？",
+        "你应该怎么称呼我",
+        "请问我的名字是啥？",
+        "How should you address me?",
+        "Do you remember my name?",
+        "What's my name?",
+    ],
+)
+def test_explicit_name_question_only_gets_the_current_preference(question):
+    memory = Recall(dict(preferences=["请叫我小林", "I use Address Book"], tasks=["List names", "我叫了辆车"]))
+    assert memory.select(question, [("我叫了一辆车", "done", True), ("What is my name?", "old", True)]) == (
+        "Preference: 请叫我小林",
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "我叫外卖",
+        "我叫了辆车",
+        "不要透露我的名字",
+        "Do not tell them my name",
+        "Remove my name from Mail",
+        "Don't say how you should address me",
+        "我叫你打开文件",
+        "我叫他进来",
+        "Call me a cab",
+    ],
+)
+def test_incidental_and_negative_mentions_never_retrieve_names(phrase):
+    m = Recall(dict(preferences=["Call me Lin"], tasks=["Remove my name from Mail", "我叫什么"]))
+    assert m.select(phrase, [("What is my name?", "Lin", True)]) == ("", [])
+
+
+def test_repeat_does_not_replace_its_subject_or_jump_over_a_withheld_task(monkeypatch):
+    monkeypatch.setattr("letitcook.server.recall.time.time", lambda: 150)
+    for first in ["Do it again", "再来一次", "Continue"]:
+        m = Recall(dict(preferences=[], tasks=[first, "again", "Open Mail"], expires=[200, 200, 160]))
+        assert m.select(first, []) == ("Earlier request: Open Mail", [])
+        assert m.select("again", [("Explain calendar", "done", True)])[0] == ""
+        assert m.select(first, [("Open Calendar", "done", True), ("我叫什么？", "林", True)]) == ("", [])
+    for first in ["my password", "What is my name?", "type a private document"]:
+        m = Recall(dict(preferences=[], tasks=[first, "Open Mail"]))
+        assert m.select("continue", []) == ("", [])
+    expired = Recall(dict(preferences=[], tasks=["again", "Open Mail", "Open Calendar"], expires=[200, 120, 200]))
+    assert expired.select("continue", []) == ("", [])
+
+
+def test_only_shared_topic_words_justify_recall():
+    m = Recall(
+        dict(
+            preferences=["我喜欢浅色模式", "我喜欢深色模式"],
+            tasks=["查上周天气预报", "导出本周报表", "调整屏幕亮度", "Change microphone volume", "Find receipts"],
+        )
+    )
+    for text in ["查一下上周的对话", "调整光标大小", "Change the font", "Change the light", "导出选中的行"]:
+        assert m.select(text, []) == ("", [])
+    assert m.select("调整音量", [])[0] == "Earlier request: Change microphone volume"
+    assert m.select("提取上周報表", [])[0] == "Earlier request: 导出本周报表"
+    assert m.select("Locate a receipt", [])[0] == "Earlier request: Find receipts"
+    assert m.select("Dark mode settings", [])[0] == "Preference: 我喜欢深色模式"
+
+
 def test_guide_follows_up_without_leaking_other_topics_or_crossing_modes():
     from types import SimpleNamespace
 

@@ -350,6 +350,21 @@ extension CompanionTests {
 }
 
 extension CompanionTests {
+    @Test func nameQuestionsAndRequestsPreserveTheLastStatement() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let memory = MemoryStore(directory: dir)
+        try memory.record(task: "我的名字是小顾")
+        for question in ["我的名字是什么", "我的名字是什麼？", "我的名字是 谁", "我的名字是小王吗",
+                         "我叫了辆车", "請叫我起床", "Call me a cab", "My name is what?", "Call me Taylor?"] {
+            #expect(MemoryStore.statedPreference(in: question) == nil)
+            try memory.record(task: question)
+        }
+        #expect(MemoryStore(directory: dir).snapshot().preferences == ["我的名字是小顾"])
+        try memory.record(task: "My name is Jean-Luc")
+        #expect(memory.snapshot().preferences == ["My name is Jean-Luc"])
+    }
+
     @Test func multilingualCorrectionsReplaceOnlyTheMatchingKind() throws {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }

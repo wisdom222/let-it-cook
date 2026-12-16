@@ -98,7 +98,13 @@ Replaying all 12 search transcripts through the revised service stopped six with
 
 `make bench-memory` builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
 
-Across all queries, raw memory text averaged 16.2 bytes compared with 289 bytes when sending the whole sample. The local JSON snapshot with expiry times was 442 bytes. The planner receives the matching text in a separate prompt section. The byte comparison excludes prompt framing, prior conversation and the rest of the request. Actual token savings depend on the task.
+A second development check used 80 questions with eight preferences and nine earlier tasks. At 21f3dc7 it returned 36 of 41 intended records and 13 unwanted records. Eleven of 39 unrelated requests received context. Errors included mistaking “我叫外卖” for a name question and matching “调整音量” to an earlier brightness change. After adjusting topic and name rules, the same questions returned all 41 intended records and no others. These cases informed the changes. They do not estimate recall on unseen queries. The [regression tests](../tests/test_recall.py) include the privacy and ambiguity cases.
+
+A further 48 questions were written after those changes. The first run returned 23 of 25 expected records with two extra records. Before the changes it returned 21 with nine extra records. It missed “What name do I go by?” and “把这个偏好设置成暗色”. A disk usage report matched an expense report, and a tank's volume matched microphone volume. A later revision accepted the two paraphrases and required matching the subject of English phrases such as “a report of disk usage”. Rechecking this set returned all 25 expected records with no extras. All three sets have now informed the rules. These comparisons use synthetic requests and one expected record or none per question. They do not cover ranking multiple correct results.
+
+Run `.venv/bin/python scripts/bench_recall.py --sample development` for the 80 tuning cases and repeat with `--sample followup` for the additional 48. The script prints all differences and exits nonzero for any mismatch. [The fixture](../tests/fixtures/recall.json) contains only synthetic records.
+
+Across the 41 base queries, raw memory text averaged 16.2 bytes compared with 289 bytes when sending the whole sample. The local JSON snapshot with expiry times was 442 bytes. The planner receives the matching text in a separate prompt section. The byte comparison excludes prompt framing, prior conversation and the rest of the request. Actual token savings depend on the task.
 
 | Operation | Repetitions | p50 | p95 |
 |---|---:|---:|---:|

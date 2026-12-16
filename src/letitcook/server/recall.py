@@ -5,14 +5,16 @@ import time
 
 from ..redact import retainable, secret_values
 
-_WORDS = re.compile(r"行事曆|[^\W_一-鿿]{2,}|(?=([一-鿿]{2}))")
+_WORDS = re.compile(r"\b(?:dark|light) mode\b|行事曆|[^\W_一-鿿]{2,}|(?=([一-鿿]{2}))")
 _SKIP = frozenset(
     "to is in of by at on as an or be do go your me my our if all so we will would could should this has it "
     "the and for are you can please about open show find get use prefer like always that from "
     "what how with into want need tell help remember page again last previous check read search list look up mode "
+    "change adjust switch export set turn today tomorrow week month "
     "一个 一下 这个 这次 我想 请把 请问 现在 今天 帮忙 当前 如何 怎么 是否 可以 "
+    "导出 匯出 调整 調整 上周 本周 下周 这周 上週 本週 下週 這週 上月 本月 下月 屏幕 螢幕 "
     "打开 打開 请帮 帮我 查找 显示 我喜 喜欢 我偏 偏好 我用 记住 我的 那个 上次 刚才 什么 "
-    "搜索 搜尋 查看 检查 檢查 整理 模式 色模".split()
+    "搜索 搜尋 查看 检查 檢查 整理 模式 色模 我叫".split()
 )
 # A few bilingual Mac topics. Only whole terms are mapped, never action arguments.
 _TOPICS = {
@@ -25,6 +27,10 @@ _TOPICS = {
         ("reminder", "reminders", "提醒"),
         ("volume", "音量"),
         ("brightness", "亮度"),
+        ("dark mode", "深色", "暗色"),
+        ("light mode", "浅色", "淺色"),
+        ("receipt", "receipts"),
+        ("报表", "報表"),
     )
     for alias in group
 }
@@ -46,10 +52,21 @@ _LANGUAGE = re.compile(
     r"[英法德日中俄韩韓][语語文]|西班牙[语語文]|葡萄牙[语語文])(回答|回复|回覆)[。！.!]?$",
     re.I,
 )
-_NAME = re.compile(r"^(?:call me |my name is |[请請]?叫我|我的名字是)", re.I)
-_ASK_NAME = re.compile(
-    r"\bmy name\b|\b(?:what|how) (?:do|should|will|would) you call me\b|我叫|我的名字|怎么称呼|怎麼稱呼", re.I
+_NAME = re.compile(
+    r"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"
+    r"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$",
+    re.I,
 )
+# Only an explicit question. "Don't use my name" and "我叫了辆车"
+# must not put a saved name in a model request.
+_ASK_NAME = re.compile(
+    r"(?:(?:what(?:'s| is| was) my name|(?:what|how) (?:do|should|will|would) you (?:call|address) me"
+    r"|what name do i go by|do you (?:know|remember) my name|(?:(?:please|can you|could you) )?tell me my name)"
+    r"|(?:[请請][问問])?(?:你(?:[还還]?(?:知道|记得|記得)|应该|應該)?)?(?:我叫(?:什[么麼]|啥)(?:名字)?"
+    r"|我的名字(?:是\s*(?:什[么麼]|啥|[谁誰]))?|怎[么麼][称稱]呼我)[呢吗嗎]?)[.!。！?？]*",
+    re.I,
+)
+_NAME_REFERENCE = re.compile(r"\bmy name\b|我的名字|我叫(?:什[么麼]|啥)|怎[么麼][称稱]呼我", re.I)
 _CHANGE = re.compile(
     r"^(?:please )?(?:remember\b|forget\b|(?:do not|don['’]t|never) remember\b|i (?:prefer|like|always|never|use)\b"
     r"|[请請]?(?:记住|記住|忘记|忘記|别记|別記|不要记|不要記)|我(?:更?喜欢|更?喜歡|习惯|习慣|偏好|常用))",
@@ -62,8 +79,20 @@ def _terms(text):
     return {_TOPICS.get(w, w) for w in words}
 
 
+def _slot(text):
+    if _NAME.match(text.rstrip(".!。！")):
+        return "name"
+    if _LANGUAGE.match(text):
+        return "language"
+    return None
+
+
+def _mentions_name(text):
+    return _NAME_REFERENCE.search(text) or _ASK_NAME.fullmatch(text)
+
+
 def _statement(text):
-    return _CHANGE.match(text) or _LANGUAGE.match(text) or _NAME.match(text)
+    return _CHANGE.match(text) or _slot(text)
 
 
 class Recall:
@@ -88,7 +117,8 @@ class Recall:
             lines = data[kind]
             if not isinstance(lines, list) or len(lines) > 12:
                 raise ValueError("invalid memory")
-            for i, text in enumerate(lines):
+            position = 0
+            for text in lines:
                 if (
                     not isinstance(text, str)
                     or not text.strip()
@@ -99,6 +129,11 @@ class Recall:
                 remaining -= len(text)
                 deadline = expiry[row] if row < len(expiry) else float("inf")
                 row += 1
+                # The Mac can save "again" as the current request before
+                # planning. It has no independent subject to repeat.
+                if kind == "tasks" and _REPEAT.fullmatch(text):
+                    continue
+                position += 1
                 if secrets is None:
                     secrets = secret_values()
                 if not retainable(text, secrets=secrets):
@@ -106,8 +141,10 @@ class Recall:
                 tag = "task"
                 if kind == "preferences":
                     self.preferences.append(text)
-                    tag = "name" if _NAME.match(text) else "language" if _LANGUAGE.match(text) else "preference"
-                self.index.append((tag, i, text, _terms(text), deadline))
+                    tag = _slot(text) or "preference"
+                elif _mentions_name(text) or _slot(text) == "name":
+                    continue
+                self.index.append((tag, position, text, _terms(text), deadline))
         if "expires" in data and row != len(expiry):
             raise ValueError("missing or extra memory expiry")
 
@@ -116,12 +153,22 @@ class Recall:
         q = (query or "")[:2000].strip()
         if not q or _statement(q):
             return "", []
-        words = _terms(q)
+        asks_name = bool(_ASK_NAME.fullmatch(q))
+        if not asks_name and _NAME_REFERENCE.search(q):
+            return "", []
         repeat = bool(_REPEAT.fullmatch(q))
-        asks_name = bool(_ASK_NAME.search(q))
-        previous = [h for h in history if h[2] and not _statement(h[0]) and (asks_name or not _ASK_NAME.search(h[0]))]
-        prior = [h for h in previous if words & _terms(h[0])][-2:]
+        words = set() if asks_name or repeat else _terms(q)
+        # The subject of "a report of disk usage" matters more than
+        # "report". A generic head alone must not pull in another topic.
+        if len(words) > 1 and " of " in q.lower():
+            words -= set(re.findall(r"\b(report|volume|summary|list|status|title|name) of\b", q.lower()))
+        previous = []
+        if not asks_name:
+            previous = [h for h in history if h[2] and not _statement(h[0]) and not _mentions_name(h[0])]
+        prior = [h for h in previous if words and words & _terms(h[0])][-2:]
         if repeat or (not prior and _FOLLOW.search(q)):
+            if history and _mentions_name(history[-1][0]):
+                return "", []
             prior = previous[-1:]
         seen = {q.casefold(), *(item[0].casefold() for item in prior)}
         ranked = []
@@ -130,13 +177,11 @@ class Recall:
             if now >= deadline or text.casefold() in seen:
                 continue
             score = len(words & terms)
-            if asks_name and tag == "task":
-                continue
             if tag == "language":
                 score = 20
             if tag == "name":
                 score = 10 if asks_name else 0
-            if score or (repeat and tag == "task" and not prior and age == 0):
+            if score or (repeat and tag == "task" and not prior and age == 1):
                 ranked.append((score, tag != "task", -age, text))
         lines = []
         for _, pref, _, text in sorted(ranked, reverse=True)[:3]:

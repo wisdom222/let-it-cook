@@ -111,11 +111,14 @@ public final class MemoryStore {
         + #"|^(以后|以後|请|請|总是|總是|默认|預設)?用((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|"#
         + #"[英法德日中俄韩韓][语語文]|西班牙[语語文]|葡萄牙[语語文])(回答|回复|回覆)$"#
 
+    // A name question or a request for a phone call cannot replace a saved name.
+    private static let nameStatement =
+        #"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"#
+        + #"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$"#
+
     static func slot(_ preference: String) -> String? {
         let t = preference.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
-        if t.range(of: #"^(my name is |call me (?!later\b|back\b|tomorrow\b|tonight\b|when\b|at\b|on\b|in\b|after\b|now\b|if\b)|[请請]?叫我|我的名字是).+"#, options: .regularExpression) != nil {
-            return "name"
-        }
+        if t.range(of: nameStatement, options: .regularExpression) != nil { return "name" }
         if t.range(of: replyLanguage, options: .regularExpression) != nil { return "language" }
         if ["i prefer dark mode", "i prefer light mode"].contains(t)
             || t.range(of: #"^我更?喜[欢歡][深浅淺]色模式$"#, options: .regularExpression) != nil { return "appearance" }
