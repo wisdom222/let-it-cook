@@ -927,6 +927,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.microphoneOpen = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return false }
+            return self.listening || self.live
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected

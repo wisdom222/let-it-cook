@@ -409,7 +409,7 @@
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
       "type": "object", "required": ["label"], "additionalProperties": false,
       "properties": {
-        "label": {"type": "string", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
+        "label": {"type": "string", "description": "Listening is the service's resting state. Drop pending commands and release input. Display Listening only while a microphone is open, otherwise show Idle.", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
         "detail": {"type": "string"}
       },
       "examples": [{"label": "Listening"}]

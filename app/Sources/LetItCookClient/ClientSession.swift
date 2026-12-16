@@ -162,6 +162,8 @@ public final class ClientSession {
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
     public private(set) var live: LiveState?
+    /// Only the app opens an input device. A Live connection alone carries no such guarantee.
+    public var microphoneOpen: () -> Bool = { false }
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -916,7 +918,9 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                // Keep the protocol label above for cleanup and below for observers.
+                let idle = l.label == AgentLabel.listening.rawValue && !microphoneOpen()
+                overlay?.model.setLabel(idle ? AgentLabel.idle.rawValue : l.label, detail: l.detail)
                 events.label(l)
             }
         case EventType.commands:
@@ -964,7 +968,7 @@ public final class ClientSession {
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { resetLiveCaption() }
-                overlay?.model.set(state: l.on ? .listening : .idle)
+                overlay?.model.set(state: l.on && microphoneOpen() ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
@@ -984,7 +988,7 @@ public final class ClientSession {
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
-                if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.active, !busy, microphoneOpen() { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
         case EventType.clockReport:

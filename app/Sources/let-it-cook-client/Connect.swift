@@ -70,6 +70,7 @@ enum Connect {
             }
             if args.flags.contains("live") || args.options["live-provider"] != nil {
                 log("live.start \(args.options["live-provider"] ?? "(brain default)")")
+                log("The command-line client shares the screen only. Open Live in the Mac app to use a microphone.")
                 s.startLive(provider: args.options["live-provider"])
             }
         }
