@@ -95,9 +95,9 @@ extension OnboardingView {
         if state.speechModel == BrainLaunch.Voice.localSTT {
             return "Using the local Whisper server at \(BrainLaunch.Voice.localURL). You can change it in Settings → Voice."
         }
-        return state.speechModel.isEmpty
-            ? "Downloads are optional. Find more models in Settings → Voice."
-            : "Audio stays on this Mac. Your planner can receive the text. More models in Settings → Voice."
+        if state.speechModel.isEmpty { return state.automaticSpeechNote }
+        if state.speechModel == BrainLaunch.Voice.cloudSTT { return "Requires an OpenAI key in Settings → Models." }
+        return "Audio stays on this Mac. Your planner can receive the text. More models in Settings → Voice."
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
@@ -168,14 +168,14 @@ extension OnboardingView {
     }
 
     var cloudRow: some View {
-        let on = state.speechModel.isEmpty
+        let on = state.speechModel == BrainLaunch.Voice.cloudSTT
         return HStack(spacing: 12) {
             Image(systemName: on ? "checkmark.circle.fill" : "cloud")
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text("OpenAI (cloud)").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text("Sends push-to-talk audio to OpenAI. No download required.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
@@ -183,9 +183,9 @@ extension OnboardingView {
             if on {
                 OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
             } else {
-                Button("Use") { state.speechModel = "" }
+                Button("Use") { state.speechModel = BrainLaunch.Voice.cloudSTT }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                    .obControl("Cloud speech to text", hint: "Sends push-to-talk audio to OpenAI")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

@@ -23,41 +23,21 @@ never replaced by another backend.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
-from ..config import Config, _is_loopback, split_spec
+from ..config import Config, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
-# Providers that replay a script and send nothing anywhere.
-OFFLINE_PROVIDERS = frozenset({"fake"})
-# Vendors that talk to a server the user runs: local only when its configured
-# address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
-
-
-def _loopback_server(cfg: Config, vendor: str) -> bool:
-    try:
-        url = cfg.base_url(vendor)
-    except ValueError:
-        return False
-    if not url and vendor == "nemotron":
-        url = "http://127.0.0.1:8000/v1"  # decide/nemotron.py's default
-    return _is_loopback(urlsplit(url).hostname)
 
 
 def is_local(kind: str, spec: str, cfg: Config) -> bool:
     """True when `spec` keeps everything on this computer."""
-    vendor, rest = split_spec(spec)
     if kind == "decider":
+        vendor, rest = split_spec(spec)
         if vendor in OFFLINE_DECIDERS:
             return True
-        if vendor == "structured":  # structured:<provider spec>
-            return bool(rest) and is_local("provider", rest, cfg)
-        return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
-    if vendor in OFFLINE_PROVIDERS:
-        return True
-    return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
+        if vendor == "structured":
+            return bool(rest) and cfg.local_planner(rest)
+    return cfg.local_planner(spec)
 
 
 def _same(spec: str, allowed: str) -> bool:

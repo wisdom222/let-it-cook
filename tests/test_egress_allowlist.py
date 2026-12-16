@@ -141,3 +141,88 @@ def test_the_allowlist_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("LET_IT_COOK_ALLOWED_PROVIDERS", "openrouter,anthropic:claude-x")
     cfg = config_mod.load_config()
     assert cfg.allowed_providers == ["openrouter", "anthropic:claude-x"]
+
+
+@pytest.fixture
+def local_setup(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_mod, "CONFIG_PATHS", [tmp_path / "user.toml", config_mod.CWD_CONFIG])
+    for key in ("DECIDER", "STT", "OLLAMA_BASE_URL", "OPENAI_COMPATIBLE_BASE_URL"):
+        monkeypatch.delenv("LET_IT_COOK_" + key, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    return tmp_path / "user.toml"
+
+
+@pytest.mark.parametrize("vendor", ["ollama", "lmstudio", "vllm", "openai-compatible", "fake"])
+def test_local_planning_never_implies_cloud_consent(local_setup, vendor, monkeypatch):
+    from letitcook.cli import serve_notes, voice_check
+
+    # Neither a checked-out file nor an inherited key chooses a hosted job.
+    config_mod.CWD_CONFIG.write_text(f'decider = "{Config.decider}"\nstt = "{Config.stt}"\n')
+    monkeypatch.setenv("LET_IT_COOK_NAMED", "decider,stt")
+    cfg = config_mod.load_config(overrides={"provider": f"{vendor}:demo", "stt": None, "decider": None})
+    assert (cfg.decider, cfg.stt) == ("local", "off")
+    assert voice_check(cfg)[1] is None
+    assert len(serve_notes(cfg)) == 2
+
+
+def test_explicit_speech_and_safety_choices_are_independent(local_setup, monkeypatch):
+    def load(**choices):
+        cfg = config_mod.load_config(overrides={"provider": "ollama:m", **choices})
+        return cfg.decider, cfg.stt
+
+    assert load(stt=Config.stt) == ("local", Config.stt)
+    local_setup.write_text(f'decider = "{Config.decider}"\n')
+    assert load() == (Config.decider, "off")
+    monkeypatch.setenv("LET_IT_COOK_STT", "sensevoice:small")
+    assert load() == (Config.decider, "sensevoice:small")
+    monkeypatch.delenv("LET_IT_COOK_STT")
+    monkeypatch.setenv("LET_IT_COOK_OLLAMA_BASE_URL", "https://gpu.example.invalid/v1")
+    assert load() == (Config.decider, Config.stt)
+
+
+def test_speech_off_refuses_before_recording_or_buffering(local_setup, monkeypatch, capsys):
+    import json
+
+    from test_ptt_overlay_fits import VOICED, _listen
+
+    from letitcook.cli import _voice_start, main
+    from letitcook.server.session import HEADER, OVERLAY_CHARS, Session
+
+    cfg = Config(stt="off", stt_early="on", decider="local", provider="ollama:m")
+    assert main(["run", "--voice", "--provider", "ollama:m"]) == 2
+    assert "--stt" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="--stt"):
+        asyncio.run(_voice_start(None, cfg, None, None, None))
+    error, detail = _listen(cfg, monkeypatch)
+    assert "Settings > Voice" in error["message"] and len(error["message"]) <= OVERLAY_CHARS
+    assert "Nothing was sent" in detail
+
+    async def run():
+        session = Session(cfg)
+        session.media(HEADER.pack(2, 0, 1) + VOICED)
+        assert not session.audio and not session.early
+        await session.receive(json.dumps({"type": "input.audio.end", "data": {}}))
+        assert session.last_error == detail and not session.transcription
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_mcp_local_planner_override_keeps_the_default_checker_offline(local_setup):
+    from letitcook.server.session import Session
+
+    cfg = config_mod.load_config(overrides={"provider": "openai:test"})
+    assert cfg.decider == Config.decider
+    assert Session(cfg).brain(provider="ollama:vision").decider.name == "local"
+    assert cfg.decider == Config.decider
+
+
+def test_an_explicit_speech_vendor_never_falls_back_to_another_company(local_setup, monkeypatch):
+    from letitcook.cli import serve_notes
+
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic")
+    cfg = config_mod.load_config(overrides={"provider": "deepseek:test", "stt": Config.stt})
+    serve_notes(cfg)
+    assert cfg.stt == Config.stt

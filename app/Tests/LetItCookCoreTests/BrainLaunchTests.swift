@@ -26,10 +26,11 @@ import Testing
     }
 
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
-        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited"],
+        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited",
+                                                        "unknown_Api_Key": "old", "OPENROUTER_API_KEY": "old"],
                                                keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])
         #expect(env["OPENROUTER_API_KEY"] == Self.fake)
-        #expect(env["OPENAI_API_KEY"] == "inherited")  // an empty Keychain value never blanks the environment
+        #expect(env["OPENAI_API_KEY"] == nil && env["unknown_Api_Key"] == nil)
         #expect(env["LET_IT_COOK_APP_KEYS"] == "OPENROUTER_API_KEY")
         #expect(env["LET_IT_COOK_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["LET_IT_COOK_APP_KEYS"] == "")
@@ -146,6 +147,8 @@ import Testing
 
     @Test func voiceSettingsBecomeServeArguments() throws {
         #expect(BrainLaunch.Voice().serveArguments == [])
+        #expect(BrainLaunch.Voice(model: BrainLaunch.Voice.cloudSTT).serveArguments == ["--stt", "openai:gpt-4o-mini-transcribe"])
+        #expect(BrainLaunch.Voice(model: "--stt openai:other").serveArguments == [])
         #expect(BrainLaunch.Voice(local: true).serveArguments == ["--stt", "whisper-local"])
         #expect(BrainLaunch.Voice(local: true, language: "es").serveArguments
             == ["--stt", "whisper-local", "--stt-language", "es"])
@@ -173,7 +176,9 @@ import Testing
         let new = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","brain":"b","voice_local":true}"#.utf8))
         #expect(BrainLaunch.Voice.staysLocal(brainReported: new.voice_local))
         let old = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","brain":"b"}"#.utf8))
-        #expect(old.voice_local == nil && !BrainLaunch.Voice.staysLocal(brainReported: old.voice_local))
+        #expect(old.voice_local == nil && old.ptt_disabled == nil && !BrainLaunch.Voice.staysLocal(brainReported: old.voice_local))
+        let off = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","ptt_disabled":true}"#.utf8))
+        #expect(off.ptt_disabled == true)
 
     }
 

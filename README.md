@@ -46,6 +46,8 @@ In Private mode, point at a static label and say “Read this label” or “读
 
 In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. For a spoken interruption, try “Stop now”, “停止” or “请停止”. Recognition can miss a single word or confuse “stock” with “stop”. Double-press Esc to interrupt a task directly.
 
+**Automatic** follows service settings. Demo and planners on this Mac (Ollama, LM Studio, vLLM or a loopback OpenAI-compatible endpoint) default to offline safety checks and typing. Choose a speech model to enable push to talk. **OpenAI (cloud)** explicitly sends audio to OpenAI. With a hosted planner, automatic speech can use OpenAI or DeepSeek. Live has separate controls and consent.
+
 [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by Alibaba (iic, FunAudioLLM) supports Mandarin, Cantonese, English, Japanese and Korean. The optional 240 MB [ONNX conversion](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) is maintained by k2-fsa. Review the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) before downloading. Each model has its own terms. Weights are separate from the app and its MIT license.
 
 ## What is remembered

@@ -19,7 +19,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -456,6 +456,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            ptt_disabled=self.cfg.ptt_disabled,
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -490,7 +491,7 @@ class Session:
             if len(payload) % 2:
                 self.drop_audio()
                 raise ValueError("invalid PCM16")
-            if self.audio_overflow:
+            if self.cfg.ptt_disabled or self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
                 # Not an invalid event: the user just talked long. Nothing of
@@ -730,6 +731,10 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                if self.cfg.ptt_disabled:
+                    self.drop_audio()
+                    await self.audio_error(SpeechOff.hint, SpeechOff.reason)
+                    return
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -953,13 +958,16 @@ class Session:
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
-        if model is None:
+        # A task can override a cloud planner with a local one. Do not
+        # silently carry the default hosted checker into that request.
+        if provider and not decider and "decider" not in cfg.named and cfg.local_planner(provider):
+            decider = "local"
+        try:
             decision = get_decider(decider or cfg.decider, cfg)
-        else:
-            try:
-                decision = get_decider(decider or cfg.decider, cfg)
-            except Exception:
-                decision = None  # no key yet: the gate's offline checker answers
+        except Exception:
+            if model is None:
+                raise
+            decision = None  # instant commands can still use the offline check
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"

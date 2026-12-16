@@ -79,15 +79,15 @@ public enum BrainLaunch {
         return out
     }
 
-    /// Environment for the brain the app starts: the app's own environment,
-    /// plus the Keychain keys (child process only; never arguments, files or
-    /// the WebSocket), plus the key names (never values) so the brain can say
-    /// where its key came from, plus the exit-with-app switch: the brain quits
-    /// when the app closes its stdin, so a crashed app never leaves a brain
-    /// with stale keys behind.
+    /// Use only keys supplied by the app. Shell keys can enable a service
+    /// the app didn't list when asking for consent.
     public static func childEnvironment(base: [String: String], keys: [String: String],
                                         ownerToken: String? = nil) -> [String: String] {
-        var env = base
+        let accounts = Set(keyAccounts)
+        var env = base.filter {
+            let key = $0.key.uppercased()
+            return !key.hasSuffix("_API_KEY") && !accounts.contains(key)
+        }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
@@ -261,8 +261,7 @@ public enum BrainLaunch {
     public struct Voice: Equatable, Sendable {
         public var local: Bool
         public var language: String
-        /// A speech model the brain runs on this Mac (LocalSpeechModel id),
-        /// "" = none. When set it is the speech-to-text, whatever `local` says.
+        /// An explicit transcription choice. Empty follows the service's settings.
         public var model: String
         public init(local: Bool = false, language: String = "", model: String = "") {
             self.local = local
@@ -271,6 +270,7 @@ public enum BrainLaunch {
         }
 
         public static let localSTT = "whisper-local"
+        public static let cloudSTT = "openai:gpt-4o-mini-transcribe"
         public static let localURL = "http://127.0.0.1:8178/v1"
 
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
@@ -288,6 +288,8 @@ public enum BrainLaunch {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
             } else if local || model == Self.localSTT {
                 out += ["--stt", Self.localSTT]
+            } else if model == Self.cloudSTT {
+                out += ["--stt", Self.cloudSTT]
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]

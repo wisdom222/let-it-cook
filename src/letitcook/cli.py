@@ -67,6 +67,7 @@ def _key_vendor(spec: str) -> str | None:
         "heuristic",
         "none",
         "fake",
+        "off",
         "nemotron",
         "ollama",
         "lmstudio",
@@ -492,6 +493,8 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if vendor == "off":
+        return "off (type or choose speech in Settings > Voice or with --stt)", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -711,6 +714,8 @@ async def _run_async(args, cfg: Config) -> int:
     out(f"let-it-cook {__version__} | mode={mode} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
+    for note in cfg.kept_local:
+        out(f"note: {note}")
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -918,10 +923,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
-    from .audio.stt import missing_key
+    from .audio.stt import SpeechOff, missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
     from .audio.early import early_enabled
 
+    if cfg.ptt_disabled:
+        raise SystemExit(SpeechOff.reason)
     try:
         stt = make_stt(cfg.stt, cfg)
     except ValueError as exc:  # unknown spec, or a local STT URL that is not loopback
@@ -1018,6 +1025,11 @@ def cmd_run(args) -> int:
     if args.voice or args.voice_file:
         from .audio import local_speech
 
+        if cfg.ptt_disabled:
+            from .audio.stt import SpeechOff
+
+            print(SpeechOff.reason, file=sys.stderr)
+            return 2
         if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
             print(f"error: {why}", file=sys.stderr)
             return 2
@@ -1455,12 +1467,13 @@ def _notes_json(args, cfg, store) -> int:
 
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
-    notes = []
+    notes = list(cfg.kept_local)
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
     if (
-        not _vendor_has_key(cfg, cfg.stt)
+        "stt" not in cfg.named
+        and not _vendor_has_key(cfg, cfg.stt)
         and _key_vendor(cfg.provider) == "deepseek"
         and _vendor_has_key(cfg, cfg.provider)
     ):

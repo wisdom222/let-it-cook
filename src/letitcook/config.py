@@ -287,6 +287,10 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Only the loader records explicit choices. A key in the environment
+    # doesn't imply permission to send a local planner's audio or frames.
+    named: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+    kept_local: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -316,6 +320,21 @@ class Config:
         env = os.environ.get(f"LET_IT_COOK_{vendor.upper().replace('-', '_')}_BASE_URL")
         return (env or self.base_urls.get(vendor) or "").rstrip("/")
 
+    def local_planner(self, spec: str) -> bool:
+        """Shared by configuration defaults and the per-task egress check."""
+        vendor, _ = split_spec(spec)
+        if vendor == "fake":
+            return True
+        if vendor not in {"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"}:
+            return False
+        try:
+            url = self.base_url(vendor)
+        except ValueError:
+            return False
+        if not url and vendor == "nemotron":
+            url = "http://127.0.0.1:8000/v1"
+        return _is_loopback(urlsplit(url).hostname)
+
     def ollama_think(self, model: str) -> bool:
         """True when config keeps Ollama thinking on for `model`."""
         think = self.ollama.get("think", False)
@@ -332,6 +351,10 @@ class Config:
             envs.remove(env_name)
         envs.insert(0, env_name)
 
+    @property
+    def ptt_disabled(self) -> bool:
+        return split_spec(self.stt)[0] == "off"
+
     def turns_for(self, mode: str) -> int:
         """The turn limit for a run in `mode` (dry-run, background, drive,
         guide). The user's own max_turns wins; otherwise Drive gets more
@@ -342,7 +365,7 @@ class Config:
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        return {f.name: getattr(self, f.name) for f in fields(self)} | {"named": sorted(self.named)}
 
 
 def _checked(key: str, current: Any, value: Any) -> Any:
@@ -392,7 +415,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> None:
-    names = {f.name for f in fields(cfg)}
+    names = {f.name for f in fields(cfg) if f.init}
     for key, value in data.items():
         key = key.replace("-", "_")
         if key in ("keys", "base_urls"):
@@ -407,6 +430,7 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            cfg.named.add(key)
 
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
@@ -482,10 +506,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
+        if not f.init:
+            continue
         env = f"LET_IT_COOK_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            cfg.named.add(f.name)
     for env, name in LET_IT_COOK_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
@@ -515,6 +542,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check LET_IT_COOK_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if cfg.local_planner(cfg.provider):
+        if "decider" not in cfg.named:
+            cfg.kept_local.append(f"using the offline safety check instead of {cfg.decider} with {cfg.provider}")
+            cfg.decider = "local"
+        if "stt" not in cfg.named:
+            cfg.kept_local.append(f"voice will not go to {cfg.stt}. Choose speech in Settings > Voice or pass --stt.")
+            cfg.stt = "off"
     return cfg
 
 

@@ -372,6 +372,21 @@ class DeepSeekTranscription(_RemoteTranscription):
         return await self._upload("v1/tools/asr", pcm, rate)
 
 
+class SpeechOff(LocalSpeechError):
+    hint = "Pick a speech model in Settings > Voice."
+    reason = "Push to talk is off. Nothing was sent. Choose a speech model in Settings > Voice or pass --stt."
+
+    def __init__(self):
+        super().__init__(self.hint, self.reason)
+
+
+class OffSTT:
+    name = "off"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        raise SpeechOff()
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -399,6 +414,8 @@ def make_stt(spec: str, config: Config) -> STT:
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "off":
+        return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:

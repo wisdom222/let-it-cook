@@ -121,7 +121,8 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+                Text("Automatic").tag("")
+                Text("OpenAI (cloud)").tag(BrainLaunch.Voice.cloudSTT)
                 Text("Local Whisper server").tag(BrainLaunch.Voice.localSTT)
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
@@ -183,7 +184,8 @@ struct SpeechRecognitionSection: View {
 
     var note: String {
         switch state.speechModel {
-        case "": return "Push-to-talk audio goes to the selected cloud service. Choose an on-device model below to keep audio on your Mac."
+        case "": return state.automaticSpeechNote
+        case BrainLaunch.Voice.cloudSTT: return "Push-to-talk audio goes to OpenAI. Requires an OpenAI key in Settings → Models."
         case BrainLaunch.Voice.localSTT: return "Requires your own Whisper server at \(BrainLaunch.Voice.localURL). The transcript goes to your planner. Live is off."
         default: return "Audio stays on this Mac. The transcript can go to your planner. Live is off. A language hint can help Whisper and SenseVoice recognize short commands."
         }

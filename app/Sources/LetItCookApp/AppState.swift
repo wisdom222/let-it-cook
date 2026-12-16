@@ -467,13 +467,13 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
-    /// One speech source: a downloaded model, the loopback server or cloud ("").
+    /// Empty means automatic. Only a deliberate cloud choice overrides local defaults.
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
             defaults.removeObject(forKey: "voiceLocal")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
+            if voiceKeptLocal && live { endLive(notify: true) }
             brainSettingsChanged()
         }
     }
@@ -558,8 +558,11 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         let savedSpeech = d.string(forKey: "speechModel")
-        let server = savedSpeech == BrainLaunch.Voice.localSTT || d.bool(forKey: "voiceLocal")
-        speechModel = LocalSpeechModel.named(savedSpeech)?.id ?? (server ? BrainLaunch.Voice.localSTT : "")
+        let legacy = d.bool(forKey: "voiceLocal") ? BrainLaunch.Voice.localSTT : ""
+        switch savedSpeech {
+        case BrainLaunch.Voice.localSTT, BrainLaunch.Voice.cloudSTT: speechModel = savedSpeech ?? legacy
+        default: speechModel = LocalSpeechModel.named(savedSpeech)?.id ?? legacy
+        }
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -604,17 +607,25 @@ final class AppState: ObservableObject {
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { !speechModel.isEmpty }
+    var voiceKeptLocal: Bool { !speechModel.isEmpty && speechModel != BrainLaunch.Voice.cloudSTT }
     var brainArguments: [String] { BrainLaunch.Voice(language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
-    @Published var brainReportsVoiceLocal: Bool?
+    @Published var voiceSession: SessionCreated?
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: voiceSession?.voice_local) }
+
+    var automaticSpeechNote: String {
+        if voiceSession?.ptt_disabled == true {
+            return "Push to talk is off. Choose a speech model or type your requests."
+        }
+        if voiceStaysLocal { return "Speech recognition runs on this Mac. Live is off." }
+        return "Follows your service settings. Local planners default to typing. Cloud planners can send audio to OpenAI or DeepSeek."
+    }
 
     // MARK: - What leaves the Mac
 
@@ -741,7 +752,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
-        brainReportsVoiceLocal = nil  // the next brain says for itself
+        voiceSession = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -920,7 +931,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
-            self.brainReportsVoiceLocal = created.voice_local
+            self.voiceSession = created
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -1130,9 +1141,17 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
-        if pointing { session?.beginPointing() }
+        guard let session, status == .connected else {
+            if status != .connecting { connect() }
+            overlay.model.showError("Hold again when connected")
+            return
+        }
+        guard voiceSession?.ptt_disabled != true else {
+            overlay.model.showError("Pick a speech model in Settings > Voice.")
+            return
+        }
+        session.resumeInput()
+        if pointing { session.beginPointing() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
@@ -1145,7 +1164,7 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
-            session?.stopSpeaking()
+            session.stopSpeaking()
             overlay.model.showError("Microphone unavailable")
         }
     }

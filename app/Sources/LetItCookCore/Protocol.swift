@@ -482,8 +482,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
-    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    /// Local recognition blocks Live. Disabled push to talk leaves Live opt-in.
     public var voice_local: Bool?
+    public var ptt_disabled: Bool? = nil
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil

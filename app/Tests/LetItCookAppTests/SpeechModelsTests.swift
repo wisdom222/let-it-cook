@@ -90,6 +90,11 @@ extension SpeechModelsTests {
         downloaded.speechModel = ""
         #expect(!AppState(store: store).voiceKeptLocal)
         #expect(store.object(forKey: "voiceLocal") == nil)
+        #expect(AppState(store: store).brainArguments == ["--stt-language", "zh"])
+        downloaded.speechModel = BrainLaunch.Voice.cloudSTT
+        let explicit = AppState(store: store)
+        #expect(!explicit.voiceKeptLocal)
+        #expect(explicit.brainArguments == ["--stt", BrainLaunch.Voice.cloudSTT, "--stt-language", "zh"])
         downloaded.speechModel = BrainLaunch.Voice.localSTT
         #expect(AppState(store: store).brainArguments == server.brainArguments)
     }
