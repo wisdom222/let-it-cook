@@ -7,6 +7,7 @@ import Foundation
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     let converter: AVAudioConverter
+    private var output: AVAudioPCMBuffer?
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
@@ -23,7 +24,11 @@ public final class PCMConverter {
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
         let ratio = Self.outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
-        guard let out = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity) else { return [] }
+        if output?.frameCapacity != capacity {
+            output = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity)
+        }
+        guard let out = output else { return [] }
+        out.frameLength = 0
         var fed = false
         var err: NSError?
         converter.convert(to: out, error: &err) { _, status in
@@ -48,18 +53,20 @@ public struct PCMChunker {
     public init(chunkMs: Int = 40, sampleRate: Int = 24_000) {
         precondition((20...40).contains(chunkMs), "chunks are 20-40 ms")
         samplesPerChunk = sampleRate * chunkMs / 1000
+        precondition(samplesPerChunk > 0)
     }
 
     /// Little-endian PCM16 chunks ready to send.
     public mutating func push(_ samples: [Int16]) -> [Data] {
         pending += samples
-        var out: [Data] = []
-        while pending.count >= samplesPerChunk {
-            let chunk = pending.prefix(samplesPerChunk)
-            pending.removeFirst(samplesPerChunk)
-            out.append(Self.littleEndian(Array(chunk)))
+        let end = pending.count - pending.count % samplesPerChunk
+        guard end > 0 else { return [] }
+        defer { pending.removeFirst(end) }
+        // All supported Macs store Int16 in the wire byte order. Copy each
+        // packet once and compact the remaining samples only once per tap.
+        return stride(from: 0, to: end, by: samplesPerChunk).map { i in
+            pending[i..<(i + samplesPerChunk)].withUnsafeBytes { Data($0) }
         }
-        return out
     }
 
     public mutating func flush() -> Data? {
@@ -68,14 +75,8 @@ public struct PCMChunker {
         return Self.littleEndian(pending)
     }
 
-    public static func littleEndian(_ s: [Int16]) -> Data {
-        var d = Data(capacity: s.count * 2)
-        for v in s {
-            let u = UInt16(bitPattern: v)
-            d.append(UInt8(u & 0xFF))
-            d.append(UInt8(u >> 8))
-        }
-        return d
+    public static func littleEndian(_ samples: [Int16]) -> Data {
+        samples.withUnsafeBytes { Data($0) }
     }
 }
 
@@ -158,8 +159,9 @@ public final class MicStreamer {
             _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                      &id, UInt32(MemoryLayout<UInt32>.size))
         }
-        let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
+        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+        guard Self.usable(fmt), let converter = PCMConverter(from: fmt) else { throw CocoaError(.featureUnsupported) }
+        self.converter = converter
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
@@ -170,6 +172,15 @@ public final class MicStreamer {
             throw error
         }
         running = true
+    }
+
+    private static func usable(_ format: AVAudioFormat) -> Bool {
+        format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0
+    }
+
+    // The output node may still have the speakers’ rate after a USB mic change.
+    static func tapFormat(hardware: AVAudioFormat, node: AVAudioFormat) -> AVAudioFormat {
+        usable(hardware) ? hardware : node
     }
 
     public func stop() {

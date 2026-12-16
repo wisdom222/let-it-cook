@@ -38,6 +38,25 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Mac microphone processing
+
+The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.
+
+The benchmark feeds 1,280 buffers per run, equivalent to 27.3 seconds of audio. Three sets of 25 optimized runs per version used both run orders. The figures are the medians of the three set medians and the three set p95s, in milliseconds of processing time.
+
+| Scope | Freefall p50 / p95 | Let it Cook p50 / p95 |
+|---|---:|---:|
+| 512 samples per buffer, 24 kHz mono, packetizing only | 18.77 / 20.23 | 0.095 / 0.097 |
+| 1,024 frames per buffer, 48 kHz stereo, conversion, level and packetizing | 25.64 / 26.87 | 2.35 / 2.47 |
+
+The combined path took about one eleventh of the previous processing time in this test. Saving about 23 ms spread over 27 seconds primarily reduces CPU work. It does not shorten the 40 ms packet interval or include device startup, recognition, networking or planning.
+
+```sh
+mkdir -p .scratch
+swiftc -O -whole-module-optimization app/Sources/LetItCookClient/Audio.swift app/scripts/bench_audio.swift -o .scratch/bench-audio
+.scratch/bench-audio
+```
+
 ### Audio conversion
 
 The Mac sends 24 kHz PCM16 to the local recognizer, which expects 16 kHz floats. A fixed 3-to-2 conversion avoids building two time axes and interpolating in double precision. On the same bundled interpreter, old and new buffers matched byte for byte for 1,211 input lengths at seven rates, including clipped samples, odd byte counts and partial triples. Repeating the 160-clip SenseVoice set with both language settings gave the same text and intent scores.
