@@ -5,13 +5,14 @@ import pytest
 
 from letitcook import audio
 from letitcook.cli import _voice_start
+from letitcook.config import Config
 
 
 def test_voice_startup_propagates_missing_audio_file(tmp_path):
     async def scenario():
         brain = SimpleNamespace()
         args = SimpleNamespace(voice_file=str(tmp_path / "missing.wav"))
-        cfg = SimpleNamespace(stt="fake:fixture", partial_every_s=0.3)
+        cfg = Config(stt="fake:fixture", partial_every_s=0.3)
         try:
             with pytest.raises(FileNotFoundError, match="missing.wav"):
                 await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 0.5)
@@ -37,7 +38,7 @@ def test_cancelling_voice_startup_stops_the_audio_worker(monkeypatch):
         monkeypatch.setattr(audio, "wav_chunks", blocked_file)
         brain = SimpleNamespace()
         args = SimpleNamespace(voice_file="fixture.wav")
-        cfg = SimpleNamespace(stt="fake:fixture", partial_every_s=0.3)
+        cfg = Config(stt="fake:fixture", partial_every_s=0.3)
         startup = asyncio.create_task(_voice_start(args, cfg, None, brain, lambda _: None))
         try:
             await asyncio.wait_for(started.wait(), 1)
@@ -81,7 +82,7 @@ def test_voice_file_with_failed_transcription_reports_an_error(tmp_path, monkeyp
         monkeypatch.setattr(audio, "make_stt", lambda spec, cfg: BrokenSTT())
         brain = SimpleNamespace()
         args = SimpleNamespace(voice_file=str(path))
-        cfg = SimpleNamespace(stt="openai:whisper-1", partial_every_s=10.0)
+        cfg = Config(stt="openai:whisper-1", partial_every_s=10.0)
         try:
             with pytest.raises(TranscriptionFailed, match=r"could not transcribe 1 utterance \(HTTP 503\)") as err:
                 await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 10)
@@ -103,7 +104,7 @@ def test_a_failed_and_an_empty_transcript_is_a_failure_not_silence(tmp_path, mon
         monkeypatch.setattr(audio, "make_stt", lambda spec, cfg: BrokenSTT(""))
         brain = SimpleNamespace()
         args = SimpleNamespace(voice_file=str(path))
-        cfg = SimpleNamespace(stt="openai:whisper-1", partial_every_s=10.0)
+        cfg = Config(stt="openai:whisper-1", partial_every_s=10.0)
         try:
             with pytest.raises(TranscriptionFailed, match="could not transcribe 1 utterance"):
                 await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 10)
