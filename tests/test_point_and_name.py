@@ -28,6 +28,18 @@ from test_server import ack, client as screen_client, send, until
         ("右键点击这里", "click 64 48 right"),
         ("双击这里。", "double 64 48"),
         ("Let it Cook, scroll down.", "scroll 64 48 0 360"),
+        ("請往上滾動。", "scroll 64 48 0 -360"),
+        ("向下捲動", "scroll 64 48 0 360"),
+        ("下一個分頁", "press control+tab"),
+        ("重新整理頁面", "press cmd+r"),
+        ("請打開行事曆", 'open "Calendar"'),
+        ("開啟備忘錄", 'open "Notes"'),
+        ("打開 Safari", 'open "Safari"'),
+        ("輸入「打開檔案，保持繁體！」", 'type "打開檔案，保持繁體！"'),
+        ("输入‘完整 ABC’", 'type "完整 ABC"'),
+        ("按兩下這裡。", "double 64 48"),
+        ("點擊這裡", "click 64 48"),
+        ("右鍵點擊這裡", "click 64 48 right"),
     ],
 )
 def test_chinese_and_wake_phrase(text, line):
@@ -35,7 +47,24 @@ def test_chinese_and_wake_phrase(text, line):
 
 
 @pytest.mark.parametrize(
-    "text", ["刷新页面", "点击删除并确认", "不要点击这里", "打开 Safari 然后支付", "输入一封邮件", "输入“a”并发送"]
+    "text",
+    [
+        "刷新页面",
+        "点击删除并确认",
+        "不要点击这里",
+        "打开 Safari 然后支付",
+        "输入一封邮件",
+        "输入“a”并发送",
+        "不要點擊這裡",
+        "請別打開行事曆",
+        "請open Safari",
+        "请 click here",
+        "输入“甲“",
+        "输入‘甲’并输入‘乙’",
+        "輸入「甲」並點擊「乙」",
+        "重新整理頁面",
+        "打開 Safari 然後登入",
+    ],
 )
 def test_no_guessing(text):
     assert instant.match(text, app="Mail") is None
@@ -71,7 +100,10 @@ def test_never_uses_incomplete_or_insecure_fields():
     assert instant.named("Click the Search button", t) is None
 
 
-@pytest.mark.parametrize("request_text,title", [("Click the search button.", "Search"), ("请点击搜索按钮。", "搜索")])
+@pytest.mark.parametrize(
+    "request_text,title",
+    [("Click the search button.", "Search"), ("请点击搜索按钮。", "搜索"), ("請點擊搜尋按鈕。", "搜尋")],
+)
 def test_exact_match_flows_through_gate_and_carries_table(monkeypatch, request_text, title):
     def no_planner(*args):
         pytest.fail("local action called a planner")
@@ -166,6 +198,36 @@ def test_chinese_search_keeps_exact_literal():
     assert not instant.named("在搜索框输入“天气”并发送", t)
 
 
+def test_traditional_search_preserves_both_text_and_control_spelling():
+    field, button = dict(FIELD, placeholder="搜尋"), dict(SEARCH, title="搜尋")
+    t = table(field, button)
+    request = "請在搜尋框輸入「臺北 天氣」，然後按一下搜尋按鈕。"
+    i = instant.named(request, t)
+    assert i.text == 'type #1 "臺北 天氣"' and i.submit == "按一下搜尋按鈕"
+    assert instant.named(i.submit, t).text == "press #2"
+    assert not instant.named(request.replace("搜尋按鈕", "搜索按鈕"), t)
+    assert not instant.named(request, table(field, dict(button, title="搜索")))
+    assert not instant.named(request, table(dict(field, value="台北 天气"), button), typed="臺北 天氣")
+    assert not instant.named("點擊搜尋然後按一下確認按鈕", t)
+    assert not instant.named("在搜尋框輸入'甲'並送出'乙'", t)
+    assert instant.named("在搜尋框輸入「O’Reilly」", t).text == 'type #1 "O’Reilly"'
+
+
+@pytest.mark.parametrize("title", ["傳送", "下單", "發佈", "退訂", "送出", "刪除", "登錄", "清空垃圾桶"])
+def test_sensitive_traditional_buttons_cannot_take_the_shortcut(title):
+    assert not instant.named(f"點擊{title}按鈕", table(dict(SEARCH, title=title)))
+
+
+def test_traditional_label_only_reads_the_exact_name_and_never_acts():
+    label = table(dict(LABEL, label="狀態標籤", value="系統正常"))
+    for question in ("請讀一下狀態標籤。", "狀態標籤寫了什麼？"):
+        intent = instant.label_request(question)
+        assert intent.text == "狀態"
+        assert instant.read_value(intent.text, label) == "系統正常"
+    assert instant.read_value("状态", label) is None
+    assert not instant.label_request("讀一下密碼標籤")
+
+
 def test_quotation_never_reaches_actions_memory_or_run_logs(tmp_path, monkeypatch):
     import json
     from test_routines import app
@@ -227,7 +289,15 @@ LABEL = dict(n=8, role="AXStaticText", id="status-label", value="Ready", x=12, y
 
 
 @pytest.mark.parametrize(
-    "question", ["Read the status label", "What does the status label say?", "请读一下状态标签。", "这个标签写了什么？"]
+    "question",
+    [
+        "Read the status label",
+        "What does the status label say?",
+        "请读一下状态标签。",
+        "这个标签写了什么？",
+        "這個標籤寫了什麼？",
+        "請讀一下這個標籤。",
+    ],
 )
 def test_read_one_static_label_never_dispatches_its_value(tmp_path, monkeypatch, question):
     from test_routines import app

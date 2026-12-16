@@ -32,7 +32,7 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
-Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For text entry with a Chinese command, delimit the words to type, for example “在搜索框输入‘天气’，然后点击搜索按钮。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
+Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.
 
@@ -40,7 +40,7 @@ In Private mode, point at a static label and say “Read this label” or “读
 
 ## Voice that stays on your Mac
 
-In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. Automatic language detection can miss single words, including “stop”. Double-press Esc to interrupt a task directly.
+In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. For a spoken interruption, try “Stop now”, “停止” or “请停止”. Recognition can miss a single word or confuse “stock” with “stop”. Double-press Esc to interrupt a task directly.
 
 [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by Alibaba (iic, FunAudioLLM) supports Mandarin, Cantonese, English, Japanese and Korean. The optional 240 MB [ONNX conversion](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) is maintained by k2-fsa. Review the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) before downloading. Each model has its own terms. Weights are separate from the app and its MIT license.
 

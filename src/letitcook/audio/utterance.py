@@ -32,15 +32,27 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
 
 
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
-_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+_TAGS = re.compile(r"\[[^\[\]]*\]|\([^()]*\)|\*[^*]*\*|[♪♫]+")
+_NOISE = re.compile(
+    r"blank[ _]audio|silence|music|noise|cough(?:ing|s)?|laugh(?:ter|s|ing)?|applause|静音|音乐|音樂", re.I
+)
 
 
 def clean_transcript(text: str) -> str:
-    """The spoken words only; "" when the transcript holds nothing but noise tags."""
-    words = _TAGS.sub(" ", text or "")
-    if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
+    """Ignore tag-only audio without turning “stop (the timer)” into “stop”."""
+    text = (text or "").strip()
+    if not any(ch.isalnum() for ch in _TAGS.sub("", text)):
         return ""
-    return " ".join(words.split())
+    quoted = re.search(r"""["'“‘「].*["'”’」]""", text, re.S)
+
+    def noise(m):
+        if quoted and quoted.start() <= m.start() < quoted.end():
+            return m[0]
+        tag = m[0]
+        return " " if tag[0] in "♪♫" or _NOISE.fullmatch(tag[1:-1].strip()) else tag
+
+    words = _TAGS.sub(noise, text)
+    return words.strip() if quoted else " ".join(words.split())
 
 
 def _norm(text: str) -> str:
@@ -113,6 +125,11 @@ _STOP_WORDS = {
     "停止",
     "停下",
     "别动",
+    "別動",
+    "请停止",
+    "請停止",
+    "请取消",
+    "請取消",
     "取消",
     "止めて",
     "やめて",

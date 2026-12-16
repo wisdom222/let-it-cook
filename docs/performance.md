@@ -19,6 +19,8 @@ The speech benchmark synthesizes 160 short mono clips with macOS `say` at 24 kHz
 
 Text comparisons ignore capitalization, spaces and punctuation. Intent comparisons pass every recognizer's output through the same Let it Cook grammar, a simulated Search button and a Safari context. A correct intent is a proposed action or a request to read a label. The benchmark never executes one. The Freefall rows use its original recognition code only. Other services in either app may perform differently.
 
+A later run with the traditional Chinese phrases enabled accepted two more correct Mandarin commands with the same Whisper language hint, reaching 39/64. Both transcriptions spelled “打开备忘录” as “打開備忘錄”. The text scores and 63/64 English intent score stayed the same, with zero wrong direct actions on this set.
+
 Switching from the upstream multilingual Whisper Small option to SenseVoice Small with automatic detection reduced median transcription time by about 36× in both languages. This comparison changes model families. Keeping Whisper Small and adding a language hint improved the Mandarin results more modestly. Recorded peak process RSS was 1,428 MiB for the original automatic recognition, 1,169 MiB for Whisper with language hints and 622–659 MiB for SenseVoice. These figures include the interpreter and loaded test audio. Model load took 0.49–0.56 seconds for SenseVoice and 0.63–0.84 seconds for Whisper.
 
 In this set, all four runs produced zero wrong direct intents, zero direct actions on stops or negative examples and empty results on a cough and silence. Some requests missed the direct path. A real planner may still receive them. Automatic detection missed two of eight English stop requests on both recognizers. Double-press Esc for a direct stop. The clips helped tune the boundary padding and text normalization. Synthetic voices and a small vocabulary are limited evidence for real speakers, background noise and new phrases.
@@ -35,6 +37,19 @@ make bench-speech SPEECH_MODEL=whisper:small
 ```
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
+
+### Missed and false voice stops
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. This separate challenge set pairs six whole-utterance stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The voices are Daniel, Samantha, Karen, Moira, Rishi and Tessa in English, and Meijia and Tingting in Mandarin. The test applies the application's transcript cleaner and stop detector to each real decoding. It sends no commands.
+
+| Language | Detection | Recognized stops | False stops |
+|---|---|---:|---:|
+| English | Automatic | 76/108 | 7/252 |
+| English | Language hint | 78/108 | 9/252 |
+| Mandarin | Automatic | 36/36 | 0/84 |
+| Mandarin | Language hint | 36/36 | 0/84 |
+
+“Stop now” was recognized on all 18 English clips in each setting. “Stop” alone scored 12/18 on automatic detection and 14/18 with the hint. “Halt” scored 0/18 in both. The false stops were “stock” or “start” recognized as “stop”. This set deliberately includes sound-alikes. Its error rates cannot predict the frequency of interruptions in normal use. There is no fuzzy override. Press Esc twice for a direct stop.
 
 ## From speech to completion
 

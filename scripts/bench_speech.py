@@ -57,12 +57,50 @@ def normalize(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+def interruptions(model, args):
+    """Separate challenge set. Report misses and false stops without sending any commands."""
+    cases = {
+        "en": (
+            "Daniel Samantha Karen Moira Rishi Tessa",
+            "Stop|Stop now|Cancel|Please stop|Stop it|Halt",
+            "Start|Stock|Step|Top|See|Stop the timer|Stopwatch|Do not stop|Cancel my meeting|Call|Click|Find|Search|Salt",
+        ),
+        "zh": (
+            "Meijia Tingting",
+            "停止|取消|别动|停下|请停止|请取消",
+            "停电|停止计时|取消会议|搜索|请不要停止|播放|停车|点击这里|开始|暂停音乐|别关灯|听写|启动|开始计时",
+        ),
+    }
+    for lang, (names, positive, negative) in cases.items():
+        voices = names.split()[:1] if args.quick else names.split()
+        rates = [195] if args.quick else [145, 195, 235]
+        trials = len(voices) * len(rates)
+        for group, phrases in (("stop", positive), ("distractor", negative)):
+            counts = {}
+            for text in phrases.split("|"):
+                hits = 0
+                for name in voices:
+                    for rate in rates:
+                        pcm = synthesize(name, rate, text)
+                        result = model.transcribe(pcm, 24000, "" if args.auto else lang)
+                        stopped = is_stop(result)
+                        hits += stopped
+                        if args.verbose and stopped != (group == "stop"):
+                            print(f"{name} {rate} {text!r} → {result!r}")
+                if hits or group == "stop":
+                    counts[text] = hits
+            print(
+                f"{lang} {group}: {sum(counts.values())}/{trials * len(phrases.split('|'))} stops, {counts}", flush=True
+            )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", choices=local_speech.MODELS)
     ap.add_argument("--reference", action="store_true", help="Use the reviewed Freefall recognizer from PYTHONPATH")
     ap.add_argument("--auto", action="store_true", help="Omit the language hint")
     ap.add_argument("--quick", action="store_true", help="One voice and rate per language")
+    ap.add_argument("--interruptions", action="store_true", help="Measure missed and false voice stops separately")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     recognizer = local_speech
@@ -74,6 +112,9 @@ def main():
     if why := recognizer.problem(args.model):
         ap.error(why)
     print("Generating synthetic clips with macOS speech synthesis…", flush=True)
+    if args.interruptions:
+        interruptions(recognizer.Model(args.model), args)
+        return 0
     samples = [
         (lang, voice, rate, i, text, synthesize(voice, rate, text))
         for lang, voices in VOICES.items()

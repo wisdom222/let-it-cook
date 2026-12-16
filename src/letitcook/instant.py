@@ -167,76 +167,81 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
+_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」"}
+
+
 def _quoted(s: str) -> str | None:
     s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
-        return s[1:-1]
-    if len(s) >= 2 and (s[0], s[-1]) in {("“", "”"), ("‘", "’")}:
-        return s[1:-1]
-    return None
+    if len(s) < 2 or _QUOTES.get(s[0]) != s[-1]:
+        return None
+    # Only one literal. In-word apostrophes belong to the text.
+    body = s[1:-1]
+    if re.search(r'["“”‘「」]', body):
+        return None
+    if s[0] in "'‘" and re.search(r"(?<![A-Za-z])['’]|['’](?![A-Za-z])", body):
+        return None
+    return body
 
 
 # Exact alternatives only. Never translate arbitrary text or split a compound
 # instruction on a conjunction. The ordinary grammar still checks app context.
 _CHINESE = {
-    "向下滚动": "scroll down",
-    "往下滚": "scroll down",
-    "向下滚": "scroll down",
-    "往下滚动": "scroll down",
-    "向上滚动": "scroll up",
-    "往上滚": "scroll up",
-    "向上滚": "scroll up",
-    "往上滚动": "scroll up",
-    "向下翻一页": "page down",
-    "向上翻一页": "page up",
-    "向下翻半页": "scroll down half a page",
-    "向上翻半页": "scroll up half a page",
-    "再来一次": "again",
-    "再滚一点": "a little more",
-    "点击": "click",
-    "点击这里": "click",
-    "点这里": "click",
-    "点一下": "click",
-    "单击": "click",
-    "双击": "double click",
-    "双击这里": "double click",
-    "右键点击": "right click",
-    "右键点击这里": "right click",
-    "下一个标签页": "next tab",
-    "上一个标签页": "previous tab",
-    "新建标签页": "new tab",
-    "放大": "zoom in",
-    "缩小": "zoom out",
-    "撤销": "undo",
-    "在页面中查找": "find",
-    "打开查找栏": "find",
-    "返回上一页": "go back",
-    "前进一页": "go forward",
-    "刷新页面": "reload",
-    "打开访达": "open Finder",
-    "打开备忘录": "open Notes",
-    "打开日历": "open Calendar",
-    "打开计算器": "open Calculator",
-    "打开邮件": "open Mail",
-    "打开系统设置": "open System Settings",
+    phrase: action
+    for action, alternatives in {
+        "scroll down": "向下滚动 往下滚 向下滚 往下滚动 向下滾動 往下滾 向下滾 往下滾動 向下捲動 往下捲動",
+        "scroll up": "向上滚动 往上滚 向上滚 往上滚动 向上滾動 往上滾 向上滾 往上滾動 向上捲動 往上捲動",
+        "page down": "向下翻一页 向下翻一頁",
+        "page up": "向上翻一页 向上翻一頁",
+        "scroll down half a page": "向下翻半页 向下翻半頁",
+        "scroll up half a page": "向上翻半页 向上翻半頁",
+        "again": "再来一次 再來一次",
+        "a little more": "再滚一点 再滾一點 再捲一點",
+        "click": "点击 点击这里 点这里 点一下 单击 點擊 點擊這裡 點這裡 點一下 單擊 按一下這裡",
+        "double click": "双击 双击这里 雙擊 雙擊這裡 按兩下這裡",
+        "right click": "右键点击 右键点击这里 右鍵點擊 右鍵點擊這裡",
+        "next tab": "下一个标签页 下一個標籤頁 下一個分頁",
+        "previous tab": "上一个标签页 上一個標籤頁 上一個分頁",
+        "new tab": "新建标签页 新建標籤頁 新增分頁",
+        "zoom in": "放大",
+        "zoom out": "缩小 縮小",
+        "undo": "撤销 撤銷",
+        "find": "在页面中查找 打开查找栏 在頁面中查找 打開查找欄 在網頁中尋找",
+        "go back": "返回上一页 返回上一頁",
+        "go forward": "前进一页 前進一頁",
+        "reload": "刷新页面 刷新頁面 重新整理頁面",
+        "open Finder": "打开访达 打開訪達",
+        "open Notes": "打开备忘录 打開備忘錄",
+        "open Calendar": "打开日历 打開日曆 打開行事曆",
+        "open Calculator": "打开计算器 打開計算器 打開計算機",
+        "open Mail": "打开邮件 打開郵件",
+        "open System Settings": "打开系统设置 打開系統設置 打開系統設定",
+    }.items()
+    for phrase in alternatives.split()
 }
+_ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
+_ZH_CLICK = r"(?:点击|點擊|按一下)"
+
+
+def _request(text):
+    return re.sub(r"^[请請]\s*(?=[\u3400-\u9fff])", "", _POLITE.sub("", text.strip()))
 
 
 def label_request(text: str) -> Intent | None:
     """Exact read-only requests. An empty label requires an explicit point."""
-    s = _POLITE.sub("", text.strip()).removeprefix("请").strip().rstrip("。.!！?？")
+    s = _request(text).rstrip("。.!！?？")
     m = re.fullmatch(
         r"read (?:the )?([\w -]{2,50}) label|what does (?:the )?([\w -]{2,50}) label say"
-        r"|(?:读(?:一下)?|朗读)([\w -]{2,50}?)标签|([\w -]{2,50}?)标签写了什么",
+        r"|(?:[读讀](?:一下)?|朗[读讀])([\w -]{2,50}?)(?:标签|標籤)"
+        r"|([\w -]{2,50}?)(?:标签|標籤)(?:写了什么|寫了什麼)",
         s,
         re.I,
     )
     if not m:
         return None
     name = next(filter(None, m.groups())).strip().casefold()
-    if name in {"this", "that", "这个", "那个", "这里的"}:
+    if name in {"this", "that", "这个", "那个", "这里的", "這個", "那個", "這裡的"}:
         return Intent("read")
-    if not fast_name_ok(name) or _TASKY.search(name) or re.search("然后|并且|再点", name):
+    if not fast_name_ok(name) or _TASKY.search(name) or _ZH_TASK.search(name):
         return None
     return Intent("read", text=name)
 
@@ -262,7 +267,7 @@ def read_value(label, table, point=None):
             return point is not None and e["x"] <= point[0] < e["x"] + e["w"] and e["y"] <= point[1] < e["y"] + e["h"]
         for key in ("title", "label", "id"):
             name = re.sub(r"[-_ ]+", " ", e.get(key, "").casefold())
-            if name in {label, label + " label", label + "标签"}:
+            if name in {label, label + " label", label + "标签", label + "標籤"}:
                 return True
         return False
 
@@ -279,11 +284,13 @@ def named(text, table, *, typed="") -> Intent | None:
     """One visible button or search field in the target app. No fuzzy aliases."""
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
         return None
-    s = _POLITE.sub("", text.strip()).removeprefix("请").strip().rstrip(".!。！")
-    button = re.fullmatch(r"(?:click|press) (?:the )?([\w -]{2,50}) button|点击(.{2,50}?)按钮", s, re.I)
+    s = _request(text).rstrip(".!。！")
+    button = re.fullmatch(
+        r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CLICK + r"(.{2,50}?)按[钮鈕]", s, re.I
+    )
     field = re.fullmatch(
         r"type (.{1,162}) into (?:the )?search (?:field|box)(,? then (?:press|click) (?:the )?search button)?"
-        r"|在搜索框输入(.{1,162}?)(，?然后点击搜索按钮)?",
+        r"|在(搜索|搜尋)框[输輸]入(.{1,162}?)(?:[，,]?然[后後](" + _ZH_CLICK + r"\3按[钮鈕]))?",
         s,
         re.I,
     )
@@ -292,21 +299,22 @@ def named(text, table, *, typed="") -> Intent | None:
         label = (button[1] or button[2]).strip()
         roles = {"AXButton"}
     elif field:
-        label = "Search" if field[1] else "搜索"
+        # A named field and its button must use the same exact label.
+        label = field[3] or "Search"
         roles = {"AXSearchField", "AXTextField"}
-        quoted = field[1] or field[3]
+        quoted = field[1] or field[4]
         value = _quoted(quoted)
-        if field[2] or field[4]:
-            submit = "Click Search button" if field[1] else "点击搜索按钮"
+        if field[2] or field[5]:
+            submit = field[5] or "Click Search button"
             if value is None and field[1] and quoted.isalpha() and fast_name_ok(quoted):
                 value = quoted
             if not named(submit, table):
                 return None
-        if not value or not value.strip() or not plain_line(value) or any(c in value for c in '“”"‘’'):
+        if not value or not value.strip() or not plain_line(value):
             return None
     else:
         return None
-    if not fast_name_ok(label) or _TASKY.search(label) or re.search("然后|并且|再点|，|、", label):
+    if not fast_name_ok(label) or _TASKY.search(label) or _ZH_TASK.search(label):
         return None
     hits = [
         (n, e)
@@ -345,15 +353,18 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
-    request = _POLITE.sub("", text.strip())
+    request = _request(text)
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     if request and "\u3400" <= request[0] <= "\u9fff":
-        zh = request.removeprefix("请").strip().rstrip("。！.!")
-        if m := re.fullmatch(r"输入(?:“([^“”]+)”|\"([^\"]+)\")", zh):
-            literal = m[1] or m[2]
+        zh = request.rstrip("。！.!")
+        if zh.startswith("開啟"):
+            zh = "打開" + zh[2:]
+        if zh.startswith(("输入", "輸入")):
+            if not (literal := _quoted(zh[2:])):
+                return None
             return Intent("type", text=literal) if literal.isprintable() and len(literal) <= MAX_TYPE_CHARS else None
-        if m := re.fullmatch(r"打开\s*(Safari|Finder|Xcode|Notes|Mail|Calendar|Chrome|Firefox)", zh, re.I):
+        if m := re.fullmatch(r"打[开開]\s*(Safari|Finder|Xcode|Notes|Mail|Calendar|Chrome|Firefox)", zh, re.I):
             request = "open " + m[1]
         elif zh in _CHINESE:
             request = _CHINESE[zh]
@@ -383,7 +394,7 @@ def match(
                     link = retry
             if link:
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    s = request.rstrip(" .!").strip()
     if not s:
         return None
     low = s.lower()
@@ -417,7 +428,7 @@ def match(
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
-            if _ARTICLE.match(body) or _TASKY.search(body):
+            if body[0] in _QUOTES or _ARTICLE.match(body) or _TASKY.search(body):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
@@ -487,7 +498,7 @@ def match(
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
+        words = chord.replace("’", "'").replace("+", " ").split()
         if not words or len(words) > 5:
             return None
         keys = parse_combo("+".join(words))

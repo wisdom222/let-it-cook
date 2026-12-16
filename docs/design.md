@@ -7,7 +7,7 @@ The [Swift app](../app/Sources/LetItCookApp) owns onboarding, consent, shortcuts
 A spoken request goes through a short sequence.
 
 1. At push-to-talk, bind the pointer to an eligible window and display. Recheck the target on release. A point belongs to one utterance. The visual marker can switch sides near edges and accounts for displays with negative origins.
-2. Convert speech to text. [Direct commands](../src/letitcook/instant.py) handle exact, constrained requests. Named controls must be visible, enabled and unambiguous. A two-step search waits for a new accessibility table with the exact typed value before pressing Search. A changed value, stale target or uncertain result stops submission.
+2. Convert speech to text. [Direct commands](../src/letitcook/instant.py) handle exact, constrained requests. Simplified and traditional Chinese phrases share a small dictionary of actions. Quoted text and the spelling of named controls stay intact. A named control must be visible, enabled and unambiguous. A two-step search waits for a new accessibility table with the exact typed value before pressing Search. A changed value, stale target or uncertain result stops submission.
 3. For broader requests, prepare a limited context for the configured planner. Route actions through the same [safety checks](../src/letitcook/safety/gate.py) and client permissions. Confirmations remain interactive. Never infer acceptance from a model answer or an image of the confirmation button.
 4. Show feedback near the point. System speech provides spoken ranges. For streamed audio, the amount played drives an estimate of caption progress. Break text on grapheme boundaries and page it to fit. Stop and interruption clear old captions.
 

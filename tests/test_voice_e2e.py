@@ -70,6 +70,14 @@ def test_noise_tags_are_not_a_request():
         assert clean_transcript(text) == "", text
     assert clean_transcript(" Open the notes. [BLANK_AUDIO]") == "Open the notes."
     assert clean_transcript("افتح الملاحظات") == "افتح الملاحظات"
+    assert clean_transcript("Click [Cancel]") == "Click [Cancel]"
+    assert clean_transcript("(coughing) stop [Silence]") == "stop"
+    assert clean_transcript("請輸入「[音樂]   (春天)」") == "請輸入「[音樂]   (春天)」"
+    assert clean_transcript('type "one  [draft] (two)"') == 'type "one  [draft] (two)"'
+    assert clean_transcript('type "one  [music]" [noise]') == 'type "one  [music]"'
+    assert clean_transcript("(coughs) 請輸入「[音樂]   (春天)」 [Silence]") == "請輸入「[音樂]   (春天)」"
+    assert not is_stop("Stop (the timer)")
+    assert not is_stop("[不要]停止")
 
 
 @pytest.mark.parametrize(
@@ -98,6 +106,9 @@ def test_noise_tags_are_not_a_request():
         "قف!",
         "كفى",
         "停止。",
+        "請停止。",
+        "请取消",
+        "別動！",
         "やめて",
         "멈춰",
         "Стоп!",
@@ -112,6 +123,9 @@ def test_stop_words(text):
     "text",
     [
         "stop the timer",
+        "請停止計時",
+        "请取消会议",
+        "不要停止",
         "open the stopwatch",
         "type stop",
         "cancel my subscription",
