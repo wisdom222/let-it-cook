@@ -319,7 +319,8 @@ class Session:
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # One mode-scoped conversation. Guide can answer an immediate
         # follow-up without enabling persistent memory or acting-mode recall.
-        self._history = []  # (brain clock, mode, request, result, from_user)
+        self._history = []  # (session deadline, wall deadline, mode, (request, result, from_user))
+        self._turn_until = self._memory_until = math.inf
         self._skip_history = False
         self._interrupted = False  # no stored text or metadata for a withheld turn
         self.planning = None  # the Brain of the running task, for draw.event feedback
@@ -1017,7 +1018,15 @@ class Session:
         if guide and not context:
             context = GUIDE_CONTEXT
         if isinstance(context, Recall):
-            context, earlier = context.select(query, earlier, interrupted=self._interrupted)
+            context, earlier, expires = context.lookup(query, earlier, interrupted=self._interrupted)
+            # A reply can restate a preference or a previous reply. Inherit
+            # the shortest lifetime of what this task saw across all turns.
+            if self.current is not None:
+                self._memory_until = min(self._memory_until, expires)
+                for until, end, _, row in self._history:
+                    if earlier and any(row is selected for selected in earlier):
+                        self._turn_until = min(self._turn_until, until)
+                        self._memory_until = min(self._memory_until, end)
         hints = [memory_hint(context)] if context else []
         if earlier:
             hints.append(history_hint(earlier))
@@ -1026,13 +1035,16 @@ class Session:
     @property
     def history(self):
         """Current conversation only. Changing mode or expiring drops turns."""
-        now = self.clock.now()
         if not self.memory and self.mode != "guide":
             self._history.clear()
-        if self._history and (self._history[-1][1] != self.mode or now - self._history[-1][0] > HISTORY_TTL_S):
+        if not self._history:
+            return []
+        now, wall = self.clock.now(), time.time()
+        latest = self._history[-1]
+        self._history = [h for h in self._history if h[2] == self.mode and now < h[0] and wall < h[1]]
+        if not self._history or self._history[-1] is not latest:
             self.break_continuity()
-        self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
-        return [(q, a, user) for _, _, q, a, user in self._history]
+        return [row for _, _, _, row in self._history]
 
     def break_continuity(self):
         """An ambiguous follow-up cannot skip over an unrecorded request."""
@@ -1057,8 +1069,13 @@ class Session:
         _ = self.history  # expire first
         if is_repeat(t.title):
             return  # leave the subject and its original deadline in place
+        now = self.clock.now()
+        if now >= self._turn_until or time.time() >= self._memory_until:
+            self.break_continuity()  # a source expired while the reply was in flight
+            return
         self._interrupted = False
-        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[: 600 if guide else 400], user))
+        row = (t.title[:300], outcome[: 600 if guide else 400], user)
+        self._history.append((min(now + HISTORY_TTL_S, self._turn_until), self._memory_until, self.mode, row))
         del self._history[: -(2 if guide else TASK_HISTORY)]
 
     async def read_selection(self, text: str, selected: str) -> None:
@@ -1191,6 +1208,7 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         if point and user and not routine:
             b.pointed = lambda frame: instant.pointer_in_frame(point["x"], point["y"], frame, self.displays)
+        self._turn_until = self._memory_until = math.inf
         self._skip_history = not (self.memory or b.cfg.guide)
         self.job = asyncio.create_task(self.plan(b, t, routine, routine_only))
         return self.describe(t)

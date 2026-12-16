@@ -328,7 +328,7 @@ def test_acting_mode_requires_a_recent_user_subject_for_a_bare_repeat(tmp_path, 
             await sim.receive("memory.set", preferences=["Call me Lee"], tasks=["Send invoice"])
             for title in [None, "Don't remember this", "What is my name?", "我的名字是什么", "Call me Lee"]:
                 if title:
-                    s._history = [(s.clock.now(), mode, title, "OK", True)]
+                    s._history = [(s.clock.now() + 60, 4102444800, mode, (title, "OK", True))]
                 for repeat in ("Again", "再来一次", "照上次做"):
                     await sim.receive("input.text.append", text=repeat)
                     assert "full request" in sim.data("error")[-1]["message"]
@@ -470,7 +470,7 @@ def test_planner_rechecks_personal_context_between_turns(tmp_path, monkeypatch, 
             await sim.receive(
                 "memory.set", preferences=["Reply in French"], tasks=["Review invoices"], expires=[1050] * 2
             )
-            s._history = [(s.clock.now(), s.mode, "List invoices", "reviewed earlier", True)]
+            s._history = [(s.clock.now() + 60, 4102444800, s.mode, ("List invoices", "reviewed earlier", True))]
 
             class Planner(FakeProvider):
                 async def stream(self, messages, **kwargs):
@@ -503,5 +503,76 @@ def test_planner_rechecks_personal_context_between_turns(tmp_path, monkeypatch, 
                 assert text in seen[0] and text not in log
                 assert (text in seen[1]) == (change == "unchanged")
             assert "Polish" not in seen[1]  # only a new request can pick up a new preference
+            if change != "unchanged":
+                assert not s.history  # no late answer can reintroduce a withdrawn source
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["preference", "task"])
+@pytest.mark.parametrize("mode", ["dry-run", "guide"])
+def test_answers_cannot_outlive_their_selected_sources(tmp_path, monkeypatch, source, mode):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode=mode) as sim:
+            s = sim.session
+            s.owner = True
+            now = 1000
+            monkeypatch.setattr("letitcook.server.recall.time.time", lambda: now)
+            planner = FakeProvider(script=['done "clear skies"\n', 'done "Maple"\n', 'done "Maple at noon"\n'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            data = dict(preferences=["My calendar uses Maple"], tasks=[], expires=[1020])
+            if source == "task":
+                data = dict(preferences=[], tasks=["Check Maple calendar"], expires=[1020])
+            await sim.receive("memory.set", **data)
+            await sim.ask("Describe the weather")
+            await sim.ask("Show my calendar details")
+            assert "Maple" in planner.calls[-1]["messages"][-1].content
+            now = 1019
+            await sim.ask("然后呢？")
+            assert "Show my calendar details" in planner.calls[-1]["messages"][-1].content
+            assert "然后呢" in " ".join(s.recall("Explain it", mode == "guide"))
+            now = 1020
+            assert not s.recall("Explain it", mode == "guide")
+            assert not s.recall("Check calendar", mode == "guide")
+            assert not any("Maple" in answer for _, answer, _ in s.history)
+            if mode == "dry-run":
+                assert "clear skies" in " ".join(s.recall("Weather forecast", False))
+            planner.scripts.append('done "six receipts"\n')
+            await sim.ask("Summarize receipts")
+            assert s.history[-1][0] == "Summarize receipts"
+
+    asyncio.run(run())
+
+
+def test_unsent_candidates_never_shorten_a_reply_lifetime(monkeypatch):
+    m = Recall(
+        dict(preferences=["Reply in Italian", "I use Mail"], tasks=["Mail invoice", "Mail flyer"], expires=[9, 8, 7, 1])
+    )
+    monkeypatch.setattr("letitcook.server.recall.time.time", lambda: 0)
+    text, _, until = m.lookup("Check Mail", [])
+    assert until == 7 and "flyer" not in text
+    assert m.lookup("Calendar details", [])[2] == 9
+
+
+def test_guide_follow_ups_inherit_the_original_conversation_limit(tmp_path, monkeypatch):
+    from letitcook.server.session import HISTORY_TTL_S
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="guide") as sim:
+            s = sim.session
+            planner = FakeProvider(script='done "The button is below the menu"\n')
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            await sim.ask("Where is the calendar?")
+            s.clock.t0_mono -= HISTORY_TTL_S - 5
+            await sim.ask("And then?")
+            assert "Where is the calendar" in planner.calls[-1]["messages"][-1].content
+            assert len(s.history) == 2
+            s.clock.t0_mono -= 6
+            assert not s.history
+            await sim.ask("Then what?")
+            assert "button is below" not in planner.calls[-1]["messages"][-1].content
 
     asyncio.run(run())

@@ -1,5 +1,6 @@
 """Bounded, session-local retrieval over records already scoped by the Mac."""
 
+import math
 import re
 import time
 import unicodedata
@@ -158,7 +159,7 @@ class Recall:
                 ):
                     raise ValueError("invalid memory entry")
                 remaining -= len(text)
-                deadline = expiry[row] if row < len(expiry) else float("inf")
+                deadline = expiry[row] if row < len(expiry) else math.inf
                 row += 1
                 # The Mac can save "again" as the current request before
                 # planning. It has no independent subject to repeat.
@@ -183,13 +184,17 @@ class Recall:
             raise ValueError("missing or extra memory expiry")
 
     def select(self, query, history, *, interrupted=False):
-        """Limit follow-ups to two user turns. Corrections stand on their own."""
+        """Preview the text and conversation rows without retaining an answer."""
+        return self.lookup(query, history, interrupted=interrupted)[:2]
+
+    def lookup(self, query, history, *, interrupted=False):
+        """Report the earliest expiry among the records actually sent to the planner."""
         q = (query or "")[:2000].strip()
         if not q or _statement(q) or private_text(unicodedata.normalize("NFKC", q)):
-            return "", []
+            return "", [], math.inf
         asks_name = bool(_ASK_NAME.fullmatch(q))
         if not asks_name and _NAME_REFERENCE.search(q):
-            return "", []
+            return "", [], math.inf
         repeat = is_repeat(q)
         words = set() if asks_name or repeat else _terms(q)
         # The subject of "a report of disk usage" matters more than
@@ -202,7 +207,7 @@ class Recall:
         prior = [h for h in previous if words and not words.isdisjoint(self.task_terms.get(h[0]) or _terms(h[0]))][-2:]
         if repeat or _FOLLOW.search(q):
             if interrupted or (history and _mentions_name(history[-1][0])):
-                return "", []
+                return "", [], math.inf
             prior = prior or previous[-1:]
         seen = {q.casefold(), *(item[0].casefold() for item in prior)}
         ranked = []
@@ -216,8 +221,10 @@ class Recall:
             if tag == "name":
                 score = 10 if asks_name else 0
             if score or (repeat and tag == "task" and not prior and age == 1):
-                ranked.append((score, tag != "task", -age, text))
+                ranked.append((score, tag != "task", -age, text, deadline))
         lines = []
-        for _, pref, _, text in sorted(ranked, reverse=True)[:3]:
+        expires = math.inf
+        for _, pref, _, text, deadline in sorted(ranked, reverse=True)[:3]:
+            expires = min(expires, deadline)
             lines.append(("Preference: " if pref else "Earlier request: ") + text)
-        return "\n".join(lines), prior
+        return "\n".join(lines), prior, expires
