@@ -13,6 +13,10 @@ public final class MemoryStore {
         public var id: String { "\(scope ?? "")|\(at.timeIntervalSince1970)|\(text)" }
         public func expires(preference: Bool) -> Date { at.addingTimeInterval((preference ? 365 : 7) * 86400) }
 
+        func current(in scope: String?, at now: Date, preference: Bool) -> Bool {
+            self.scope == scope && !(now < at) && now < expires(preference: preference)
+        }
+
         public init(text: String, at: Date, scope: String? = nil) {
             self.scope = scope
             self.text = text
@@ -116,13 +120,21 @@ public final class MemoryStore {
         #"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"#
         + #"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$"#
 
-    static func slot(_ preference: String) -> String? {
+    private static let slots: [(PreferenceSlot, NSRegularExpression)] = [
+        (.name, try! NSRegularExpression(pattern: nameStatement)),
+        (.language, try! NSRegularExpression(pattern: replyLanguage)),
+        (.appearance, try! NSRegularExpression(pattern: #"^(i prefer (dark|light) mode|我更?喜[欢歡][深浅淺]色模式)$"#)),
+    ]
+
+    static func slot(_ preference: String) -> PreferenceSlot? {
         let t = preference.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
-        if t.range(of: nameStatement, options: .regularExpression) != nil { return "name" }
-        if t.range(of: replyLanguage, options: .regularExpression) != nil { return "language" }
-        if ["i prefer dark mode", "i prefer light mode"].contains(t)
-            || t.range(of: #"^我更?喜[欢歡][深浅淺]色模式$"#, options: .regularExpression) != nil { return "appearance" }
-        return nil
+        let range = NSRange(t.startIndex..., in: t)
+        return slots.first { $0.1.firstMatch(in: t, range: range) != nil }?.0
+    }
+
+    /// Read the original entry, independent of the planner's smaller prompt budget.
+    public func preference(_ slot: PreferenceSlot, scope: String?, at now: Date = Date()) -> Entry? {
+        contents.preferences.first { $0.current(in: scope, at: now, preference: true) && Self.slot($0.text) == slot }
     }
 
     public func clear() throws {
@@ -141,12 +153,11 @@ public final class MemoryStore {
         var expires = [Int]()
         func take(_ entries: [Entry], preference: Bool) -> [String] {
             entries.compactMap { e in
-                let end = e.expires(preference: preference)
-                guard e.scope == scope, !(now < e.at), now < end else { return nil }
+                guard e.current(in: scope, at: now, preference: preference) else { return nil }
                 let length = e.text.unicodeScalars.count
                 guard length <= remaining else { return nil }
                 remaining -= length
-                expires.append(Int(end.timeIntervalSince1970))
+                expires.append(Int(e.expires(preference: preference).timeIntervalSince1970))
                 return e.text
             }
         }
@@ -164,6 +175,8 @@ public final class MemoryStore {
             let rest = t.dropFirst(p.count).trimmingCharacters(in: CharacterSet(charactersIn: " ，,：:"))
             return rest.isEmpty ? nil : rest
         }
+        guard !t.contains("?"), !t.contains("？"), !t.contains("还是"), !t.contains("還是"),
+              !["吗", "嗎", "呢"].contains(t.last) else { return nil }
         let prefixes = ["我喜欢", "我習慣", "我习惯", "我更喜欢", "我更喜歡", "我喜歡", "我偏好", "我常用",
                         "i prefer ", "i always ", "i never ", "i like ", "i use ", "always ", "never "]
         return prefixes.contains(where: lower.hasPrefix) || slot(t) != nil ? t : nil

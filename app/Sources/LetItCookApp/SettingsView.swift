@@ -471,6 +471,8 @@ struct SettingsView: View {
                     Text("Choose an app in Private mode to add a preference.").font(T.callout)
                 } else {
                     PreferenceField(state: state, scope: state.memoryScope).id(state.memoryScope)
+                    Text("Ask “What’s my name?” or “What language do I prefer?” to check what you saved here.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             if memoryContents.isEmpty {

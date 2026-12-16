@@ -91,8 +91,9 @@ _NAME = re.compile(
 _ASK_NAME = re.compile(
     r"(?:(?:what(?:'s| is| was) my name|(?:what|how) (?:do|should|will|would) you (?:call|address) me"
     r"|what name do i go by|do you (?:know|remember|recall) my name|(?:(?:please|can you|could you) )?tell me my name)"
-    r"|(?:[请請][问問]|[现現]在|[请請]?告[诉訴]我)?(?:你(?:[还還]?(?:知道|记得|記得)|应该|應該)?)?(?:我叫(?:什[么麼]|啥)(?:名字)?"
-    r"|我的名字(?:[是叫]\s*(?:什[么麼]|啥|[谁誰]))?|怎[么麼][称稱]呼我)[呢吗嗎]?)[.!。！?？]*",
+    r"|[请請]?告[诉訴]我我的名字|(?:[请請][问問]|[现現]在|[请請]?告[诉訴]我)?(?:你?[还還]?(?:知道|[记記]得)我的名字"
+    r"|(?:你?[还還]?(?:知道|[记記]得))?(?:我叫(?:什[么麼]|啥)(?:名字)?|我的名字[是叫]\s*(?:什[么麼]|啥|[谁誰]))"
+    r"|你?(?:应该|應該)?怎[么麼][称稱]呼我|你叫我什[么麼])[呢吗嗎]?)[.!。！?？]*",
     re.I,
 )
 _NAME_REFERENCE = re.compile(r"\bmy name\b|我的名字|我叫(?:什[么麼]|啥)|怎[么麼][称稱]呼我", re.I)
@@ -101,6 +102,32 @@ _CHANGE = re.compile(
     r"|(?:[请請]|麻[烦煩])?(?:记住|記住|忘记|忘記|别|別|不[要必用]|勿)|我(?:更?喜欢|更?喜歡|习惯|习慣|偏好|常用))",
     re.I,
 )
+
+
+_ASK_LANGUAGE = re.compile(
+    r"(?:what|which) language (?:did i ask you to (?:use|reply in|answer in|respond in)|do i prefer"
+    r"|should you (?:use|reply in|answer in|respond in))|what(?:'s| is) my preferred (?:reply )?language"
+    r"|(?:我(?:想?[让讓]|[请請]|希望)你|你(?:[应應][该該])?)用(?:什[么麼]|哪[种種])[语語]言?(?:回答|回[复覆])我?"
+    r"|我(?:偏好|喜[欢歡])用?(?:什[么麼]|哪[种種])[语語]言(?:回答|回[复覆])?"
+)
+_ASK_APPEARANCE = re.compile(
+    r"do i prefer (?:dark or light|light or dark) mode|what(?:'s| is) my (?:saved )?appearance preference"
+    r"|我(?:更?喜[欢歡]|偏好)(?:深色(?:模式)?[还還]是[浅淺]色|[浅淺]色(?:模式)?[还還]是深色)模式"
+)
+
+
+def preference_question(text):
+    """Recognize only a complete request to read one stated preference."""
+    if not isinstance(text, str) or len(text) > 128:
+        return None
+    q = " ".join(text.lower().split()).replace("’", "'").rstrip(".!。！?？")
+    if _ASK_NAME.fullmatch(q):
+        return "name"
+    if _ASK_LANGUAGE.fullmatch(q):
+        return "language"
+    if _ASK_APPEARANCE.fullmatch(q):
+        return "appearance"
+    return None
 
 
 def is_repeat(text):

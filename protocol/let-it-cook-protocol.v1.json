@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -69,7 +69,7 @@
         "type": {"enum": [
           "session.create", "input.text.append", "selection.ask", "selection.answer", "input.audio.end", "input.audio.cancel", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "memory.lookup", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
@@ -95,6 +95,7 @@
         {"if": {"properties": {"type": {"enum": ["live.stop", "input.audio.cancel"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
+        {"if": {"properties": {"type": {"const": "memory.lookup"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryLookup"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
@@ -226,6 +227,16 @@
         }}
       },
       "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}]
+    },
+    "MemoryLookup": {
+      "x-events": ["memory.lookup"], "x-direction": "brain-to-client", "x-swift": "MemoryLookup",
+      "description": "One local read-only reply to a direct question on an authenticated Mac. Contains no saved text.",
+      "type": "object", "required": ["request_id", "slot"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "slot": {"type": "string", "enum": ["name", "language", "appearance"]}
+      },
+      "examples": [{"request_id": "evt_1", "slot": "name"}, {"request_id": "evt_2", "slot": "language"}, {"request_id": "evt_3", "slot": "appearance"}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",

@@ -423,13 +423,12 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
-    /// The latest answer Let it Cook gave in words (Copy / Insert).
-    @Published var answer: String?
-    @Published var answerNote: String?
-    /// The card holds what went wrong (an error, a lost connection), not an
-    /// answer: it says so and offers no Insert.
-    @Published var answerIsProblem = false
-    @Published var answerIsQuote = false
+    enum AnswerKind { case reply, quote, problem, preference }
+    @Published private(set) var answer: String?
+    @Published private(set) var answerKind = AnswerKind.reply
+    @Published private(set) var answerNote: String?
+    var answerIsProblem: Bool { answerKind == .problem }
+    private var answerExpiry: DispatchWorkItem?
     /// Tries the brain again by itself after the connection drops.
     let reconnectPolicy = ReconnectPolicy()
     /// The try in progress after a drop; 0 when connected or not recovering.
@@ -514,6 +513,7 @@ final class AppState: ObservableObject {
     var session: ClientSession? {
         didSet {
             guard session !== oldValue else { return }
+            discardPreference()
             discardQuote()
             if listening { abortMicrophone() }
             _ = audioTake?.drain()
@@ -695,8 +695,9 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
-        guard changed, session != nil else { return }
-        connect()
+        guard changed else { return }
+        discardPreference()
+        if session != nil { connect() }
     }
 
     func acceptDisclosure() {
@@ -945,6 +946,7 @@ final class AppState: ObservableObject {
         }
         s.events.stopMicrophone = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
+            self.discardPreference()
             self.abortMicrophone()
         }
         s.events.connected = { [weak self, weak s] created in
@@ -976,6 +978,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.discardQuote()
+            self.discardPreference()
             self.status = .unreachable(why)
             self.failPending(why)
             self.abortMicrophone()
@@ -987,17 +990,25 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self] text in
-            self?.demoSaid = text
-            self?.showAnswer(text)
+        s.events.say = { [weak self, weak s] text in
+            guard let self, let s, self.session === s else { return }
+            self.demoSaid = text
+            self.showAnswer(text)
         }
         s.events.selectionAnswer = { [weak self, weak s] text in
             guard let self, let s, self.session === s else { return }
-            self.showAnswer(text)
-            self.answerIsQuote = true
+            self.showAnswer(text, kind: .quote)
+        }
+        s.events.memoryLookup = { [weak self, weak s] slot in
+            guard let self, let s, self.session === s, self.status == .connected, s.config.ownerToken != nil,
+                  self.forcedMode == nil, !self.live, !self.listening, self.quote == nil, self.overlay.model.confirm == nil else { return }
+            self.showPreference(slot, in: s)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -1035,6 +1046,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        discardPreference()
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
@@ -1102,6 +1114,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        discardPreference()
         discardQuote()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         if session == nil { abortMicrophone() }
@@ -1114,6 +1127,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        discardPreference()
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1160,6 +1174,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening(pointing: Bool = false) {
         guard !listening, !live else { return }
+        discardPreference()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         guard let session, status == .connected else {
@@ -1197,23 +1212,49 @@ final class AppState: ObservableObject {
         return MicrophoneChoice.resolve(uid: companion.microphoneUID, in: microphones.inputDevices())?.id
     }
 
-    func showAnswer(_ text: String) {
+    func showAnswer(_ text: String, kind: AnswerKind = .reply) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
+        guard !t.isEmpty, forcedMode == nil || kind == .problem else { return }
+        dismissAnswer()
+        answerKind = kind
         answer = t
-        answerIsQuote = false
-        answerNote = nil
-        answerIsProblem = false
     }
 
-    /// What went wrong, in full, in the answer card ("What happened").
-    func showProblem(_ text: String) {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        answer = t
-        answerIsQuote = false
+    func showProblem(_ text: String) { showAnswer(text, kind: .problem) }
+
+    func dismissAnswer() {
+        answerExpiry?.cancel()
+        answerExpiry = nil
+        insertPending = false
+        answer = nil
         answerNote = nil
-        answerIsProblem = true
+    }
+
+    func discardPreference() {
+        session?.cancelMemoryLookup()
+        if answerKind == .preference { dismissAnswer() }
+    }
+
+    private func showPreference(_ slot: PreferenceSlot, in s: ClientSession) {
+        overlay.model.set(state: .done, text: "See memory in Let it Cook")
+        let now = Date()
+        var duration = 30.0
+        if !companion.memoryEnabled {
+            showAnswer("Memory is off. You can turn it on in Settings.", kind: .preference)
+        } else if !matchesMemoryScope(s) {
+            showAnswer("Connect to the app you want to check first.", kind: .preference)
+        } else if s.config.capture.includeOwnWindows {
+            showAnswer("Memory is hidden while sharing Let it Cook’s windows.", kind: .preference)
+        } else if let entry = memory.preference(slot, scope: memoryScope, at: now) {
+            showAnswer(entry.text, kind: .preference)
+            answerNote = "Saved \(entry.at.formatted(date: .abbreviated, time: .shortened)) · \(entry.scope ?? "Screen")"
+            duration = min(duration, entry.expires(preference: true).timeIntervalSince(now))
+        } else {
+            showAnswer("No current preference saved for this question in \(memoryScope ?? "Screen").", kind: .preference)
+        }
+        let expiry = DispatchWorkItem { [weak self] in self?.dismissAnswer() }
+        answerExpiry = expiry
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + duration, execute: expiry)
     }
 
     /// The companion says it in a few words (40 characters at most), the
@@ -1253,7 +1294,7 @@ final class AppState: ObservableObject {
     }
 
     func copyAnswer() {
-        guard let answer else { return }
+        guard let answer, answerKind != .preference else { return }
         answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
     }
 
@@ -1262,14 +1303,15 @@ final class AppState: ObservableObject {
     /// current mode (Dry run only shows it). The popover closes first so
     /// focus goes back to that app.
     func insertAnswer(after delay: TimeInterval = 0.35) {
-        guard let answer, !answerIsQuote, !answerIsProblem else { return }
+        guard let answer, answerKind == .reply else { return }
         guard let session, status == .connected else {
             answerNote = "Not connected to the brain."
             return
         }
         NSApp.deactivate()
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.session === session else { return }
+            guard let self, self.session === session, self.status == .connected,
+                  self.answerKind == .reply, self.answer == answer else { return }
             self.insertPending = session.insertAnswer(answer)
             self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
         }
@@ -1287,8 +1329,13 @@ final class AppState: ObservableObject {
     /// Task ids of this session already in memory (ids restart per brain session).
     var rememberedTaskIDs = Set<String>()
 
+    private func matchesMemoryScope(_ s: ClientSession) -> Bool {
+        s.config.captureMode == captureMode && s.config.targetApp == memoryScope
+            && (captureMode == .screen || memoryScope != nil)
+    }
+
     func remember(task: String) {
-        guard let session, session.config.ownerToken != nil else { return }
+        guard let session, session.config.ownerToken != nil, matchesMemoryScope(session) else { return }
         do {
             try memory.record(task: task, scope: session.config.targetApp)
             sendMemory()
@@ -1299,8 +1346,9 @@ final class AppState: ObservableObject {
     }
 
     func sendMemory() {
+        discardPreference()
         guard status == .connected, let session, session.config.ownerToken != nil else { return }
-        if companion.memoryEnabled && forcedMode == nil {
+        if companion.memoryEnabled && forcedMode == nil && matchesMemoryScope(session) {
             session.setMemory(memory.snapshot(scope: session.config.targetApp))
         } else {
             session.setMemory("")

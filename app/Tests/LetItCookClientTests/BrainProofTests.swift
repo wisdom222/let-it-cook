@@ -155,6 +155,52 @@ import Testing
         s.close()
     }
 
+    @Test(arguments: [false, true])
+    func directMemoryNeedsANewRequestFromTheVerifiedOwner(owner: Bool) throws {
+        let (s, sent) = session(owner: owner)
+        defer { s.close() }
+        var answers: [PreferenceSlot] = []
+        #expect(!s.capabilities.contains("memory.lookup"))
+        s.events.memoryLookup = { answers.append($0) }
+        #expect(s.capabilities.contains("memory.lookup") == owner)
+        func reply(_ id: String, session: String = "s_fake", slot: String = "name") {
+            s.handle(Envelope(type: "memory.lookup", session: session, ts: 0,
+                              data: ["request_id": .string(id), "slot": .string(slot)]))
+        }
+        s.opened()
+        reply("other")
+        s.handle(created(proof: s.expectedBrainProof))
+        s.sendText("What is my name?")
+        let a = try #require(sent.value.last?.id)
+        reply(a, session: "other")
+        reply(a, slot: "all")
+        reply("other")
+        #expect(answers.isEmpty)
+        reply(a)
+        reply(a)
+        #expect(answers == (owner ? [.name] : []))
+        s.sendText("What is my name?", replay: true)
+        reply(try #require(sent.value.last?.id))
+        s.endAudio()
+        let b = try #require(sent.value.last?.id)
+        s.stopSpeaking()
+        reply(b)
+        s.endAudio()
+        let c = try #require(sent.value.last?.id)
+        s.pendingLookup?.until = .now - .seconds(1)
+        reply(c)
+        s.endAudio()
+        let d = try #require(sent.value.last?.id)
+        s.setMemory("")
+        reply(d)
+        s.endAudio()
+        let e = try #require(sent.value.last?.id)
+        s.endAudio()
+        reply(e)
+        reply(try #require(sent.value.last?.id), slot: "language")
+        #expect(answers == (owner ? [.name, .language] : []))
+    }
+
     @Test func aForeignListenerNoteNamesThePortAndTheWayOut() {
         let note = BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8785/v1/session")
         #expect(note.contains("port 8785") && note.contains("Start the brain automatically"))

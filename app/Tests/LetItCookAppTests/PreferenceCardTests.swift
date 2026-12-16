@@ -1,0 +1,82 @@
+import Foundation
+import Testing
+@testable import LetItCookApp
+@testable import LetItCookClient
+import LetItCookCore
+
+@MainActor @Test func preferenceCardIsReadOnlyAndWithdrawnWithItsSource() throws {
+    final class Board: PasteboardWriting {
+        func write(_ text: String) -> Bool { Issue.record("Unexpected copy"); return false }
+    }
+    let suite = "io.github.wisdom222.let-it-cook.question-test.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let state = AppState(store: defaults, memory: MemoryStore(directory: dir))
+    state.pasteboard = Board()
+    state.captureMode = .app
+    state.privateApp = "Mail"
+    func attach(target: String? = "Mail", visible: Bool = false) -> ClientSession {
+        var config = SessionConfig()
+        config.ownerToken = "test"
+        config.captureMode = .app
+        config.targetApp = target
+        config.capture.includeOwnWindows = visible
+        config.inputTap = false
+        config.captureEnabled = false
+        let s = ClientSession(config: config)
+        state.session = s
+        state.status = .connected
+        state.wire(s)
+        return s
+    }
+    let session = attach()
+    let before = state.tasks
+    session.events.memoryLookup?(.name)
+    #expect(state.answer?.contains("off") == true)
+    state.companion.memoryEnabled = true
+    #expect(state.answer == nil)
+    try state.memory.addPreference("Call me Chris")
+    session.events.memoryLookup?(.name)
+    #expect(state.answer?.contains("No current") == true)
+    try state.addPreference("请叫我林", scope: "Mail")
+    session.events.memoryLookup?(.name)
+    #expect(state.answerKind == .preference && state.answer == "请叫我林")
+    let note = try #require(state.answerNote)
+    #expect(note.contains("Mail") && note.contains("Saved"))
+    #expect(!state.overlay.model.labelText.contains("林"))
+    state.copyAnswer()
+    state.insertAnswer()
+    #expect(state.answerNote == note && !state.insertPending && state.tasks == before)
+    try state.addPreference("Call me Lin", scope: "Mail")
+    #expect(state.answer == nil)
+    session.events.memoryLookup?(.name)
+    #expect(state.answer == "Call me Lin")
+    let shared = attach(visible: true)
+    #expect(state.answer == nil)
+    session.events.memoryLookup?(.name)
+    session.events.say("Late reply from a closed session")
+    session.events.task(TaskUpdated(taskID: "1", state: "active", title: "Call me someone else", origin: "user"))
+    #expect(state.answer == nil && state.tasks == before)
+    #expect(state.memory.preference(.name, scope: "Mail")?.text == "Call me Lin")
+    shared.events.memoryLookup?(.name)
+    #expect(state.answer?.contains("hidden") == true)
+    let stale = attach(target: nil)
+    stale.events.memoryLookup?(.name)
+    #expect(state.answer?.contains("Connect") == true)
+    let current = attach()
+    state.live = true
+    current.events.memoryLookup?(.name)
+    #expect(state.answer == nil)
+    state.live = false
+    current.events.memoryLookup?(.name)
+    #expect(state.answer == "Call me Lin")
+    state.clearMemory()
+    #expect(state.answer == nil && state.answerNote == nil)
+    state.showAnswer("New reply")
+    state.discardPreference()
+    #expect(state.answer == "New reply")
+}

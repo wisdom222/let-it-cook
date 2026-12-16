@@ -77,7 +77,7 @@ def test_cancel_audio_discards_only_the_unfinished_recording(monkeypatch):
         async def send(raw):
             sent.append(json.loads(raw)["type"])
 
-        async def listen(pcm, early, pointer):
+        async def listen(pcm, early, pointer, request_id):
             heard.append((pcm, early, pointer))
 
         session = Session(Config(provider="fake", decider="fake", stt="fake"), ws=SimpleNamespace(send=send))

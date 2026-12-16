@@ -93,6 +93,7 @@ public struct SessionEvents {
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
     public var selectionAnswer: (String) -> Void = { _ in }
+    public var memoryLookup: ((PreferenceSlot) -> Void)?
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
@@ -177,6 +178,7 @@ public final class ClientSession {
     /// started, proved it holds the owner token. Until then nothing leaves
     /// this client but session.create, and nothing the brain sends runs.
     var brainVerified = false
+    var pendingLookup: (id: String, until: ContinuousClock.Instant)?
     /// The owner proof the brain must send back (nil: no owner token, any brain).
     var expectedBrainProof: String?
     /// Events, frames, audio and state may go to the brain, and its events
@@ -263,8 +265,11 @@ public final class ClientSession {
         }
     }
 
+    public func cancelMemoryLookup() { pendingLookup = nil }
+
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() {
+        pendingLookup = nil
         clearPoint()
         speaker?.stop()
         resetLiveCaption()
@@ -281,6 +286,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = LetItCook.capabilities
+        if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
         if config.suggestRoutines, config.isPrivate, config.ownerToken != nil { c.append("routines") }
         if overlay != nil {
             c.append("draw")
@@ -519,9 +525,15 @@ public final class ClientSession {
 
     // MARK: - Outgoing
 
-    func send<T: Encodable>(_ type: String, _ payload: T) {
+    func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
         guard mayTalk, let data = try? JSONValue.from(payload) else { return }
-        connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
+        let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
+        if lookup, config.ownerToken != nil, events.memoryLookup != nil {
+            pendingLookup = (event.id, .now + .seconds(30))
+        } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
+            pendingLookup = nil
+        }
+        connection.send(event)
     }
 
     public func resumeInput() {
@@ -534,7 +546,7 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         stopSpeaking()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil), lookup: !replay)
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -575,6 +587,7 @@ public final class ClientSession {
 
     /// Discard a partial utterance without asking the service to transcribe it.
     public func cancelAudio() {
+        pendingLookup = nil
         clearPoint()
         if canCancelAudio {
             send(EventType.inputAudioCancel, [String: String]())
@@ -591,7 +604,7 @@ public final class ClientSession {
            pin.window == w.id, pin.owner == w.pid {
             data["pointer"] = ClientState.Point(x: pin.point.x, y: pin.point.y)
         }
-        send(EventType.inputAudioEnd, data)
+        send(EventType.inputAudioEnd, data, lookup: true)
     }
 
     public private(set) var supportsRoutines = false
@@ -966,6 +979,12 @@ public final class ClientSession {
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
+        case EventType.memoryLookup:
+            guard brainVerified, config.ownerToken != nil, !stopped, live == nil, env.session == sessionID,
+                  let pending = pendingLookup, .now < pending.until,
+                  let lookup = try? env.payload(MemoryLookup.self), lookup.request_id == pending.id else { return }
+            pendingLookup = nil
+            events.memoryLookup?(lookup.slot)
         case EventType.selectionAnswer:
             if !stopped, let s = try? env.payload(SayEvent.self) {
                 overlay?.model.say(s.text)

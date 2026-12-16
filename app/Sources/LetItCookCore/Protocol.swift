@@ -28,6 +28,7 @@ public enum EventType {
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
     // brain -> client
+    public static let memoryLookup = "memory.lookup"
     public static let selectionAnswer = "selection.answer"
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -476,6 +477,13 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 }
 
 // MARK: - Typed payloads (brain -> client)
+
+public enum PreferenceSlot: String, Codable, Sendable { case name, language, appearance }
+
+public struct MemoryLookup: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var slot: PreferenceSlot
+}
 
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil

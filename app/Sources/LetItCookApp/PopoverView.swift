@@ -345,16 +345,18 @@ struct PopoverView: View {
         }
     }
 
-    /// The latest answer in words: copy it, or type it into the field you were in.
     func answerCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(text: state.answerIsProblem ? "What happened" : "Answer",
-                          trailing: AnyView(Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())))
-            Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(state.answerIsQuote ? nil : 6).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        let memory = state.answerKind == .preference
+        let body = Text(verbatim: text).font(T.body).foregroundStyle(P.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(text: memory ? "Memory" : state.answerIsProblem ? "What happened" : "Answer",
+                          trailing: AnyView(Button("Dismiss") { state.dismissAnswer() }.buttonStyle(LinkButton())))
+            if memory { body.privacySensitive() }
+            else { body.lineLimit(state.answerKind == .quote ? nil : 6).textSelection(.enabled) }
             HStack(spacing: 8) {
-                Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
-                if !state.answerIsProblem && !state.answerIsQuote {  // an error is for reading, never for typing into an app
+                if !memory { Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton()) }
+                if state.answerKind == .reply {
                     Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())
                         .help("Types the answer into the field you were in, through the safety checks, in the current mode.")
                 }

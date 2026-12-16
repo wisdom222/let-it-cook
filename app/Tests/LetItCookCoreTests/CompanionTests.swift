@@ -228,11 +228,12 @@ import Testing
         #expect(MemoryStore.statedPreference(in: "remember that my team is Platform") == "my team is Platform")
         #expect(MemoryStore.statedPreference(in: "I prefer dark mode") == "I prefer dark mode")
         #expect(MemoryStore.statedPreference(in: "Always reply in French") == "Always reply in French")
-        for task in ["open Safari", "Reply in this thread", "Answer in Slack", "用邮件回复", "用電話回覆", "Call me back"] {
+        for task in ["open Safari", "Reply in this thread", "Answer in Slack", "用邮件回复", "用電話回覆", "Call me back",
+                     "我喜欢深色还是浅色模式", "我喜歡用哪種語言回答？", "我喜欢法语吗", "I prefer dark mode?"] {
             #expect(MemoryStore.statedPreference(in: task) == nil)
         }
         for preference in ["Reply in Italian", "Answer in Traditional Chinese", "請用繁體中文回答", "以后用英文回复。"] {
-            #expect(MemoryStore.slot(preference) == "language")
+            #expect(MemoryStore.slot(preference) == .language)
         }
     }
 }
@@ -260,6 +261,34 @@ extension CompanionTests {
         #expect(reopened.snapshot().tasks == ["Open Calendar"])
         try reopened.clear()
         #expect(!FileManager.default.fileExists(atPath: store.url.path))
+    }
+
+    @Test func directPreferenceIsScopedCurrentAndIndependentOfThePromptLimit() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let store = MemoryStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try store.addPreference("Call me Lee", at: now)
+        try store.addPreference("Call me Ada", scope: "Mail", at: now)
+        try store.addPreference("請叫我小林", scope: "Mail", at: now)
+        try store.addPreference("我喜欢浅色模式", scope: "Notes", at: now)
+        for n in 0..<8 {
+            try store.addPreference("\(n) " + String(repeating: "文", count: n == 0 ? 98 : 198), scope: "Mail", at: now)
+        }
+        let read = MemoryStore(directory: dir)
+        #expect(!read.snapshot(scope: "Mail", at: now).preferences.contains("請叫我小林"))
+        #expect(read.preference(.name, scope: nil, at: now)?.text == "Call me Lee")
+        #expect(read.preference(.appearance, scope: "Notes", at: now)?.text == "我喜欢浅色模式")
+        #expect(read.preference(.name, scope: "Notes", at: now) == nil)
+        #expect(read.preference(.name, scope: "Mail", at: now.addingTimeInterval(-1)) == nil)
+        let entry = try #require(read.preference(.name, scope: "Mail", at: now))
+        #expect(entry.text == "請叫我小林" && entry.at == now && entry.scope == "Mail")
+        let end = entry.expires(preference: true)
+        #expect(read.preference(.name, scope: "Mail", at: end.addingTimeInterval(-1)) == entry)
+        #expect(read.preference(.name, scope: "Mail", at: end) == nil)
+        try read.forget(entry)
+        #expect(read.preference(.name, scope: "Mail", at: now) == nil)
+        #expect(read.preference(.name, scope: nil, at: now)?.text == "Call me Lee")
     }
 
     @Test func explicitPreferencesNeverTruncateOrCreateTasks() throws {

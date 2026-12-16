@@ -196,6 +196,17 @@ A separate Swift 6.4.4 release-mode test compared the memory store at commit 57a
 
 Opening the file now costs about 0.36 ms more at the median because the Mac checks stored text at load time. Later writes validate the new text. Preparing each snapshot no longer repeats those checks across 24 records. The local service separately checks the received text. These figures cover only the Swift store, excluding transport, service work and model calls. Filesystem and CPU load affect the timings.
 
+### Checking one preference
+
+A release build of the Swift client connected over a fresh, authenticated loopback WebSocket to a Python 3.12 service on the same Mac. Each temporary store held 12 preferences and 12 tasks in a synthetic app scope. Screens, input taps and planner calls were disabled. Each trial alternated six Chinese and English name, language and appearance questions. The client checked the returned category and the exact text read from the store on every request.
+
+| Operation | p50 | p95 |
+|---|---:|---:|
+| Local read from 12 preferences | 16.5 µs | 20.7 µs |
+| From `sendText` through the service and back to the completed local read | 136.5 µs | 166.2 µs |
+
+Each value is the median of three trials of 1,000 sequential requests after 30 warm-ups per trial. The first request immediately after sending the snapshot took 2.9–4.3 ms. These figures exclude connection setup, microphone input, recognition and view rendering. They measure the narrow local question path and say nothing about planner latency. The lookup scans the existing preference array, retaining no second index of personal values.
+
 ### Saving workflow evidence
 
 A Swift release-mode harness updated a single step time in synthetic History records and wrote to an owner-only temporary folder. It compared the full-array encoder from 7a95af3 with reuse of unchanged encoded rows. Each trial also submitted a separate update to the background writer and waited for it to finish before checking the decoded records for equality. Results show the median of three warm medians with alternating order, excluding the first three pairs of each run. The queue column measures only the return to the UI thread.
