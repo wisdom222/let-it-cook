@@ -126,3 +126,37 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_live_recovery_invalidates_refs_checks_and_late_finds():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            agent = s.live
+            original = await agent.tool_find("Search button")
+            s.note_frames_held("paused")
+            s.note_frames_held(None)
+            assert not (await agent.tool_check("saved?"))["ok"]
+            assert not (await agent.tool_find("Search button"))["found"]
+            s.ring.push(Frame(_jpeg(), 1280, 831, s.clock.now()))
+            new = await agent.tool_find("Search button")
+            assert new["ref"] != original["ref"]
+            assert not (await agent.tool_act(["click @" + original["ref"]]))["ok"]
+
+            find = agent.resolver.find
+
+            async def late(*args, **kwargs):
+                result = await find(*args, **kwargs)
+                s.note_frames_held("paused")
+                s.note_frames_held(None)
+                s.ring.push(Frame(_jpeg(), 1280, 831, s.clock.now()))
+                return result
+
+            agent.resolver.find = late
+            assert not (await agent.tool_find("Search button"))["found"]
+            assert not agent.refs
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())

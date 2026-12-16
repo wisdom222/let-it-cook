@@ -502,7 +502,8 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
-        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
+        prev = self.ring.newest()
+        if kind != 1 or (prev and seq <= prev.seq and (self.frames_held or self.ring.current(prev))):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
         # dimensions. The privacy mask and observation time can still change.
@@ -539,7 +540,6 @@ class Session:
             return
         if self.cfg.ring_size:
             self._validated_jpeg = (payload, w, h)
-        prev = self.ring.newest()
         self.ring.push(
             Frame(
                 payload,
@@ -578,6 +578,7 @@ class Session:
             if not held:
                 raise instant.InstantError("Busy. Stop the active task first.")
             mode, target = self.mode, self.target_app
+            generation = self.ring.generation
             front = self.state.get("frontmost_app")
             table = self.current_table()
             intent = instant.named(text, table) if target else None
@@ -592,7 +593,8 @@ class Session:
             if (
                 self.stopping
                 or self.guard_tripped()
-                or self.frames_held
+                or self.frame_hold()
+                or generation != self.ring.generation
                 or self.mode != mode
                 or self.target_app != target
                 or (target and self.current_table() is not table)
@@ -641,7 +643,7 @@ class Session:
                 and frame
                 and table
                 and table.frame_seq < frame.seq
-                and not self.frames_held
+                and not self.frame_hold(frame)
                 and instant.named(text, table)
             ):
                 await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
@@ -865,7 +867,8 @@ class Session:
                 # that app's elements and nothing else (PROTOCOL.md).
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
-                self.elements.receive(d)
+                if not self.frame_hold():
+                    self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -985,6 +988,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
+            frame_ready=self.frame_ready,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1227,18 +1231,49 @@ class Session:
         (brain time) may be stale."""
         if reason is None:
             self.frames_held = None
+            self.ring.set_held(False)
             return
         if not isinstance(reason, str) or not reason or len(reason) > 200 or not reason.isprintable():
             raise ValueError("invalid frames_held")
+        if not self.frames_held:
+            self.elements.clear()
+            self.last_scroll = None
+            self.ring.set_held(True)
+            if self.live:
+                self.live.refs.clear()
         self.frames_held = (reason, self.frames_held[1] if self.frames_held else self.clock.now())
 
+    def frame_hold(self, frame=None):
+        if self.frames_held or not self.ring.generation:
+            return self.frames_held
+        frame = frame or self.ring.newest()
+        if not frame or not self.ring.current(frame):
+            return "waiting for a fresh frame after capture resumed", self.clock.now()
+        return None
+
+    def frame_ready(self, frame):
+        return self.ring.current(frame) and (self.fresh_after is None or frame.t > self.fresh_after)
+
     def held_message(self):
+        if not self.frames_held:
+            return "held: waiting for a fresh frame after capture resumed"
         return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
 
-    async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+    async def fresh(self, *, planning=False):
+        while self.fresh_after is not None or self.frame_hold():
+            if self.frames_held:
+                if planning:
+                    return  # the planner has its own interruptible recovery wait
+                raise ValueError(self.held_message())
+            generation = self.ring.generation
+            if not await self.ring.wait_for(
+                lambda f, g=generation: self.ring.generation != g or self.frame_ready(f), 5
+            ):
                 raise ValueError("waiting for a fresh frame")
+            if generation != self.ring.generation:
+                if not planning:
+                    raise ValueError(self.held_message())
+                continue
             self.fresh_after = None
 
     async def _cancelled_job(self, t):
@@ -1260,7 +1295,7 @@ class Session:
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
+                await self.fresh(planning=True)
                 self.planning = b
                 try:
                     if routine is None:
@@ -1349,7 +1384,7 @@ class Session:
 
     def current_table(self):
         frame = self.ring.newest()
-        if not frame or self.frames_held or self.clock.now() - frame.t > 1.5:
+        if not frame or not self.frame_ready(frame) or self.clock.now() - frame.t > 1.5:
             return None
         table = self.elements.for_frame(frame.width, frame.height)
         return table if table and table.frame_seq == frame.seq else None
@@ -1373,7 +1408,7 @@ class Session:
         frame = self.ring.newest()
         if (
             not frame
-            or self.frames_held
+            or not self.frame_ready(frame)
             or (self.mode == "drive" and (not front or self.target_app and front != self.target_app))
         ):
             return None
@@ -1401,7 +1436,7 @@ class Session:
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
+                await self.fresh(planning=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
@@ -1448,6 +1483,7 @@ class Session:
                     if (
                         not same
                         or not button
+                        or not self.frame_ready(frame)
                         or same.text != intent.text
                         or b.interrupted.is_set()
                         or self.guard_tripped()
@@ -1566,7 +1602,7 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            resolver = Resolver(ax, grounder, self.ring.visible, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
         except Exception as exc:
@@ -1603,9 +1639,12 @@ class Session:
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
+        if self.frames_held:
+            return None
+        generation = self.ring.generation
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(key, "ax.query", 2.0, query_id=key)
-        if not reply:
+        if not reply or self.ring.generation != generation:
             return None
         wins = reply.get("windows")
         self.ax_windows = [r for r in wins if isinstance(r, list)] if isinstance(wins, list) else []
@@ -1799,6 +1838,7 @@ class Session:
             case "observe":
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
+                await self.fresh()
                 f = self.ring.newest()
                 return dict(
                     jpeg=f.b64(),
@@ -1866,6 +1906,7 @@ class Session:
                 if thinking:
                     await self.label("Thinking")
                 try:
+                    await self.fresh()
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
                         images=self.ring.latest(),

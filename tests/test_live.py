@@ -224,8 +224,10 @@ def test_qwen_dispatches_on_arguments_done():
     assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
 
 
-@pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
-def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
+@pytest.mark.parametrize(
+    ("limit", "resume", "expected"), [(1, None, "FFFFF"), (2, None, "FCFFC"), (3, None, "FCCFC"), (3, 3, "FCFFC")]
+)
+def test_openai_crops_keep_a_full_screen_in_context(limit, resume, expected):
     from letitcook.live.agent import LiveAgent
 
     # F = full screen, C = crop. Two small changes, a new screen, then a small change.
@@ -240,9 +242,23 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
         frames.append(Frame(buf.getvalue(), *screen.size, t=float(seq), seq=seq))
 
     async def run():
-        session = Mock()
-        session.ring.wait_for = AsyncMock(side_effect=frames)
-        session.ring.newest.side_effect = frames
+        session = Session(Config())
+        source = iter(frames)
+        wait = session.ring.wait_for
+
+        async def feed(predicate, timeout):
+            frame = next(source, None)
+            if frame is None:
+                raise StopAsyncIteration
+            if frame.seq == resume:
+                session.note_frames_held("paused")
+                session.ring.push(Frame(jpeg(320, 160), 320, 160, frame.t))
+                session.note_frames_held(None)
+                assert not predicate(session.ring.newest())
+            session.ring.push(frame, seq=1 if frame.seq == resume else None)
+            return await wait(predicate, timeout)
+
+        session.ring.wait_for = feed
         backend = OpenAIRealtimeBackend(api_key="k")
         backend.keep_images = limit
         backend._ws = AsyncMock()

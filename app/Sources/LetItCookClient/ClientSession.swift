@@ -764,7 +764,7 @@ public final class ClientSession {
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
-        guard connection.isOpen else { return }
+        guard connection.isOpen, acceptsFrame(seq) else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
@@ -800,9 +800,29 @@ public final class ClientSession {
     var framesHeld: (why: SecureFieldMask.Hold, since: Double)?
     /// The last frame seq sent this session, across capture restarts.
     var lastFrameSeq: UInt32 = 0
+    private var heldThrough: UInt32?
+
+    /// Frames are numbered monotonically in this session, including restarts.
+    func acceptsFrame(_ seq: UInt32?) -> Bool {
+        guard let heldThrough else { return true }
+        guard framesHeld == nil, let seq else { return false }
+        return seq > heldThrough && seq <= lastFrameSeq
+    }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
-        if why != nil { clearPoint() }
+        if why != nil && framesHeld == nil {
+            heldThrough = lastFrameSeq
+            clearPoint()
+            latest = nil
+            frames.removeAll()
+            tables.removeAll()
+            lastTable = nil
+            pendingElements = nil
+            lastFocus = nil
+            lastFocusAfter = nil
+            overlay?.model.cancelPreview()
+            if inputUnfinished { halt(nack: .userInput) }
+        }
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
@@ -829,16 +849,18 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
+        if AXPermission.trusted, !readingFocus, framesHeld == nil {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
+            let after = lastRanCmd, seq = lastFrameSeq
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
+                    guard let self else { return }
+                    self.readingFocus = false
+                    guard self.acceptsFrame(seq) else { return }
+                    self.lastFocus = f
+                    self.lastFocusAfter = after
                 }
             }
         }
@@ -1220,6 +1242,14 @@ public final class ClientSession {
             if case .rejected(let r)? = parsed?.result { reason = r }
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
+        }
+        if !acceptsFrame(cmd.frame_seq) {
+            switch command {
+            case .release, .releaseMouse: break
+            default:
+                finish(cmd, ExecOutcome(ok: false, error: "capture_paused", via: "none"))
+                return
+            }
         }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)

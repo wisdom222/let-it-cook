@@ -359,12 +359,14 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
+        self.frame_ready = frame_ready
         self._verify_held: str | None = None  # why the last done check was not judged
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
@@ -556,7 +558,7 @@ class Brain:
         return Mapping.for_frame(frame).to_shot(gx, gy)
 
     async def _decide(self, questions, *, text: str, images=()) -> list | None:
-        if self.decider is None:
+        if self.decider is None or (self.frame_ready and any(not self.frame_ready(f) for f in images)):
             return None
         t0 = time.perf_counter()
         try:
@@ -564,6 +566,8 @@ class Brain:
             # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
             async with asyncio.timeout(8.0):
                 answers = await self.decider.decide(questions, text=text, images=list(images))
+                if self.frame_ready and any(not self.frame_ready(f) for f in images):
+                    return None
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
             self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
@@ -1463,9 +1467,12 @@ class Brain:
             return
         sub_index = 0
 
+        def stopped():
+            return self._stopping() or bool(self.frame_ready and not self.frame_ready(frame))
+
         async def dispatch(line: str) -> bool:
             nonlocal sub_index
-            if self.killswitch.stopped or self.interrupted.is_set():
+            if stopped():
                 return False
             f = self.ring.newest() or frame
             sub = parse_line(line, width=f.width, height=f.height)
@@ -1495,7 +1502,7 @@ class Brain:
             instruction,
             frames=self.ring,
             dispatch=dispatch,
-            should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
+            should_stop=stopped,
             stop_after_press=self.cfg.dry_run,
         )
         timing.dispatched_t = self.clock.now()
@@ -1574,7 +1581,14 @@ class Brain:
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                Frame(
+                    buf.getvalue(),
+                    crop.width,
+                    crop.height,
+                    frame.t,
+                    label=f"inspect {box}",
+                    generation=frame.generation,
+                )
             )
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
@@ -1605,24 +1619,34 @@ class Brain:
         again, wait for one newer than the hold. Returns the reason when the
         run gives up (frames_held_max_s, or a stop)."""
         held = self.frames_held() if self.frames_held else None
-        if held is None:
+        if held is None and not self._waiting_for_frame():
             return None
-        reason, since = held
+        reason, since = held or ("waiting for a fresh frame after capture resumed", self.clock.now())
         self.print(f"waiting: the app is holding screen frames ({reason})")
         self._log("frames_held", reason=reason)
         deadline = self.clock.now() + self.cfg.frames_held_max_s
-        while (held := self.frames_held()) is not None:
+        while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
             if self.clock.now() >= deadline or self.killswitch.stopped:
                 return reason
-            await asyncio.sleep(0.1)
+            if self.frame_ready:
+                await self.ring.wait_for(self.frame_ready, 0.1)
+            else:
+                await asyncio.sleep(0.1)
         # Arrival time, not seq: a capture restart numbers frames from 1 again.
         # A hold that cleared just before the deadline still gets a fair wait.
-        fresh = await self.ring.wait_for(lambda f: f.t > since, max(2.0, deadline - self.clock.now()))
-        return None if fresh is not None else reason
+        fresh = await self.ring.wait_for(
+            lambda f: self.killswitch.stopped or (self.frame_ready(f) if self.frame_ready else f.t > since),
+            max(2.0, deadline - self.clock.now()),
+            poll=0.1,
+        )
+        return None if fresh is not None and not self.killswitch.stopped else reason
+
+    def _waiting_for_frame(self) -> bool:
+        return bool(self.frame_ready and (f := self.ring.newest()) and not self.frame_ready(f))
 
     def _frames_held_now(self) -> bool:
-        return self.frames_held is not None and self.frames_held() is not None
+        return (self.frames_held is not None and self.frames_held() is not None) or self._waiting_for_frame()
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -1638,6 +1662,10 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
+        if self.frame_ready and not self.frame_ready(frame):
+            return 0, True  # capture paused during an accessibility read
+        if self.extra_images:
+            self.extra_images = [f for f in self.extra_images if f.generation == frame.generation]
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1788,6 +1816,8 @@ class Brain:
         try:
             async for raw_chunk in stream:
                 now = self.clock.now()
+                if self.frame_ready and not self.frame_ready(frame):
+                    self.killswitch.trigger("screen capture paused during planning")
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
                     break

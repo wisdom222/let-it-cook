@@ -273,6 +273,7 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        self.ref_serial = 0
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -352,22 +353,25 @@ class LiveAgent:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
-        last_seq, last_sent, prev = 0, -1e9, None
+        generation, last_seq, last_sent, prev = -1, 0, -1e9, None
         while True:
-            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
+            f = await ring.wait_for(
+                lambda f, g=generation, seq=last_seq: ring.current(f) and (f.generation != g or f.seq > seq), 5
+            )
             if f is None:
-                f = ring.newest()
+                f = ring.visible()
                 idle = getattr(self.backend, "idle_s", 0.0)
-                # While the client holds frames the newest one may be stale:
-                # never resend it as if it were the screen now.
-                held = getattr(self.s, "frames_held", None) is not None
-                if f is not None and prev is not None and idle > self.keepalive_s and not held:
+                if f is not None and prev is not None and idle > self.keepalive_s:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
-            f = ring.newest()
+            f = ring.visible()
+            if f is None:
+                continue
+            if generation != f.generation:
+                generation, prev = f.generation, None  # restart with a full image, never an old crop
             last_seq = f.seq
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
@@ -522,14 +526,26 @@ class LiveAgent:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        self.ref_serial += 1  # clearing stale targets must never reuse an old identifier
+        key = f"t{self.ref_serial}"
         self.refs[key] = found
+        if len(self.refs) > 64:
+            del self.refs[next(iter(self.refs))]
         return key
 
+    async def _find(self, target, **kwargs):
+        ring = self.s.ring
+        generation = ring.generation
+        if ring.blocked(generation):
+            return None
+        found = await self.resolver.find(target, **kwargs)
+        return None if ring.blocked(generation) else found
+
     async def tool_find(self, target: str = "") -> dict:
-        f = await self.resolver.find(target, wait_s=0.6)
+        f = await self._find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
+        ref = self._ref(f)
         await self.s.emit(
             "ink.draw",
             shape="circle",
@@ -537,7 +553,7 @@ class LiveAgent:
             color="#4285ff",
             ttl_ms=900,
         )
-        return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
+        return {"ok": True, "found": True, "ref": ref, "label": f.label, "via": f.via}
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
@@ -554,7 +570,7 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    f = await self.resolver.find(desc)
+                    f = await self._find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
@@ -597,6 +613,7 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
+        generation = self.s.ring.generation
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
@@ -614,6 +631,8 @@ class LiveAgent:
                     }
                 for line in batch:
                     resolved, err = await self._resolve_line(line.strip())
+                    if self.s.ring.blocked(generation):
+                        return {"ok": False, "done": done, "error": "Screen capture paused. Find the target again."}
                     if err:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved])
@@ -633,13 +652,14 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
-        frame = self.s.ring.newest()
+        generation = self.s.ring.generation
+        frame = self.s.ring.visible()
         ready: list[str] = []
         for line in lines[:12]:
             line = line.strip()
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
-                f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
+                f = await self._find(desc) if desc else self.refs.get(m.group(3))
                 if f is None:
                     return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
                 if desc:
@@ -654,6 +674,8 @@ class LiveAgent:
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
+            if self.s.ring.blocked(generation):
+                return {"ok": False, "done": [], "error": "Screen capture paused. Find the target again."}
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
                 self.denials += 1
@@ -664,12 +686,14 @@ class LiveAgent:
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
-        frame = self.s.ring.newest()
+        frame = self.s.ring.visible()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         async with asyncio.timeout(8):
             answers = await self.decider.decide([q], images=[frame])
+        if not self.s.ring.current(frame):
+            return {"ok": False, "error": "screen changed during check"}
         self.metrics.decisions += 1
         p = answers[0].probability if answers else None
         if p is None:

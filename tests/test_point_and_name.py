@@ -294,7 +294,7 @@ def test_unclear_search_stops_before_planning(tmp_path, monkeypatch, phrase):
 
 
 @pytest.mark.parametrize("target", [None, "FixtureApp"])
-@pytest.mark.parametrize("change", ["app", "mode", "allow"])
+@pytest.mark.parametrize("change", ["app", "mode", "resumed", "allow"])
 def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monkeypatch, target, change):
     from test_routines import app
 
@@ -323,6 +323,10 @@ def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monk
                     await sim.receive("client.state", held=[], frontmost_app="Notes", pointer=dict(x=5, y=6))
                 if change == "mode":
                     s.mode = "dry-run"
+                if change == "resumed":
+                    s.note_frames_held("paused")
+                    s.note_frames_held(None)
+                    sim.frame(FIELD, SEARCH)
                 key = sim.data("confirm.request")[0]["confirm_id"]
                 await sim.receive("confirm.reply", confirm_id=key, approved=True)
                 await s.transcription
@@ -520,5 +524,28 @@ def test_missing_label_stops_without_a_planner(tmp_path, monkeypatch):
             sim.frame(LABEL)
             task = await sim.ask("Read this label")
             assert task["state"] == "stopped" and not sim.lines and not sim.data("say")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_capture_gap_between_typing_and_submission_never_replays_or_submits(tmp_path, monkeypatch, saved):
+    from test_routines import app
+
+    def resume(sim):
+        sim.session.note_frames_held("paused")
+        sim.session.note_frames_held(None)
+        sim.frame(dict(FIELD, value="Jev"), SEARCH)
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            sim.after = resume
+            if saved:
+                await sim.register()
+                result = await sim.ask(routine_only=True)
+            else:
+                result = await sim.ask("Type Jev into the search field, then press the Search button.")
+            assert sim.lines == ['type #1 "Jev"']
+            assert result["state"] == "stopped"
 
     asyncio.run(run())

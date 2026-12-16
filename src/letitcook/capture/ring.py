@@ -19,6 +19,8 @@ class FrameRing:
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._seq = 0
+        self.generation = 0
+        self.held = False
         self.last_changed_t: float | None = None
         # Counts frames marked changed. Unlike last_changed_t it never ties
         # with a clock reading taken just before.
@@ -28,6 +30,9 @@ class FrameRing:
         with self._lock:
             self._seq = self._seq + 1 if seq is None else seq
             frame.seq = self._seq
+            frame.generation = -1 if self.held else self.generation
+            if self._frames and self._frames[-1].generation != frame.generation:
+                self._frames.clear()  # never mix screens across a hold, even in multi-frame prompts
             self._frames.append(frame)
             if frame.changed:
                 self.last_changed_t = frame.t
@@ -35,6 +40,27 @@ class FrameRing:
             waiters = self._take_waiters()
         self._wake(waiters)
         return frame
+
+    def set_held(self, held: bool) -> None:
+        with self._lock:
+            if held == self.held:
+                return
+            self.held = held
+            if held:
+                self.generation += 1
+            waiters = self._take_waiters()
+        self._wake(waiters)
+
+    def current(self, frame: Frame) -> bool:
+        """Safe inside wait_for predicates, which already hold the ring lock."""
+        return not self.held and frame.generation == self.generation
+
+    def visible(self) -> Frame | None:
+        frame = self.newest()
+        return frame if frame and self.current(frame) else None
+
+    def blocked(self, generation: int) -> bool:
+        return self.held or generation != self.generation or (generation > 0 and self.visible() is None)
 
     def notify(self) -> None:
         """Wake readers after a kept frame changed in place (its metadata arrived
@@ -90,15 +116,13 @@ class FrameRing:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None
-                if poll is None:
-                    # Register under the scan lock so a frame cannot arrive in the gap.
-                    ready = asyncio.Event()
-                    self._waiters.add((loop, ready))
-            if poll is not None:
-                await asyncio.sleep(min(poll, remaining))
-                continue
+                # A poll is a fallback for external events such as Stop.
+                # Frames still wake the reader immediately.
+                ready = asyncio.Event()
+                self._waiters.add((loop, ready))
+            wake = deadline if poll is None else min(deadline, loop.time() + poll)
             try:
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(wake):
                     await ready.wait()
             except TimeoutError:
                 # A push may have won the lock just before the timeout callback.

@@ -28,6 +28,37 @@ import Testing
         return (s, overlay)
     }
 
+    @MainActor @Test func holdCancelsQueuedInputAndRejectsLateCommandsAfterResume() async throws {
+        let (s, _) = session()
+        let mapping = try #require(s.latest)
+        s.lastFrameSeq = 1
+        let old = s.tables.add([])
+        s.lastTable = (old, [], [1512, 982])
+        s.pendingElements = (1, mapping)
+        var results = [String: ExecOutcome]()
+        s.events.commandDone = { cmd, outcome in results[cmd.cmd_id] = outcome }
+        func line(_ id: String, _ seq: UInt32?, _ text: String = "press tab") -> WireCommand {
+            WireCommand(cmdID: id, line: text, frameSeq: seq, mode: "dry-run")
+        }
+        s.queue = [line("waiting", 1, "wait 20"), line("queued", 1)]
+        s.pump()
+        s.heldFrames(.noBounds, since: 0)
+        #expect(!s.inputUnfinished && s.tables.latest == nil && s.lastTable == nil && s.pendingElements == nil)
+        #expect(s.latest == nil && s.frames.isEmpty && !s.acceptsFrame(2))
+        s.heldFrames(nil, since: 0)
+        #expect(!s.acceptsFrame(2))
+        s.lastFrameSeq = 2
+        s.frames[2] = mapping
+        s.latest = mapping
+        #expect(s.tables.add([]) != old)
+        s.queue = [line("late", 1), line("missing", nil), line("cleanup", 1, "release shift"), line("new", 2)]
+        s.pump()
+        await waitUntil { results.count == 4 }
+        #expect(results["late"]?.error == "capture_paused" && results["missing"]?.error == "capture_paused")
+        #expect(results["cleanup"]?.ok == true && results["new"]?.ok == true)
+        #expect(results["waiting"] == nil && results["queued"] == nil && s.executor.postedCount == 0)
+    }
+
     @MainActor @Test func clickRunsWhileTheCompanionIsStillFlying() async throws {
         let (s, overlay) = session()
         overlay.model.advance(pointer: .zero)

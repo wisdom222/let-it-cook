@@ -14,7 +14,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -138,6 +138,11 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    async def assess(self, cmd, frame=None, *args, **kwargs):
+        if frame and cmd.verb != "release" and self.s.frame_hold(frame):
+            return Verdict("deny", self.s.held_message())  # never send it to a risk model
+        return await super().assess(cmd, frame, *args, **kwargs)
+
     async def ask(self, cmd, verdict):
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
@@ -219,6 +224,7 @@ class WireSink(Executor):
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
+        self.releasing = lambda: False
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -269,6 +275,8 @@ class WireSink(Executor):
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+        if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame):
+            return ExecResult(cmd, error=s.held_message())
         if self.scroll_target is not None and self.scroll_target != s.scroll_target():
             return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
@@ -358,6 +366,7 @@ class SessionBrain(Brain):
         super().__init__(*args, **kwargs)
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
+            self.executor.releasing = lambda: self._releasing
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -439,6 +448,15 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        if not self._releasing and cmd.verb != "release" and self.frame_ready and not self.frame_ready(frame):
+            if assessment:
+                assessment.cancel()
+            error = self.executor.s.held_message()
+            timing.extra.update(verdict="deny", error=error)
+            self._finish_timing(timing)
+            self.confirmed.append(f"{cmd.as_written} (error: {error})")
+            self.killswitch.trigger("screen capture paused")
+            return
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).

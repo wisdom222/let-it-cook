@@ -311,6 +311,8 @@ class DexterPointer:
         if capture.x < 0 or capture.y < 0 or capture.x + capture.w > size[0] or capture.y + capture.h > size[1]:
             raise PointerError(f"dexter-server set a view {capture} outside the {size[0]}x{size[1]} frame")
         lane = Lane(capture, cursor=(capture.x + capture.w // 2, capture.y + capture.h // 2))
+        if should_stop():
+            return PointResult("stopped", "interrupted")
         await ws.send(wire.warmup(self._encode(img, capture, lane.cursor)))
         await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S)
         sid = "ff_" + uuid.uuid4().hex[:20]

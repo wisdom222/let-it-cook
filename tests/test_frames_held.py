@@ -180,3 +180,102 @@ def test_an_instant_command_does_nothing_and_names_a_hold_that_lasts():
             assert not s.acted
 
     asyncio.run(run())
+
+
+def test_resume_needs_a_post_clear_frame_even_for_same_pixels_time_and_restarted_sequence(monkeypatch):
+    from letitcook.providers.fake import FakeProvider
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            old = s.ring.newest()
+            monkeypatch.setattr(s.clock, "now", lambda: old.t)
+            s.note_frames_held(HELD)
+            s.media(frame(18))
+            s.note_frames_held(None)
+            assert not s.ring.visible()
+            work = asyncio.create_task(s.call("observe"))
+            await asyncio.sleep(0)
+            assert not work.done()
+            s.media(frame(1))
+            assert (await work)["seq"] == 1
+            assert not s.ring.newest().changed and not s.ring.current(old)
+            with pytest.raises(ValueError, match="sequence"):
+                s.media(frame(1))
+            planner = FakeProvider(script='done "read"\n')
+            b = s.brain(planning=True, model=planner)
+            b.cfg.frames_per_turn = 4
+            b.cfg.verify_done = False
+            b.extra_images.append(old)
+            work = asyncio.create_task(b.run("Read label"))
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, cmd)
+            assert (await work).status == "done"
+            assert planner.calls[0]["images"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation", ["act", "decide", "observe"])
+def test_a_second_hold_invalidates_an_existing_recovery_wait(operation):
+    async def run():
+        async with client("background") as (_, s):
+            s.note_frames_held(HELD)
+            s.note_frames_held(None)
+            work = asyncio.create_task(s.call(operation, lines=["press tab"], questions=[]))
+            async with asyncio.timeout(1):
+                while not s.ring._waiters:
+                    await asyncio.sleep(0)
+                s.note_frames_held(NO_ACCESS)
+                s.note_frames_held(None)
+                s.media(frame(18))
+                with pytest.raises(ValueError, match="held:"):
+                    await work
+            assert not s.pending
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pause", ["confirmation", "label", "ack"])
+def test_no_action_from_before_a_hold_is_sent_after_recovery(tmp_path, monkeypatch, pause):
+    from test_routines import app
+
+    from letitcook.providers.fake import FakeProvider
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            provider = FakeProvider()
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: provider)
+            s = sim.session
+
+            def resume(*_):
+                s.note_frames_held(HELD)
+                s.note_frames_held(None)
+                sim.frame()
+                assert not s.frame_hold()
+
+            if pause == "confirmation":
+                sim.approve = None
+                work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+                async with asyncio.timeout(2):
+                    await sim.blocked.wait()
+                resume()
+                key = sim.data("confirm.request")[0]["confirm_id"]
+                await sim.receive("confirm.reply", confirm_id=key, approved=True)
+                result = await work
+            else:
+                if pause == "label":
+                    label = s.label
+
+                    async def interrupt(value):
+                        if value == "Working":
+                            resume()
+                        await label(value)
+
+                    monkeypatch.setattr(s, "label", interrupt)
+                else:
+                    sim.after = resume
+                result = await s.live_act(["click 10 10", "click 20 20"])
+            assert sim.lines == (["click 10 10"] if pause == "ack" else [])
+            assert "held:" in result[-1] and not provider.calls
+
+    asyncio.run(run())

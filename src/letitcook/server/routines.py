@@ -53,6 +53,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
     brain.task = routine.request
     if not await brain.ring.wait_first():
         return RunResult("error", error="No screen frame for this routine")
+    generation = brain.ring.generation
     for index, step in enumerate(routine.steps, 1):
         if session.guard_tripped() or session.stopping or brain.killswitch.stopped or brain.interrupted.is_set():
             return RunResult("stopped")
@@ -66,6 +67,8 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
         if not frame or not brain.elements or step.action == "plan":
             return None
         table = await brain.elements.wait_for(frame.seq, frame.width, frame.height)
+        if brain.ring.blocked(generation):
+            return RunResult("stopped", "Screen capture paused during the routine")
         if session.guard_tripped() or session.stopping:
             return RunResult("stopped")
         frame = brain.ring.newest()
@@ -101,6 +104,8 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
         now = brain.clock.now()
         timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
         await brain._dispatch(cmd, timing, frame)
+        if brain.ring.blocked(generation):
+            return RunResult("stopped", "Screen capture paused during the routine")
         error = timing.extra.get("error")
         if brain.killswitch.stopped or timing.extra.get("verdict") not in ("allow", "confirm"):
             return RunResult("stopped", "routine action refused")
