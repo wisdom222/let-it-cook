@@ -332,7 +332,7 @@ class Session:
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
-        self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.last_scroll = None  # (target, (clock, dx, dy)) of an acknowledged direct user scroll
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -761,6 +761,7 @@ class Session:
                 if not all(isinstance(v, str) and v.strip() and len(v) <= 2_000 for v in (text, quote_text)):
                     raise ValueError("invalid selection or question")
                 self.require_key(self.cfg.provider)
+                self.last_scroll = None
                 self.job = asyncio.create_task(self.read_selection(text, quote_text))
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -789,10 +790,13 @@ class Session:
                 # never half of it.
                 self.note_frames_held(d.get("frames_held"))
                 self.state.pop("ax_focus", None)
-                # The same for the front app's bundle id: a report without
-                # it (another app in front in Private mode) is unknown.
+                # The Mac omits optional fields when the front app changes or
+                # is no longer visible to this session. Drop the old identity.
+                self.state.pop("frontmost_app", None)
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
+                if self.last_scroll and self.last_scroll[0] != self.scroll_target():
+                    self.last_scroll = None
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
@@ -1096,6 +1100,7 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        last, self.last_scroll = self.last_scroll, None
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1115,7 +1120,12 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=app)
+            scroll = (
+                last[1]
+                if user and last and (mode or self.mode) == self.mode and last[0] == self.scroll_target()
+                else None
+            )
+            intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app)
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
                 if not intent and (mode or self.mode) != "guide":
@@ -1304,6 +1314,17 @@ class Session:
         except TimeoutError:
             return None
 
+    def scroll_target(self):
+        front = self.state.get("frontmost_app")
+        frame = self.ring.newest()
+        if (
+            not frame
+            or self.frames_held
+            or (self.mode == "drive" and (not front or self.target_app and front != self.target_app))
+        ):
+            return None
+        return self.mode, self.target_app, front, self.state.get("frontmost_bundle"), frame.meta.get("display")
+
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
         self.mode = mode or self.mode
@@ -1314,10 +1335,12 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, point))
+        self.last_scroll = None
+        target = self.scroll_target() if user and intent.kind in ("scroll", "repeat") else None
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target))
         return self.describe(t)
 
-    async def run_instant(self, t, intent, decider=None, point=None):
+    async def run_instant(self, t, intent, decider=None, point=None, target=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1333,6 +1356,10 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Let it Cook needs Screen Recording to act.")
+                if intent.kind == "repeat":
+                    if not target or target != self.scroll_target():
+                        raise instant.InstantError("Scroll target changed. Please say the direction again.")
+                    b.executor.scroll_target = target  # recheck after any safety decision
                 reading = intent.kind == "read"
                 if reading and not self.current_table():
                     await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
@@ -1376,8 +1403,9 @@ class Session:
                     lines.append(button.text)
                     await b.raw([button.text])
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
             self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if failed or skipped or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1394,6 +1422,9 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                cmd = b._last_mutating_cmd
+                if target and cmd and cmd.verb == "scroll" and target == self.scroll_target():
+                    self.last_scroll = target, (self.clock.now(), cmd.args["dx"], cmd.args["dy"])
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -1579,6 +1610,7 @@ class Session:
             if not held:
                 return ["busy: another action is running (task stop to cancel it)"]
             self.validate_mode(self.mode)
+            self.last_scroll = None
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
             if self.frames_held is not None:
@@ -1628,10 +1660,12 @@ class Session:
                     await self.emit("error", code="insert", message="Insert did not run")
                 await self.label("Listening")
 
+        self.last_scroll = None
         self.job = asyncio.create_task(run())
         return self.job
 
     async def stop(self, notify=True):
+        self.last_scroll = None
         self.stopping = True
         try:
             cancelled = []
@@ -1731,6 +1765,8 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if self.mode != args["mode"]:
+                    self.last_scroll = None
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":
@@ -1752,6 +1788,7 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                self.last_scroll = None
 
                 async def act():
                     await self.fresh()

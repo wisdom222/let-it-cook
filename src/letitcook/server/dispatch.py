@@ -215,6 +215,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.scroll_target = None  # only a repeat of the user’s direct scroll
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -232,10 +233,7 @@ class WireSink(Executor):
             await s.publish_tasks()
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
-            res = await super().execute(cmd, frame)
-            if cmd.verb == "scroll" and res.error is None:
-                s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-            return res
+            return await super().execute(cmd, frame)
         s.validate_mode(s.mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
@@ -271,6 +269,8 @@ class WireSink(Executor):
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+        if self.scroll_target is not None and self.scroll_target != s.scroll_target():
+            return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
@@ -291,8 +291,6 @@ class WireSink(Executor):
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
             await s.emit("say", text=CLIPBOARD_NOTICE)
-        if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         at = reply.get("at")
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
@@ -499,7 +497,9 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
+            # Only the planner can use a fresh frame to recover. Direct
+            # commands stop on a refusal without spending five seconds here.
+            if error == "stale_target" and s.planning is self:
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:

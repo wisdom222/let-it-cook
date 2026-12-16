@@ -412,6 +412,7 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
 
     async def run():
         async with client("drive") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Notes", held=[])
             await send(ws, "input.text.append", text="scroll down 2", pointer=dict(x=110, y=60))
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
@@ -442,6 +443,73 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             assert c["line"] == 'open "Nonexistent"'
             await ack(ws, c, ok=False, error="open_not_found")
             assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["app", "omitted", "bundle", "held", "mode", "stop", "input", "external", "refused"])
+def test_only_an_uninterrupted_user_scroll_can_repeat(monkeypatch, change):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            front = dict(held=[], frontmost_app="Notes", frontmost_bundle="example.notes")
+            await send(ws, "client.state", **front)
+            await send(ws, "input.text.append", text="scroll down", replay=change == "external")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c, ok=change != "refused", error="stale_target" if change == "refused" else None)
+            await asyncio.wait_for(s.job, 1)
+            if change in ("external", "refused"):
+                assert s.last_scroll is None
+                return
+            assert s.last_scroll is not None
+            if change == "input":
+                await send(ws, "input.text.append", text="next tab")
+                await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+                await asyncio.wait_for(s.job, 1)
+            elif change == "mode":
+                await s.call("set_mode", mode="dry-run")
+                await s.call("set_mode", mode="drive")
+            elif change == "stop":
+                await s.stop()
+            else:
+                data = {
+                    "app": dict(front, frontmost_app="Mail"),
+                    "omitted": dict(held=[]),
+                    "bundle": dict(front, frontmost_bundle="other.notes"),
+                    "held": dict(front, frames_held="hidden"),
+                }[change]
+                await s.receive(json.dumps(dict(type="client.state", data=data)))
+                if change == "omitted":
+                    assert not s.state.get("frontmost_app")
+                await s.receive(json.dumps(dict(type="client.state", data=front)))
+            assert s.last_scroll is None
+
+    asyncio.run(run())
+
+
+def test_repeat_rechecks_the_app_after_the_gate(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Notes", held=[])
+            await send(ws, "input.text.append", text="scroll up")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await asyncio.wait_for(s.job, 1)
+            assert s.last_scroll
+            label = s.label
+
+            async def switch_at_post(value):
+                if value == "Working":
+                    s.state["frontmost_app"] = "Mail"
+                await label(value)
+
+            monkeypatch.setattr(s, "label", switch_at_post)
+            await send(ws, "input.text.append", text="again")
+            assert "changed" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 1)
+            assert s.last_scroll is None and len(s.acted) == 1
 
     asyncio.run(run())
 
