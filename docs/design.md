@@ -17,7 +17,11 @@ Selection questions and source lookup have their own paths. A selection requires
 
 [Local speech](../src/letitcook/audio/local_speech.py) reuses the bundled ONNX Runtime, NumPy and filter bank front end. The optional [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) model by Alibaba (iic, FunAudioLLM) uses the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). The k2-fsa conversion is pinned to one revision. Both files are checked by SHA-256 during installation. No speech weights ship in the app.
 
-One recognition model is held at a time. A language hint belongs to one utterance. SenseVoice uses 120 ms of boundary padding, literal text decoding and a speech event check. A confident tag or punctuation alone cannot make a request. At least one word fragment must reach a 0.4 posterior. Even after that noise check the recognizer can mishear a command. Long utterances split near a low-energy interval to bound temporary buffers. A rejected part invalidates the whole transcript. The local setting covers transcription only. A remote planner may receive text, and spoken answers can use an external voice provider.
+One recognition model is held at a time. A language hint belongs to one utterance. SenseVoice uses 120 ms of boundary padding, literal text decoding and a speech event check. A confident tag or punctuation alone cannot make a request. At least one word fragment must reach a 0.4 posterior. Even after that noise check the recognizer can mishear a command. Long utterances split near a low-energy interval to bound temporary buffers. A rejected part invalidates the whole transcript.
+
+With confirmations enabled, push-to-talk checks a supported two-step search before registering a task in Background or Drive. The pill displays the exact term up to 40 characters. Cancel, timeout, ambiguous quotes or a changed target stop the request. A prompt with no command ID reviews the transcript only. Approval leaves action checks in force. In Private mode the field and button must already match, and approval stays bound to that accessibility table. In Screen mode the foreground app must be known and unchanged at review. The configured planner can then receive the request. A model can still misunderstand its task. This review covers a small set of phrases and is independent of the menu bar's web lookup.
+
+The local setting covers transcription only. A remote planner may receive text, and spoken answers can use an external voice provider.
 
 ## Personal memory and agent experience
 

@@ -208,15 +208,18 @@ public final class BuddyModel: ObservableObject {
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Let it Cook wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce("Allow \(summary)? \(Int(countdown)) seconds left.", high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
     /// first `approveSettle` seconds, never from input Let it Cook posted.
     public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
+        let now = clock()
+        // A delayed animation tick must not extend the approval deadline.
+        let approved = approved && c.remaining(at: now) > 0
         if approved {
-            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
+            if let why = Self.approvalRefusal(sinceShown: now - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return
             }
@@ -230,7 +233,7 @@ public final class BuddyModel: ObservableObject {
 
     public func hoverConfirm(_ inside: Bool) {
         guard var c = confirm else { return }
-        let t = Self.now
+        let t = clock()
         if inside, c.hoverStart == nil { c.hoverStart = t }
         if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
         confirm = c

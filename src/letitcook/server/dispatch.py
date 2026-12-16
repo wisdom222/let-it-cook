@@ -2,7 +2,6 @@
 
 import base64
 import math
-import uuid
 from contextlib import suppress
 from io import BytesIO
 
@@ -140,9 +139,6 @@ class WireGate(SafetyGate):
         return super().mouse_held(set(held) | self.reported_held())
 
     async def ask(self, cmd, verdict):
-        s = self.s
-        key = uuid.uuid4().hex
-        await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
@@ -151,17 +147,9 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
-        await s.label("Working")
-        return approved is True
+        if self.held:
+            what += " (held: " + ", ".join(sorted(self.held)) + ")"
+        return await self.s.confirm(what, self.s.cmd_id)
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)

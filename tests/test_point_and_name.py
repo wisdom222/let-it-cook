@@ -185,7 +185,168 @@ def test_typed_search_only_submits_exact_fresh_value(tmp_path, monkeypatch, valu
             sim.after = lambda c: c.frame(dict(FIELD, value=value), dict(SEARCH, enabled=enabled))
             result = await sim.ask("Type Jev into the search field, then press the Search button.")
             assert sim.lines == ['type #1 "Jev"'] + (["press #2"] if run else [])
+            assert not sim.data("confirm.request")
             assert result["state"] == ("done" if run else "stopped")
+
+    asyncio.run(check())
+
+
+VOICE = b"\x00\x30" * (6 * 24000)  # FakeSTT delivers three words per second
+SPOKEN_SEARCH = "Type jv into the search field then press the search button."
+
+
+@pytest.mark.parametrize(
+    "spoken, label, term",
+    [
+        (SPOKEN_SEARCH, "Search", "jv"),
+        ('Please type "Le Havre" into the search box, then click Search button.', "Search", "Le Havre"),
+        ("在搜索框输入天气然后点击搜索按钮。", "搜索", "天气"),
+        ("請在搜尋框輸入「臺北 天氣」，然後按一下搜尋按鈕。", "搜尋", "臺北 天氣"),
+    ],
+)
+def test_spoken_search_shows_exact_term_before_typing(tmp_path, monkeypatch, spoken, label, term):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            field, button = dict(FIELD, placeholder=label), dict(SEARCH, title=label)
+            sim.frame(field, button)
+            sim.after = lambda c: c.frame(dict(field, value=term), button)
+            sim.session.cfg.stt = "fake:" + spoken
+            await sim.session.listen(VOICE)
+            assert sim.data("confirm.request")[0]["summary"] == f"Search for “{term}”"
+            await sim.session.job
+            assert sim.lines == [f'type #1 "{term}"', "press #2"]
+            kinds = [e["type"] for e in sim.events]
+            assert kinds.index("confirm.request") < kinds.index("task.updated") < kinds.index("computer.commands")
+            assert sim.data("task.updated")[-1]["state"] == "done"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cause", ["denied", "escape", "changed", "held", "expired", "timeout", "wrong_id"])
+def test_unapproved_search_never_acts_or_creates_history(tmp_path, monkeypatch, cause):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            s.cfg.stt = "fake:" + SPOKEN_SEARCH
+            sim.approve = None
+            if cause == "timeout":
+                request = s.request
+                s.request = lambda k, kind, timeout, **data: request(k, kind, 0.02, **data)
+            s.media(HEADER.pack(2, 0.1, 1) + VOICE)
+            await sim.receive("input.audio.end")
+            async with asyncio.timeout(2):
+                await sim.blocked.wait()
+                assert not sim.lines and not sim.data("task.updated")
+                key = sim.data("confirm.request")[0]["confirm_id"]
+                with pytest.raises(ValueError, match="busy"):
+                    await s.start("scroll down", user=True)
+                if cause == "changed":
+                    sim.frame(dict(FIELD, value="someone else's search"), SEARCH)
+                elif cause == "held":
+                    s.note_frames_held("window covered")
+                elif cause == "expired":
+                    s.ring.newest().t -= 2
+                elif cause == "escape":
+                    await sim.receive("computer.input.nack", scope="escape", cmd_ids=[], released=[])
+                elif cause == "wrong_id":
+                    await sim.receive("confirm.reply", confirm_id="another", approved=True)
+                    assert not s.pending[key].done()
+                if cause != "timeout":
+                    await sim.receive("confirm.reply", confirm_id=key, approved=cause not in {"denied", "wrong_id"})
+                if cause != "escape":
+                    await s.transcription
+                    assert sim.data("error") and s.status == "Listening"
+                await sim.receive("confirm.reply", confirm_id=key, approved=True)
+            assert not s.pending and not s.turn_busy() and not s.history
+            assert not sim.lines and not sim.data("task.updated") and not sim.data("computer.safety.started")
+            assert "jv" not in s.telemetry.path.read_text()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        'Type "Jav into the search field", then press the search button.',
+        SPOKEN_SEARCH.replace("jv", '"password"'),
+        SPOKEN_SEARCH.replace("jv", "x" * 41),
+        SPOKEN_SEARCH.replace("jv", '"a  b"'),
+        "在搜索框输入‘天气，然后点击搜索按钮。",
+    ],
+)
+def test_unclear_search_stops_before_planning(tmp_path, monkeypatch, phrase):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            from test_ptt_overlay_fits import _Says
+
+            monkeypatch.setattr("letitcook.server.session.make_stt", lambda *_: _Says(phrase))
+            await sim.session.listen(VOICE)
+            assert sim.data("error")[0]["message"] == "Unclear search term. Type it instead."
+            assert not sim.data("confirm.request") and not sim.data("task.updated") and not sim.lines
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("target", [None, "FixtureApp"])
+@pytest.mark.parametrize("change", ["app", "mode", "allow"])
+def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monkeypatch, target, change):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            s.cfg.stt = "fake:" + SPOKEN_SEARCH
+            s.target_app = target
+            s.capture_mode = "app" if target else "screen"
+            if target:
+                s.mode, s.consent = "drive", True
+                s.modes.add("drive")
+            else:
+                s.elements.clear()
+            await sim.receive("client.state", held=[], frontmost_app="FixtureApp", pointer=dict(x=5, y=6))
+            sim.approve = None
+            planner = FakeProvider(script=['done "checked"\n'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr(s.cfg, "provider", "ollama:local")
+            sim.after = lambda c: c.frame(dict(FIELD, value="jv"), SEARCH)
+            s.transcription = asyncio.create_task(s.listen(VOICE))
+            async with asyncio.timeout(2):
+                await sim.blocked.wait()
+                assert not planner.calls and not sim.lines and not sim.data("task.updated")
+                if change == "app":
+                    await sim.receive("client.state", held=[], frontmost_app="Notes", pointer=dict(x=5, y=6))
+                if change == "mode":
+                    s.mode = "dry-run"
+                key = sim.data("confirm.request")[0]["confirm_id"]
+                await sim.receive("confirm.reply", confirm_id=key, approved=True)
+                await s.transcription
+                if change != "allow":
+                    assert sim.data("error") and not planner.calls and not sim.lines and not s.job
+                    return
+                await s.job
+            assert len(planner.calls) == (0 if target else 1)
+            assert sim.lines == (['type #1 "jv"', "press #2"] if target else ['done "checked"'])
+
+    asyncio.run(check())
+
+
+def test_spoken_search_respects_confirmation_setting(tmp_path, monkeypatch):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            sim.session.confirmations = False
+            sim.session.cfg.stt = "fake:" + SPOKEN_SEARCH
+            sim.after = lambda c: c.frame(dict(FIELD, value="jv"), SEARCH)
+            await sim.session.listen(VOICE)
+            await sim.session.job
+            assert sim.lines == ['type #1 "jv"', "press #2"] and not sim.data("confirm.request")
 
     asyncio.run(check())
 

@@ -215,8 +215,15 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            let words = Text(verbatim: summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }.frame(height: 148)
+            }
+            .frame(maxHeight: 148)
+            .layoutPriority(-1)
+            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -226,13 +233,10 @@ public struct ConfirmPill: View {
             Button("Now") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
-        .fixedSize()
+        .padding(6)
+        .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Let it Cook wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("Allow \(summary)? \(secs) seconds left.")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
     }

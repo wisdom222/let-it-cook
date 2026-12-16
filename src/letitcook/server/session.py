@@ -378,6 +378,15 @@ class Session:
         finally:
             self.pending.pop(key, None)
 
+    async def confirm(self, summary, cmd_id=None):
+        key = uuid.uuid4().hex
+        await self.label("Waiting for you")
+        reply = await self.request(
+            key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60
+        )
+        await self.label("Working" if cmd_id else "Listening")
+        return reply is True
+
     def resolve(self, key, value):
         future = self.pending.get(key)
         if future and not future.done():
@@ -560,6 +569,35 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
+    async def review_search(self, term, text):
+        """Hold the turn until approval, before creating or sharing any task."""
+        with self.live_turn() as held:
+            if not held:
+                raise instant.InstantError("Busy. Stop the active task first.")
+            mode, target = self.mode, self.target_app
+            front = self.state.get("frontmost_app")
+            table = self.current_table()
+            intent = instant.named(text, table) if target else None
+            if target and not intent:
+                raise instant.InstantError("Check the search field and button.")
+            if (not target and not front) or (mode == "drive" and target and front != target):
+                raise instant.InstantError("Switch to the search app first.")
+            if not await self.confirm(f"Search for “{term}”"):
+                raise instant.InstantError("Search canceled.")
+            if target and not self.current_table() and (frame := self.ring.newest()):
+                await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
+            if (
+                self.stopping
+                or self.guard_tripped()
+                or self.frames_held
+                or self.mode != mode
+                or self.target_app != target
+                or (target and self.current_table() is not table)
+                or ((not target or mode == "drive") and self.state.get("frontmost_app") != front)
+            ):
+                raise instant.InstantError("The search target changed. Try again.")
+            return intent
+
     async def listen(self, pcm, early=None, point=None):
         try:
             failure = None
@@ -586,6 +624,11 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            review = None
+            if self.confirmations and self.mode in ("background", "drive"):
+                review = instant.spoken_search(text)
+                if review:
+                    term, text = review
             # The image may precede its AX table. Only the transcription
             # task can wait here (the socket reader must keep ingesting AX).
             # An older table may justify a short wait, never an action.
@@ -600,7 +643,15 @@ class Session:
             ):
                 await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
             if not self.guard_tripped():
-                await self.start(text, user=True, point=point)  # spoken by the user
+                if review and (intent := await self.review_search(term, text)):
+                    # Keep the reviewed table bound through dispatch. Never
+                    # turn an expired approval into a new planner request.
+                    self.validate_mode(self.mode)
+                    self.start_instant(text, intent, user=True, point=point)
+                else:
+                    await self.start(text, user=True, point=point)
+        except instant.InstantError as exc:
+            await self.emit("error", code="audio", message=str(exc))
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1493,7 +1544,7 @@ class Session:
 
     @contextmanager
     def live_turn(self):
-        """Hold the one acting turn for a whole Live batch: every line of one
+        """Hold the turn for a spoken search review or Live batch: every line of one
         `act` or `draw` call, the target lookups between them, the safety gate
         and any confirmation the user has not answered yet.
 

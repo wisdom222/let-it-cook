@@ -79,6 +79,21 @@ Median completion was 2.20× faster for search, 2.44× faster for the button and
 
 For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
 
+### A spoken request through a simulated app
+
+Another run at commit 20f6f80 replaced the 300 ms delay with warm, automatic recognition of each scenario spoken by macOS Samantha at 175 words per minute. The simulation used the same planner and safety delays, the push-to-talk endpoint at 100 ms after speech, and seed 23. All 20 PCM inputs matched across all three runs by SHA-256. Each scenario used one synthesized utterance with four noise tails. The app, action acknowledgements and cloud model behavior were simulated. The table gives median milliseconds from the end of speech to the simulated result.
+
+| Scenario | Freefall Whisper Small | Let it Cook Whisper Small | Let it Cook SenseVoice Small |
+|---|---:|---:|---:|
+| Read a named label | 2,472 | 803 | 148 |
+| Scroll down | 804 | 940 | 114 |
+| Click Search | 3,222 | 1,320 | 529 |
+| Find in a non-browser fixture | 3,996 | 5,964 | 3,342 |
+
+All four trials in each cell matched the expected words and the fixture's result. The small sample and variable Whisper timing limit these comparisons. The fifth task required typing and submitting the case-sensitive name “Jev”. It passed only 1/4, 0/4 and 0/4 times respectively. The scripted planner sometimes typed the expected word despite incorrect speech recognition. These counted as misses. SenseVoice transcribed “jv” four times. A new field value matching that transcript could still be the wrong name.
+
+Replaying all 12 search transcripts through the revised service stopped six with misplaced quotes. The other six displayed the recognized spelling. With the simulated user declining, none started a planner request, created a task or posted input. A person who approves a misheard term can still submit it. Synthetic latency tests approve confirmations immediately and exclude human review time.
+
 ## Local recall
 
 `make bench-memory` builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.

@@ -40,6 +40,18 @@ import LetItCookCore
         #expect(m.confirm == nil && b.answers.count == 1 && b.answers[0] == ("c1", true))
     }
 
+    @Test func lateClickCannotBeatTheTimeoutBetweenAnimationFrames() {
+        let (m, b) = model()
+        b.t = 105
+        m.hoverConfirm(true)
+        b.t = 108
+        m.hoverConfirm(false)
+        b.t = 113
+        m.answerConfirm(true, source: .click)
+        #expect(m.confirm == nil && b.answers.count == 1 && b.answers[0] == ("c1", false))
+        #expect(b.log.isEmpty)
+    }
+
     @Test func inputLetItCookPostedNeverApproves() {
         for reason in ["the event was posted by Let it Cook", "Let it Cook was posting input"] {
             let (m, b) = model()

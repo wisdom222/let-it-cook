@@ -280,6 +280,43 @@ def read_value(label, table, point=None):
     return None
 
 
+_FIELD = re.compile(
+    r"type (.{1,162}) into (?:the )?search (?:field|box)(,? then (?:press|click) (?:the )?search button)?"
+    r"|在(搜索|搜尋)框[输輸]入(.{1,162}?)(?:[，,]?然[后後](" + _ZH_CLICK + r"\3按[钮鈕]))?",
+    re.I,
+)
+
+
+def spoken_search(text: str) -> tuple[str, str] | None:
+    """Review the literal before choosing either a direct action or a planner."""
+    s = _request(text).rstrip(".!。！")
+    # A misplaced quote after "field" is a common transcription error.
+    # Recognize the request even when its literal cannot be parsed safely.
+    if not (
+        (s.lower().endswith(" search button") and re.match(r"type .+ into (?:the )?search (?:field|box)", s, re.I))
+        or (s.endswith(("按钮", "按鈕")) and re.match(r"在(?:搜索|搜尋)框[输輸]入.+然[后後]", s))
+    ):
+        return None
+    if (m := _FIELD.fullmatch(s)) and (m[2] or m[5]):
+        literal = m[1] or m[4]
+        value = _quoted(literal)
+        if value is None and literal.isalpha() and fast_name_ok(literal):
+            value = literal
+            # Mandarin dictation often has no quotation marks. Quote the
+            # reviewed word only, without relaxing the typed grammar.
+            if m[4]:
+                text = s[: m.start(4)] + "「" + value + "」" + s[m.end(4) :]
+        if (
+            value
+            and len(value) <= 40
+            and value == " ".join(value.split())
+            and value.isprintable()
+            and retainable(value)
+        ):
+            return value, text
+    raise InstantError("Unclear search term. Type it instead.")
+
+
 def named(text, table, *, typed="") -> Intent | None:
     """One visible button or search field in the target app. No fuzzy aliases."""
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
@@ -288,12 +325,7 @@ def named(text, table, *, typed="") -> Intent | None:
     button = re.fullmatch(
         r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CLICK + r"(.{2,50}?)按[钮鈕]", s, re.I
     )
-    field = re.fullmatch(
-        r"type (.{1,162}) into (?:the )?search (?:field|box)(,? then (?:press|click) (?:the )?search button)?"
-        r"|在(搜索|搜尋)框[输輸]入(.{1,162}?)(?:[，,]?然[后後](" + _ZH_CLICK + r"\3按[钮鈕]))?",
-        s,
-        re.I,
-    )
+    field = _FIELD.fullmatch(s)
     submit = ""
     if button:
         label = (button[1] or button[2]).strip()
