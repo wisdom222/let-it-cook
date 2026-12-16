@@ -19,7 +19,7 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 
 1. Pick **Demo** for a scripted dry run without a model account. Review what the app will share before connecting. macOS controls access to the screen, Accessibility and the microphone separately.
 2. For real tasks, choose a model in **Settings → Models**. Options include a local Ollama vision model, a signed-in Codex CLI and API providers. API use can cost money. The app stores keys in macOS Keychain.
-3. For speech, choose a transcription service or download a model in **Settings → Voice**. For Chinese, try Whisper Small or Whisper Turbo and select Chinese. Local transcription keeps push-to-talk audio on the Mac. A remote planner can still receive the transcript and screen context.
+3. For speech, choose a transcription service or download a model in **Settings → Voice**. For Mandarin, try SenseVoice Small and select Chinese. Local transcription keeps push-to-talk audio on the Mac. A remote planner can still receive the transcript and screen context.
 4. In **Settings → Privacy**, choose **Private mode** to share just one app. The default capture setting covers the display. Use a test window for your first task.
 
 ## Use it
@@ -38,6 +38,12 @@ In Private mode, point at a static label and say “Read this label” or “读
 
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
 
+## Voice that stays on your Mac
+
+In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. Automatic language detection can miss single words, including “stop”. Double-press Esc to interrupt a task directly.
+
+[SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by Alibaba (iic, FunAudioLLM) supports Mandarin, Cantonese, English, Japanese and Korean. The optional 240 MB [ONNX conversion](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) is maintained by k2-fsa. Review the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) before downloading. Each model has its own terms. Weights are separate from the app and its MIT license.
+
 ## What is remembered
 
 - **Memory** is off on first launch. When enabled, the built-in service can send relevant recent requests and stated preferences to your chosen planner. Review or delete entries in **Settings → Privacy**.
@@ -52,7 +58,8 @@ See [Privacy and safety](SECURITY.md), [architecture and research notes](docs/de
 ```sh
 make venv            # development dependencies
 make check           # repository checks, Python and Swift tests
-make bench           # synthetic speech tasks and local memory retrieval
+make bench           # simulated speech tasks and local memory retrieval
+make bench-speech    # installed SenseVoice model, local-stt extra and macOS voices
 make dmg             # build and verify an Apple silicon disk image
 make upstream-review # compare the reviewed upstream revision with main
 ```

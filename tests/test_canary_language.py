@@ -53,7 +53,25 @@ def test_preloaded_model_does_not_keep_another_requests_language(runtime):
     assert [call.kwargs["language"] for call in calls] == ["fr", "es", "en", "fr"]
 
 
-@pytest.mark.parametrize("spec", ["parakeet:v3", "whisper:small", "whisper:turbo"])
-def test_auto_detecting_models_keep_their_own_language_detection(runtime, spec):
-    recognize(spec, "fr")
+def test_sensevoice_shares_the_loaded_model_but_not_its_language(runtime, monkeypatch):
+    recognizer = MagicMock()
+    monkeypatch.setattr(local_speech, "SenseVoice", recognizer)
+    for code in ("zh-Hans", "en", "yue", "auto"):
+        recognize("sensevoice:small", code)
+    calls = recognizer.return_value.recognize.call_args_list
+    assert recognizer.call_count == 1
+    assert [call.kwargs.get("language") for call in calls] == ["zh", "en", "yue", None]
+
+
+def test_parakeet_always_detects_language(runtime):
+    recognize("parakeet:v3", "fr")
     assert "language" not in runtime.load_model.return_value.recognize.call_args.kwargs
+
+
+@pytest.mark.parametrize("spec", ["whisper:small", "whisper:turbo"])
+def test_whisper_respects_language_per_utterance(runtime, spec):
+    for code in ("zh-CN", "auto", "fr", ""):
+        recognize(spec, code)
+    assert runtime.load_model.call_count == 1
+    calls = runtime.load_model.return_value.recognize.call_args_list
+    assert [call.kwargs.get("language") for call in calls] == ["zh", None, "fr", None]

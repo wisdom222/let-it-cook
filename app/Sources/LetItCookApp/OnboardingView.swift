@@ -30,6 +30,7 @@ struct OnboardingView: View {
     @ViewState var launchNote: String?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
+    @Environment(\.openURL) var openURL
     @Environment(\.onboardingStatic) var isStatic
     @ScaledMetric(relativeTo: .largeTitle) var titleSize: CGFloat = 28
     @ScaledMetric(relativeTo: .title3) var subtitleSize: CGFloat = 15
@@ -301,7 +302,7 @@ struct OnboardingView: View {
         case .permissions:
             return grantedCount == 3
                 ? Copy(title: "All allowed", subtitle: "Let it Cook can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Let Let it Cook see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                : Copy(title: "Choose what Let it Cook can access", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
         }

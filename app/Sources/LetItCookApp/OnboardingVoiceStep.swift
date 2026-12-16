@@ -57,7 +57,16 @@ extension OnboardingView {
 
     // MARK: Speech to text
 
+    var suggestedModel: String {
+        let language = state.voiceLanguage.isEmpty ? Locale.preferredLanguages.first ?? "" : state.voiceLanguage
+        return LocalSpeechModel.suggested(for: language)
+    }
+
     @ViewBuilder var speechModelList: some View {
+        let choices = LocalSpeechModel.all.filter {
+            ["parakeet:v3", "sensevoice:small", "whisper:small", state.speechModel].contains($0.id)
+                || speech.state($0.id) == .ready || speech.working == $0.id
+        }
         VStack(alignment: .leading, spacing: 6) {
             Text("Speech to text").font(.system(.headline)).foregroundStyle(OB.ink)
                 .obLabel("Speech to text").accessibilityAddTraits(.isHeader)
@@ -69,7 +78,7 @@ extension OnboardingView {
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                ForEach(Array(LocalSpeechModel.all.enumerated()), id: \.element.id) { i, m in
+                ForEach(Array(choices.enumerated()), id: \.element.id) { i, m in
                     if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14) }
                     speechRow(m)
                 }
@@ -83,9 +92,12 @@ extension OnboardingView {
     }
 
     var speechNote: String {
-        state.speechModel.isEmpty
-            ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
-            : "Your voice stays on this Mac. The text of what you say still goes to your model."
+        if state.speechModel == BrainLaunch.Voice.localSTT {
+            return "Using the local Whisper server at \(BrainLaunch.Voice.localURL). You can change it in Settings → Voice."
+        }
+        return state.speechModel.isEmpty
+            ? "Downloads are optional. Find more models in Settings → Voice."
+            : "Audio stays on this Mac. Your planner can receive the text. More models in Settings → Voice."
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
@@ -99,7 +111,7 @@ extension OnboardingView {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(m.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    Text(m.isDefault ? "Recommended · \(m.size)" : m.size).font(.callout).foregroundStyle(OB.ink2)
+                    Text(m.id == suggestedModel ? "Recommended · \(m.size)" : m.size).font(.callout).foregroundStyle(OB.ink2)
                 }
                 if case .downloading(let p) = s {
                     HStack(spacing: 8) {
@@ -114,6 +126,13 @@ extension OnboardingView {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
+            if let terms = m.terms {
+                Button { openURL(terms) } label: {
+                    Text("License").underline().foregroundStyle(OB.accentText)
+                }
+                .buttonStyle(.plain)
+                .obControl("SenseVoice by Alibaba, model license", hint: "Opens the model terms on GitHub")
+            }
             speechAction(m, s, inUse: inUse)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

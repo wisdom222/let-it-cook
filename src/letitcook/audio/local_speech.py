@@ -1,7 +1,7 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `sensevoice:small`, `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
 A model is fetched once with `let-it-cook speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import itertools
 import os
 import shutil
 import sys
@@ -69,6 +70,22 @@ class LocalModel:
 
 
 MODELS = {
+    # FunAudioLLM SenseVoice Small, ONNX conversion by k2-fsa. Optional download.
+    "sensevoice:small": LocalModel(
+        "sensevoice-small-int8",
+        "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+        "2365baeacb507f821a0c8120fcee3d484dba7a07",
+        {
+            "tokens.txt": ("tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+            "model.int8.onnx": (
+                "model.int8.onnx",
+                239233841,
+                "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+            ),
+        },
+        "sensevoice",
+        "int8",
+    ),
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
@@ -326,6 +343,81 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+def _speech_text(ids, vocab):
+    """CTC collapse before dropping blanks. Ignore model tags and non-speech results."""
+    tokens = [vocab[k] for k, _ in itertools.groupby(ids) if k]
+    if "<|Speech|>" not in tokens[:4] or "<|nospeech|>" in tokens:
+        return ""
+    return "".join(t for t in tokens if not t.startswith("<")).replace("▁", " ").strip()
+
+
+class SenseVoice:
+    """Pinned SenseVoice Small. Reuse the bundled CPU runtime and 80-bin Kaldi frontend."""
+
+    def __init__(self, folder, opts):
+        import numpy as np
+        import onnxruntime as ort
+        from onnx_asr.preprocessors.numpy_preprocessor import KaldiPreprocessorNumpy
+
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.fb = KaldiPreprocessorNumpy("wespeaker")  # 80 bins, Hamming window, snip edges
+        self.net = ort.InferenceSession(
+            str(folder / "model.int8.onnx"), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        self.meta = self.net.get_modelmeta().custom_metadata_map
+        self.bias, self.scale = (
+            np.fromstring(self.meta[k], sep=",", dtype=np.float32) for k in ("neg_mean", "inv_stddev")
+        )
+        with (folder / "tokens.txt").open(encoding="utf-8") as f:
+            self.vocab = {int(i): token for token, i in (line.rsplit(" ", 1) for line in f)}
+
+    def recognize(self, wave, *, sample_rate, language="auto"):
+        import numpy as np
+
+        # Bound attention and output buffers on long dictation. Cut at a quiet
+        # 20 ms interval near each boundary, keeping every sample exactly once.
+        parts = []
+        while len(wave) > 25 * sample_rate:
+            window = sample_rate // 50
+            energy = np.abs(wave[20 * sample_rate : 24 * sample_rate]).reshape(-1, window).sum(axis=1)
+            cut = 20 * sample_rate + int(energy.argmin()) * window + window // 2
+            parts.append(wave[:cut])
+            wave = wave[cut:]
+        parts.append(wave)
+        lang = self.meta.get("lang_" + language, self.meta["lang_auto"])
+        text = [self.decode(part, lang) for part in parts]
+        # A missing clause could change the meaning of the rest of the request.
+        return " ".join(text) if all(text) else ""
+
+    def decode(self, samples, lang):
+        import numpy as np
+
+        # Two context steps at either edge keep short words clear of the boundary.
+        samples = np.pad(samples, 2 * 6 * (RATE // 100)) * 32768
+        features, _ = self.fb(samples[None, :], np.array([len(samples)], dtype=np.int64))
+        # The exported network consumes seven adjacent frames, advancing six at a time.
+        n = features.shape[1]
+        rows = np.arange(0, n, 6)[:, None] + np.arange(-3, 4)
+        x = features[0, rows.clip(0, n - 1)].reshape(1, -1, 560)
+        # Keep spoken words literal. Formatting numbers and names is lossy for commands.
+        params = {"x_length": x.shape[1], "language": lang, "text_norm": self.meta["without_itn"]}
+        inputs = {key: np.array([value], dtype=np.int32) for key, value in params.items()}
+        inputs["x"] = (x + self.bias) * self.scale
+        (logits,) = self.net.run(None, inputs)
+        scores = logits[0]
+        ids = scores.argmax(axis=1)
+        text = _speech_text(ids, self.vocab)
+        # Even a cough can produce confident speech tags and punctuation. Require
+        # one actual word piece with posterior >= 0.4. Never drop individual words.
+        if text:
+            for row, k in zip(scores, ids):
+                token = self.vocab[k] if k else ""
+                if not token.startswith("<") and any(c.isalnum() for c in token):
+                    if np.exp(row - row[k]).sum() <= 2.5:
+                        return text
+        return ""
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -338,8 +430,13 @@ class Model:
         opts.log_severity_level = 3
         self.np, self.spec = np, spec
         self.options = {"language": language(m.languages)} if m.languages else {}
-        self.asr = onnx_asr.load_model(
-            m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
+        folder = model_dir(spec)
+        self.asr = (
+            SenseVoice(folder, opts)
+            if m.kind == "sensevoice"
+            else onnx_asr.load_model(
+                m.kind, str(folder), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
+            )
         )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
@@ -351,7 +448,9 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        model = MODELS[self.spec]
+        use_hint = language_hint and (model.kind in ("whisper", "sensevoice") or language_hint in model.languages)
+        options = {"language": language_hint} if use_hint else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 

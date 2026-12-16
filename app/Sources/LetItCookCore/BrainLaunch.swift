@@ -286,7 +286,7 @@ public enum BrainLaunch {
             var out: [String] = []
             if let m = LocalSpeechModel.named(model) {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
-            } else if local {
+            } else if local || model == Self.localSTT {
                 out += ["--stt", Self.localSTT]
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {

@@ -2,14 +2,16 @@ PY := .venv/bin/python
 CLI := $(PY) -m letitcook.cli
 RUNS ?= 8
 SEED ?= 23
+SPEECH_MODEL ?= sensevoice:small
 
-.PHONY: help install app app-debug app-stable brain-only open brain doctor venv test test-python test-swift test-protocol check lint bench bench-memory dmg dmg-check icon upstream-review
+.PHONY: help install app app-debug app-stable brain-only open brain doctor venv test test-python test-swift test-protocol check lint bench bench-memory bench-speech dmg dmg-check icon upstream-review
 
 help:
 	@printf '%s\n' 'make install       Build the Mac app and install its local Python environment' \
 	  'make venv          Set up offline testing tools in .venv' \
 	  'make check         Run lint, repository checks and both test suites' \
 	  'make bench         Measure local recall and simulated speech tasks' \
+	  'make bench-speech  Test an installed speech model with synthetic Mac voices' \
 	  'make dmg           Bundle the runtime and test the mounted disk image' \
 	  'make upstream-review   Fetch and compare Freefall main without merging'
 
@@ -52,6 +54,9 @@ bench: bench-memory
 	$(PY) scripts/bench_speed.py --label cook --runs $(RUNS) --seed $(SEED)
 bench-memory:
 	$(PY) scripts/bench_recall.py
+
+bench-speech:
+	$(PY) scripts/bench_speech.py $(SPEECH_MODEL)
 
 dmg:
 	scripts/build_dmg.sh --check

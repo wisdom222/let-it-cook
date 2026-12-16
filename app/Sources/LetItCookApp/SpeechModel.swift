@@ -122,9 +122,16 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
                 Text("Cloud").tag("")
+                Text("Local Whisper server").tag(BrainLaunch.Voice.localSTT)
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
+            }
+            Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
+                state.voiceLanguage = code
+                state.brainSettingsChanged()
+            })) {
+                ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }
@@ -148,6 +155,7 @@ struct SpeechRecognitionSection: View {
             HStack(spacing: 8) {
                 Text(m.name)
                 Text(m.size).font(T.caption).foregroundStyle(P.ink3)
+                if let terms = m.terms { Link("Alibaba · Model license", destination: terms).font(T.callout) }
                 Spacer()
                 switch models.state(m.id) {
                 case .checking, .unavailable: ProgressView().controlSize(.small)
@@ -159,12 +167,12 @@ struct SpeechRecognitionSection: View {
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                     Button("Cancel") { models.cancel() }
                 case .ready:
-                    if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
-                    Button("Remove") {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                    if state.speechModel == m.id {
+                        Text("In use").font(T.caption).foregroundStyle(P.landed)
+                            .help("Choose another speech source before removing this model.")
+                    } else {
+                        Button("Remove") { models.remove(m.id) }.disabled(models.working != nil)
                     }
-                    .disabled(models.working != nil)
                 }
             }
             Text(m.note).font(T.callout).foregroundStyle(P.ink2)
@@ -174,8 +182,10 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        switch state.speechModel {
+        case "": return "Push-to-talk audio goes to the selected cloud service. Choose an on-device model below to keep audio on your Mac."
+        case BrainLaunch.Voice.localSTT: return "Requires your own Whisper server at \(BrainLaunch.Voice.localURL). The transcript goes to your planner. Live is off."
+        default: return "Audio stays on this Mac. The transcript can go to your planner. Live is off. A language hint can help Whisper and SenseVoice recognize short commands."
+        }
     }
 }

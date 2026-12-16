@@ -731,6 +731,7 @@ def test_session_created_reports_whether_voice_stays_local():
     cases = (
         ("whisper-local", True),
         ("parakeet:v3", True),
+        ("sensevoice:small", True),
         ("openai:gpt-4o-mini-transcribe", False),
         ("fake:x", False),
     )

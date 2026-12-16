@@ -1,9 +1,20 @@
 import Foundation
 
 extension LocalSpeechModel {
-    /// The model onboarding suggests (local_speech.DEFAULT in the brain).
+    /// CLI default. The suggestion in onboarding also considers the spoken language.
     public static let defaultID = "parakeet:v3"
-    public var isDefault: Bool { id == Self.defaultID }
+    public static func suggested(for language: String) -> String {
+        let code = language.lowercased().prefix { $0 != "-" && $0 != "_" }
+        switch code {
+        case "zh", "yue", "ja", "ko": return "sensevoice:small"
+        case "ar", "hi", "th", "vi", "id", "fa", "he", "tr": return "whisper:small"
+        default: return defaultID
+        }
+    }
+
+    public var terms: URL? {
+        id == "sensevoice:small" ? URL(string: "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE") : nil
+    }
 }
 
 /// The on-device speech model installer as a pure state machine: one model

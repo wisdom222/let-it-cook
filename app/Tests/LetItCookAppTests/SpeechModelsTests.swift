@@ -73,3 +73,24 @@ import Testing
         #expect(m.state("whisper:turbo") == .missing)
     }
 }
+
+extension SpeechModelsTests {
+    @Test func oneSpeechSourceSurvivesRelaunchAndLegacyConflicts() throws {
+        let suite = "cook.speech." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(true, forKey: "voiceLocal")
+        store.set("zh", forKey: "voiceLanguage")
+        let server = AppState(store: store)
+        #expect(server.voiceKeptLocal)
+        #expect(server.brainArguments == ["--stt", "whisper-local", "--stt-language", "zh"])
+        store.set("whisper:small", forKey: "speechModel")
+        let downloaded = AppState(store: store)
+        #expect(downloaded.brainArguments == ["--stt", "whisper:small", "--stt-language", "zh"])
+        downloaded.speechModel = ""
+        #expect(!AppState(store: store).voiceKeptLocal)
+        #expect(store.object(forKey: "voiceLocal") == nil)
+        downloaded.speechModel = BrainLaunch.Voice.localSTT
+        #expect(AppState(store: store).brainArguments == server.brainArguments)
+    }
+}

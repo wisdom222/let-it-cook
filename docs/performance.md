@@ -2,6 +2,40 @@
 
 Measured on an Apple M5 Mac, Darwin 25.6.0, Python 3.12.14. Baseline [Freefall 9f629e4](https://github.com/walidboulanouar/freefall/tree/9f629e494186bab87a19731037c3d03981a15d91). The comparisons below describe a development snapshot of Let it Cook 0.1.0. The suites use synthetic data and no real accounts.
 
+## On-device transcription
+
+The speech benchmark synthesizes 160 short mono clips with macOS `say` at 24 kHz. Each language has two voices and two rates (155 and 215 words per minute). The 20 phrases include 16 direct intents, two stops, one negation and one compound command. Timing covers one warm call to the real recognizer, including resampling and decoding. It excludes speech synthesis, endpoint detection, planning and execution. Tests use CPython 3.13.18 and CPU inference on the same Mac.
+
+| Recognizer | Language | Matched text | Stop recognized | Correct direct intent | Warm p50 / p95 ms |
+|---|---|---:|---:|---:|---:|
+| Freefall Whisper Small, auto | Mandarin | 43/80 | 6/8 | 34/64 | 1122 / 9934 |
+| Freefall Whisper Small, auto | English | 76/80 | 6/8 | 62/64 | 1126 / 1637 |
+| Whisper Small, language hint | Mandarin | 49/80 | 8/8 | 37/64 | 977 / 1167 |
+| Whisper Small, language hint | English | 77/80 | 6/8 | 63/64 | 993 / 1165 |
+| SenseVoice Small, auto | Mandarin | 78/80 | 8/8 | 62/64 | 31 / 49 |
+| SenseVoice Small, auto | English | 76/80 | 6/8 | 62/64 | 31 / 44 |
+| SenseVoice Small, language hint | Mandarin | 76/80 | 8/8 | 60/64 | 34 / 46 |
+| SenseVoice Small, language hint | English | 78/80 | 8/8 | 62/64 | 31 / 43 |
+
+Text comparisons ignore capitalization, spaces and punctuation. Intent comparisons pass every recognizer's output through the same Let it Cook grammar, a simulated Search button and a Safari context. A correct intent is a proposed action or a request to read a label. The benchmark never executes one. The Freefall rows use its original recognition code only. Other services in either app may perform differently.
+
+Switching from the upstream multilingual Whisper Small option to SenseVoice Small with automatic detection reduced median transcription time by about 36× in both languages. This comparison changes model families. Keeping Whisper Small and adding a language hint improved the Mandarin results more modestly. Recorded peak process RSS was 1,428 MiB for the original automatic recognition, 1,169 MiB for Whisper with language hints and 622–659 MiB for SenseVoice. These figures include the interpreter and loaded test audio. Model load took 0.49–0.56 seconds for SenseVoice and 0.63–0.84 seconds for Whisper.
+
+In this set, all four runs produced zero wrong direct intents, zero direct actions on stops or negative examples and empty results on a cough and silence. Some requests missed the direct path. A real planner may still receive them. Automatic detection missed two of eight English stop requests on both recognizers. Double-press Esc for a direct stop. The clips helped tune the boundary padding and text normalization. Synthetic voices and a small vocabulary are limited evidence for real speakers, background noise and new phrases.
+
+To repeat after `make venv` on Python 3.12 or 3.13, review the [separate model terms](../README.md#voice-that-stays-on-your-mac). The first three commands require downloads. The benchmark itself runs locally with Tingting, Meijia, Samantha and Daniel installed.
+
+```sh
+uv pip install --python .venv/bin/python -e '.[dev,local-stt]'
+.venv/bin/let-it-cook speech-model install sensevoice:small
+.venv/bin/let-it-cook speech-model install whisper:small
+make bench-speech
+make bench-speech SPEECH_MODEL=whisper:small
+.venv/bin/python scripts/bench_speech.py sensevoice:small --auto
+```
+
+For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
+
 ## From speech to completion
 
 Run `make bench RUNS=8 SEED=23`. For the baseline, run `python scripts/bench_speed.py --label upstream --runs 8 --seed 23` from that revision with its `src` on `PYTHONPATH`. Both runs use the same recorded speech fixtures, voice endpoint detector, simulated Mac application, 300 ms transcription delay, 1,200 ms planner first-token delay, 400 ms safety decision and 15% jitter. The simulation exercises the actual session, planner dispatch, safety checks and acknowledgements. It cannot measure live speech recognition quality, cloud model accuracy or real app responsiveness.
@@ -28,4 +62,4 @@ Index construction peaked at about 14 KB of traced Python allocations. Across 10
 
 The development build uses an Apple silicon CPython 3.13.18 runtime. The measured image shrank from 128,216,375 to 92,811,578 bytes, about 28%. Installed app sizes were approximately 323 and 249 MiB on the same volume. Code signing and compression change exact sizes. Speech weights are separate. The bundle excludes third-party test suites, retains license files and checks imports at build time.
 
-Counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,774 here. Runtime source alone went from 68,362 to 48,506 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.
+For the [initial source build](https://github.com/wisdom222/let-it-cook/commit/4b4812854b040ca816132d6d9084a636334b0eee), counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,774 here. Runtime source alone went from 68,362 to 48,506 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.

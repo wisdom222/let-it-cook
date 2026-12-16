@@ -191,11 +191,12 @@ def test_the_extra_stays_out_of_the_default_install():
     assert not extra & {p.split("==")[0] for p in project["dependencies"]}
 
 
-def test_local_speech_needs_no_key():
+@pytest.mark.parametrize("model", local_speech.MODELS)
+def test_local_speech_needs_no_key(model):
     from letitcook.cli import serve_notes
 
-    cfg = Config(provider="fake:demo", decider="local", stt="parakeet:v3")
-    assert serve_notes(cfg) == [] and cfg.stt == "parakeet:v3"
+    cfg = Config(provider="fake:demo", decider="local", stt=model)
+    assert serve_notes(cfg) == [] and cfg.stt == model
 
 
 def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
@@ -203,6 +204,20 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
         assert len(m.revision) == 40 and all(len(sha) == 64 and size > 0 for _, size, sha in m.files.values())
         assert make_stt(spec, Config()).name == spec
     assert len({m.folder for m in local_speech.MODELS.values()}) == len(local_speech.MODELS)
+
+
+def test_mac_and_brain_offer_the_same_speech_downloads():
+    swift = Path(__file__).parents[1] / "app/Sources/LetItCookCore/Protocol.swift"
+    catalog = swift.read_text().split("public static let all: [LocalSpeechModel] = [", 1)[1].split("    ]", 1)[0]
+    assert set(re.findall(r'\.init\(id: "([^"]+)"', catalog)) == set(local_speech.MODELS)
+
+
+def test_sensevoice_discards_events_and_keeps_words_separated_by_ctc_blanks():
+    vocab = {1: "<|zh|>", 2: "<|Speech|>", 3: "哈", 4: "▁OK", 5: "<|nospeech|>", 6: "<|Cough|>"}
+    assert local_speech._speech_text([1, 2, 3, 3, 0, 3, 4, 4], vocab) == "哈哈 OK"
+    assert local_speech._speech_text([1, 5, 2, 4], vocab) == ""
+    assert local_speech._speech_text([1, 6, 4], vocab) == ""
+    assert local_speech._speech_text([0, 0], vocab) == ""
 
 
 def test_language_follows_the_user(monkeypatch):

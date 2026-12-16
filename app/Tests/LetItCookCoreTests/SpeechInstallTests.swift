@@ -8,6 +8,20 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
 /// The on-device speech installer's states, fed with the lines the brain's
 /// `speech-model` command prints. No model, no download.
 @Suite struct SpeechInstallTests {
+    @Test func suggestedModelsAreOnlyHintsAndPassThroughTheLaunchFilter() {
+        for language in ["zh-Hans", "zh_TW", "yue-HK", "JA", "ko"] {
+            #expect(LocalSpeechModel.suggested(for: language) == "sensevoice:small")
+        }
+        #expect(LocalSpeechModel.suggested(for: "en-GB") == "parakeet:v3")
+        #expect(LocalSpeechModel.suggested(for: "hi") == "whisper:small")
+        #expect(LocalSpeechModel.named("sensevoice:small")?.terms?.scheme == "https")
+        #expect(BrainLaunch.Voice(language: "zh").serveArguments == ["--stt-language", "zh"])
+        for m in LocalSpeechModel.all {
+            let args = BrainLaunch.Voice(language: "zh", model: m.id).serveArguments
+            #expect(args == ["--stt", m.id, "--stt-language", "zh"])
+        }
+    }
+
     @Test func nothingDownloadsUntilPickedThenProgressThenReady() {
         var s = SpeechInstall()
         #expect(s.working == nil)
@@ -71,7 +85,7 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
     }
 
     @Test func theDefaultIsTheBrainsDefault() {
-        #expect(LocalSpeechModel.named(LocalSpeechModel.defaultID)?.isDefault == true)
-        #expect(LocalSpeechModel.all.filter(\.isDefault).count == 1)
+        #expect(LocalSpeechModel.named(LocalSpeechModel.defaultID) != nil)
+        #expect(Set(LocalSpeechModel.all.map(\.id)).count == LocalSpeechModel.all.count)
     }
 }
