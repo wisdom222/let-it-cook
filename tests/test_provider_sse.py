@@ -48,3 +48,39 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_lost_event_cannot_turn_two_fragments_into_a_command(monkeypatch):
+    import pytest
+    from letitcook.providers.base import ProviderError
+
+    body = (
+        'data: {"choices": [{"delta":{"content":"click 4 "}}]}\n\n'
+        "data: broken\n\n"
+        'data: {"choices": [{"delta":{"content":"5"}}]}\n\n'
+    )
+    with pytest.raises(ProviderError, match="valid JSON"):
+        collect(monkeypatch, body)
+
+
+def test_held_open_stream_never_blocks_after_its_terminal_event(monkeypatch):
+    class HeldOpen(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices": [{"delta":{"content":"first"}}]}\n\n'
+            await allow_end.wait()
+            yield b"data: [DONE]\n\n"
+            await asyncio.Future()
+
+    async def check():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=HeldOpen()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+            stream = provider.stream([])
+            async with asyncio.timeout(1):
+                assert await anext(stream) == "first"
+                allow_end.set()
+                assert await anext(stream, None) is None
+
+    allow_end = asyncio.Event()
+    asyncio.run(check())

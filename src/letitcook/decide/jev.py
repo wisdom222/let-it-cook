@@ -5,14 +5,12 @@ model through OpenRouter's Decisions API (`jev:openrouter:typesafe/jev-1.14`,
 POST /decisions), so one OpenRouter key covers planner and decider.
 """
 
-import base64
 import json
 import os
 from time import perf_counter
 from uuid import uuid4
 
-import httpx
-
+from ..providers._http import client
 from .structured import answers, levels, validate
 
 
@@ -69,34 +67,18 @@ class JevDecider:
             # OpenRouter takes inline image parts in a `state` array.
             path = "decisions"
             body["state"] = [json.dumps(evidence)] + [
-                {
-                    "type": "image_url",
-                    "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(f.jpeg).decode("ascii")},
-                }
-                for f in images
+                {"type": "image_url", "image_url": {"url": f.data_url()}} for f in images
             ]
         elif images:
-            assets = {
-                str(uuid4()): {
-                    "type": "image",
-                    "format": "jpg",
-                    "data_base64": base64.b64encode(f.jpeg).decode("ascii"),
-                }
-                for f in images
-            }
+            assets = {str(uuid4()): {"type": "image", "format": "jpg", "data_base64": f.b64()} for f in images}
             evidence["frames"] = list(assets)
             body["assets"] = assets
         headers = {"Authorization": f"Bearer {key}"}
         if images and not self.openrouter:
             headers["TypeSafe-Danger-Zone-Images"] = "true"
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/{path}",
-                json=body,
-                headers=headers,
-            )
-            response.raise_for_status()
-            return systemone_answers(questions, response.json(), self.name, start)
+        response = await client(self.base_url).post(f"{self.base_url}/{path}", json=body, headers=headers, timeout=30.0)
+        response.raise_for_status()
+        return systemone_answers(questions, response.json(), self.name, start)
 
 
 def create(model, config):

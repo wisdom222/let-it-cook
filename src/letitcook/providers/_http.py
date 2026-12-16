@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, AsyncIterator
 
 import httpx
@@ -36,6 +37,8 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
+            # Keep sockets warm without carrying server cookies across Mac tasks.
+            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
@@ -96,14 +99,26 @@ def first_choice(items, vendor: str) -> dict | None:
     return first if indexed or not items else items[0]
 
 
-async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
+async def _finish_stream(lines):
+    """Reach HTTP EOF for reuse. Never wait on an open-ended stream."""
+    try:
+        async with asyncio.timeout(0.02):
+            for _ in range(4):
+                if await anext(lines, None) is None:
+                    break
+    except (TimeoutError, httpx.HTTPError):
+        pass  # the terminal event was already received
+
+
+async def _sse_data(lines) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    async for line in resp.aiter_lines():
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
             data = line[5:].strip()
             if data == "[DONE]":
+                await _finish_stream(lines)
                 break
             if data:
                 yield data
@@ -117,13 +132,14 @@ async def sse_json(
     payload: dict[str, Any],
     timing: StreamTiming | None = None,
     base_url: str = "",
+    terminal: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
     c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
             timing.mark_headers()
-        if resp.status_code >= 400:
+        if not resp.is_success:
             body = await resp.aread()
             keys = [
                 v.removeprefix("Bearer ")
@@ -133,7 +149,9 @@ async def sse_json(
             detail = _safe_error_text(body, extra=keys)
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}")
         pending: list[str] = []
-        async for data in _sse_data(resp):
+        lines = resp.aiter_lines()
+        seen = False
+        async for data in _sse_data(lines):
             if data is None:
                 if not pending:
                     continue
@@ -151,9 +169,20 @@ async def sse_json(
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
                     pending.append(data)
+                elif seen or terminal:
+                    raise ProviderError(f"{httpx.URL(url).host} sent a reply that is not valid JSON") from None
                 continue
-            if isinstance(event, dict):
+            if not isinstance(event, dict):
+                raise ProviderError("Invalid stream event")
+            seen = True
+            if terminal and event.get("type") == terminal:
+                await _finish_stream(lines)
                 yield event
+                return
+            yield event
+        if not seen:
+            kind = resp.headers.get("content-type", "").split(";")[0] or "no content type"
+            raise ProviderError(f"{httpx.URL(url).host} sent no stream events (reply type {kind})")
 
 
 async def post_json(

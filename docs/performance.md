@@ -94,6 +94,18 @@ All four trials in each cell matched the expected words and the fixture's result
 
 Replaying all 12 search transcripts through the revised service stopped six with misplaced quotes. The other six displayed the recognized spelling. With the simulated user declining, none started a planner request, created a task or posted input. A person who approves a misheard term can still submit it. Synthetic latency tests approve confirmations immediately and exclude human review time.
 
+### Connection reuse
+
+A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.
+
+| Client | Earlier ms | Revised ms |
+|---|---:|---:|
+| OpenAI Responses | 2.895 | 0.456 |
+| OpenAI compatible | 0.749 | 0.472 |
+| Jev | 2.790 | 0.446 |
+
+This isolates Python HTTP handling and local connection setup. It excludes TLS, inference, internet latency and screen capture. [The loopback regression](../tests/test_http_client_loops.py) checks connection reuse and blocks server cookies between calls. Once a terminal event is received the stream reader allows at most four trailing lines and a 20 ms timeout to recover a reusable connection. The first text chunk is still delivered immediately. A provider can close a socket or prevent reuse.
+
 ## Local recall
 
 `make bench-memory` builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.

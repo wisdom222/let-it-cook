@@ -129,3 +129,51 @@ def test_loopback_forms_that_skip_the_proxy():
             await aclose_all()
 
     asyncio.run(check())
+
+
+def test_finished_streams_reuse_the_socket_but_not_server_cookies():
+    from letitcook.providers.anthropic import AnthropicProvider
+    from letitcook.providers.openai_compatible import OpenAICompatibleProvider
+    from letitcook.providers.openai_responses import OpenAIResponses
+
+    requests = []
+    bodies = {
+        "/chat/completions": b'data: {"choices":[{"delta":{"content":"A"}}]}\n\ndata: [DONE]\n\n',
+        "/responses": b'data: {"type":"response.output_text.delta","delta":"B"}\n\n'
+        b'data: {"type":"response.completed","response":{}}\n\n',
+        "/messages": b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"C"}}\n\n'
+        b'data: {"type":"message_stop"}\n\n',
+    }
+
+    class Handler(_Handler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            requests.append((self.client_address, self.headers.get("cookie")))
+            body = bodies[self.path]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Set-Cookie", "task=previous; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    async def check(url):
+        try:
+            providers = [
+                OpenAICompatibleProvider("demo", None, url),
+                OpenAIResponses(api_key="fake", base_url=url),
+                AnthropicProvider("demo", "fake", url),
+            ]
+            for _ in range(2):
+                for p, expected in zip(providers, "ABC", strict=True):
+                    assert [text async for text in p.stream([])] == [expected]
+        finally:
+            await aclose_all()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            asyncio.run(check(f"http://127.0.0.1:{server.server_port}"))
+        finally:
+            server.shutdown()
+    assert requests == [(requests[0][0], None)] * 6

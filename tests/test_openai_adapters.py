@@ -25,7 +25,7 @@ QUESTIONS = [
 @contextmanager
 def mock_http(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    # Decisions uses the pooled client from providers._http; Jev opens its own.
+    # All three adapters share the loop-local HTTP client factory.
     with (
         patch("httpx.AsyncClient", return_value=client),
         patch("letitcook.decide.openai_decisions.client", return_value=client),
