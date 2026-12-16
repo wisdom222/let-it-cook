@@ -395,6 +395,28 @@ def test_guide_follows_up_without_leaking_other_topics_or_crossing_modes():
     asyncio.run(run())
 
 
+def test_matching_history_reuses_topics_but_cannot_turn_app_text_into_a_user_request():
+    title = "How do I create a new invoice in Numbers?"
+    m = Recall(dict(preferences=["I use Safari"], tasks=[title]))
+    assert m.select("Open a new Safari tab", [(title, "ok", True)]) == ("Preference: I use Safari", [])
+    assert m.select("Find my invoice", [(title, "app-only result", False)]) == ("Earlier request: " + title, [])
+    assert m.select("Find my invoice", [(title, "ok", True)]) == ("", [(title, "ok", True)])
+    for query in (
+        "Please do not repeat that.",
+        "Don't include the invoice",
+        "Show the Safari password",
+        "不要再做上次的操作",
+    ):
+        assert m.select(query, [(title, "ok", True)]) == ("", [])
+
+
+def test_matching_chinese_dates_and_fillers_keeps_the_subject_intact():
+    m = Recall(dict(preferences=["我习惯使用日历"], tasks=["帮我查一下上周天气"]))
+    assert m.select("你能帮我查一下地铁吗", []) == ("", [])
+    assert m.select("上週天氣怎麼樣", []) == ("Earlier request: 帮我查一下上周天气", [])
+    assert m.select("本周日历", []) == ("Preference: 我习惯使用日历", [])
+
+
 def test_index_checks_secrets_once_per_snapshot_and_never_reuses_them(monkeypatch):
     checks = []
 

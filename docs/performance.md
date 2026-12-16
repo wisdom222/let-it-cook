@@ -108,7 +108,7 @@ This isolates Python HTTP handling and local connection setup. It excludes TLS, 
 
 ## Local recall
 
-`make bench-memory` builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
+`make bench-memory` runs five samples. The first builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
 
 A second development check used 80 questions with eight preferences and nine earlier tasks. At 21f3dc7 it returned 36 of 41 intended records and 13 unwanted records. Eleven of 39 unrelated requests received context. Errors included mistaking “我叫外卖” for a name question and matching “调整音量” to an earlier brightness change. After adjusting topic and name rules, the same questions returned all 41 intended records and no others. These cases informed the changes. They do not estimate recall on unseen queries. The [regression tests](../tests/test_recall.py) include the privacy and ambiguity cases.
 
@@ -120,10 +120,25 @@ Across the 41 base queries, raw memory text averaged 16.2 bytes compared with 28
 
 | Operation | Repetitions | p50 | p95 |
 |---|---:|---:|---:|
-| Refresh index, including privacy filters | 500 | 103 µs | 126.5 µs |
-| Select relevant records in memory | 10,000 | 3.8 µs | 4.8 µs |
+| Refresh index, including privacy filters | 500 | 103.9 µs | 155.8 µs |
+| Select relevant records in memory | 10,000 | 6.4 µs | 8.9 µs |
 
-A warm index refresh peaked at 7,260 bytes of traced Python allocations on a run with an isolated environment. Each refresh reads the configured secret values once for filtering and discards them after the batch. System proxy settings and environment size can affect refresh cost. These figures exclude startup, disk, wire transfer, model calls, speech and the process's overall memory footprint.
+A warm index refresh peaked at 7,164 bytes of traced Python allocations on a run with an isolated environment. Each refresh reads the configured secret values once for filtering and discards them after the batch. System proxy settings and environment size can affect refresh cost. These figures exclude startup, disk, wire transfer, model calls, speech and the process's overall memory footprint.
+
+### Matching a conversation
+
+The `dialogue` and `conversation` samples use six synthetic preferences and six previous user turns. Each request also appears in the memory snapshot. A query can have several correct rows. Each missing, unrelated or repeated row counts as an error. The table compares the same fixture and benchmark script at [944eb1a](https://github.com/wisdom222/let-it-cook/commit/944eb1ad171aaffea3f6fbab4360c00ee1ef0b1c) and after the changes. Run the latest script with that commit's `src` first in `PYTHONPATH` to reproduce the baseline.
+
+| Sample | Queries with exactly the expected rows | Missing rows | Extra rows | Selection p50 / p95, µs |
+|---|---:|---:|---:|---:|
+| Dialogue, earlier | 41/86 | 18 | 30 | 23.0 / 26.6 |
+| Dialogue, revised | 86/86 | 0 | 0 | 7.8 / 15.3 |
+| Conversation, earlier | 34/72 | 20 | 25 | 23.5 / 28.4 |
+| Conversation, revised | 72/72 | 0 | 0 | 7.6 / 11.5 |
+
+The first revision after tuning Dialogue scored 49/72 on the newly written Conversation set, with five extra rows and 18 missing. Both sets were then used to refine the rules. These are regression results on familiar examples. They measure inclusion of expected titles or preferences. They do not evaluate answer quality, speech or task completion.
+
+Common words like “new” and “使用” could retrieve unrelated requests. A negation such as “不要重复刚才的内容” could bring an earlier turn into the prompt. The revised rules screen private and negative queries, recognize more explicit follow-ups and separate Chinese filler before forming word pairs. A session reuses terms for matching titles in its current snapshot. An earlier draft without this reuse took about 25 µs per selection on both samples. The revised index peaked around 9 KiB of traced allocations. Other conversations can contain fewer shared titles and take longer.
 
 ### Preparing the scoped snapshot on macOS
 

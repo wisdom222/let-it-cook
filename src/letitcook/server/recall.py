@@ -2,19 +2,28 @@
 
 import re
 import time
+import unicodedata
 
-from ..redact import retainable, secret_values
+from ..redact import private_text, retainable, secret_values
 
 _WORDS = re.compile(r"\b(?:dark|light) mode\b|行事曆|[^\W_一-鿿]{2,}|(?=([一-鿿]{2}))")
 _SKIP = frozenset(
     "to is in of by at on as an or be do go your me my our if all so we will would could should this has it "
     "the and for are you can please about open show find get use prefer like always that from "
     "what how with into want need tell help remember page again last previous check read search list look up mode "
-    "change adjust switch export set turn today tomorrow week month "
+    "change adjust switch export set turn today tomorrow yesterday week month "
+    "where who which why when have had was did see new create make add another next current now "
+    "give take explain those these they them title save something anything just more "
     "一个 一下 这个 这次 我想 请把 请问 现在 今天 帮忙 当前 如何 怎么 是否 可以 "
     "导出 匯出 调整 調整 上周 本周 下周 这周 上週 本週 下週 這週 上月 本月 下月 屏幕 螢幕 "
     "打开 打開 请帮 帮我 查找 显示 我喜 喜欢 我偏 偏好 我用 记住 我的 那个 上次 刚才 什么 "
-    "搜索 搜尋 查看 检查 檢查 整理 模式 色模 我叫".split()
+    "搜索 搜尋 查看 检查 檢查 整理 模式 色模 我叫 文字 内容 內容 文本 使用".split()
+)
+# Remove filler before taking adjacent pairs. Otherwise the last character
+# of a polite request can join the first character of an unrelated subject.
+_FILLER = re.compile(
+    r"麻[烦煩]|[请請]?[帮幫]我|我想要?|[这這那][个個段条條次份些张張篇]|(?:查|看|找)一下"
+    r"|(?:[周週]|星期|礼拜|禮拜)(?:[一二三四五六]|日(?![历曆])|天(?![气氣]))|(?:添加|新增)新?|的"
 )
 # A few bilingual Mac topics. Only whole terms are mapped, never action arguments.
 _TOPICS = {
@@ -30,18 +39,27 @@ _TOPICS = {
         ("dark mode", "深色", "暗色"),
         ("light mode", "浅色", "淺色"),
         ("receipt", "receipts"),
+        ("shortcut", "shortcuts"),
         ("报表", "報表"),
     )
     for alias in group
 }
+# Keep repetitions distinct from questions asking for an explanation.
 _REPEAT = re.compile(
-    r"^(?:please )?(?:again|do (?:it|that) again|repeat(?: it| that)?|same as last time|continue"
-    r"|再来一次|再來一次|重复上次|繼續|继续|照上次做)[.。!！?？]*$",
+    r"(?:(?:please|can you|could you) )?(?:again|do (?:it|that) (?:again|one more time)|repeat(?: it| that)?"
+    r"|same as last time|continue)(?:,? please)?|(?:[请請]|麻[烦煩])?(?:再[来來做]一[次遍]"
+    r"|重[复複](?:上次|[刚剛]才的操作)|繼續|继续|照上次做|和[刚剛]才一[样樣])",
     re.I,
 )
 _FOLLOW = re.compile(
-    r"^(?:and then|what next|what(?:'s| is) next|然后呢|然後呢|接下[来來]呢|下一步呢)[.。!！?？]*$"
-    r"|\b(?:make|explain|summarize|translate|edit|repeat) (?:it|that|those|them)\b|刚才的|剛才的|上次的",
+    r"^(?:and (?:then|after that)|what(?:(?:['’]s| is)(?: the)?| (?:do|should) i do)? next(?: step)?"
+    r"|what about that|what did you (?:do|say) just now|how did you do (?:it|that)"
+    r"|(?:can|could) you (?:elaborate|show me how to do that)|(?:然后|然後|接下[来來]|下一步|那?之[后後])"
+    r"(?:呢|(?:[该該]|应该|應該)?怎[么麼][办辦做])|(?:上一[条條]|我[刚剛]才都?)[说說]了(?:什[么麼]|啥)"
+    r"|(?:[请請]|能|可以)?(?:再|更)?(?:[详詳][细細]地?|展[开開])?(?:([说說讲講])一(?:[下遍次]|\1)|解[释釋]一下)"
+    r"[吗嗎]?)[.。!！?？]*$"
+    r"|\b(?:(?:say|show) (?:it|that) again|(?:make|explain|summarize|translate|edit|repeat) (?:it|that|those|them))\b"
+    r"|[刚剛]才的|上次的",
     re.I,
 )
 # Only a known language can apply across topics. Match MemoryStore.replyLanguage.
@@ -61,25 +79,28 @@ _NAME = re.compile(
 # must not put a saved name in a model request.
 _ASK_NAME = re.compile(
     r"(?:(?:what(?:'s| is| was) my name|(?:what|how) (?:do|should|will|would) you (?:call|address) me"
-    r"|what name do i go by|do you (?:know|remember) my name|(?:(?:please|can you|could you) )?tell me my name)"
-    r"|(?:[请請][问問])?(?:你(?:[还還]?(?:知道|记得|記得)|应该|應該)?)?(?:我叫(?:什[么麼]|啥)(?:名字)?"
-    r"|我的名字(?:是\s*(?:什[么麼]|啥|[谁誰]))?|怎[么麼][称稱]呼我)[呢吗嗎]?)[.!。！?？]*",
+    r"|what name do i go by|do you (?:know|remember|recall) my name|(?:(?:please|can you|could you) )?tell me my name)"
+    r"|(?:[请請][问問]|[现現]在|[请請]?告[诉訴]我)?(?:你(?:[还還]?(?:知道|记得|記得)|应该|應該)?)?(?:我叫(?:什[么麼]|啥)(?:名字)?"
+    r"|我的名字(?:[是叫]\s*(?:什[么麼]|啥|[谁誰]))?|怎[么麼][称稱]呼我)[呢吗嗎]?)[.!。！?？]*",
     re.I,
 )
 _NAME_REFERENCE = re.compile(r"\bmy name\b|我的名字|我叫(?:什[么麼]|啥)|怎[么麼][称稱]呼我", re.I)
 _CHANGE = re.compile(
-    r"^(?:please )?(?:remember\b|forget\b|(?:do not|don['’]t|never) remember\b|i (?:prefer|like|always|never|use)\b"
-    r"|[请請]?(?:记住|記住|忘记|忘記|别记|別記|不要记|不要記)|我(?:更?喜欢|更?喜歡|习惯|习慣|偏好|常用))",
+    r"^(?:please )?(?:remember\b|forget\b|(?:do not|don['’]t|never)\b|i (?:prefer|like|always|never|use)\b"
+    r"|(?:[请請]|麻[烦煩])?(?:记住|記住|忘记|忘記|别|別|不[要必用]|勿)|我(?:更?喜欢|更?喜歡|习惯|习慣|偏好|常用))",
     re.I,
 )
 
 
 def is_repeat(text):
-    return bool(_REPEAT.fullmatch(text.strip()))
+    return bool(_REPEAT.fullmatch(text.strip().rstrip(".。!！?？")))
 
 
 def _terms(text):
-    words = {m[1] or m[0] for m in _WORDS.finditer(text.casefold())} - _SKIP
+    text = text.casefold()
+    if not text.isascii():
+        text = _FILLER.sub(" ", text)
+    words = {m[1] or m[0] for m in _WORDS.finditer(text)} - _SKIP
     return {_TOPICS.get(w, w) for w in words}
 
 
@@ -113,6 +134,7 @@ class Recall:
         remaining = 1500
         self.preferences = []
         self.index = []
+        self.task_terms = {}  # references into this snapshot only
         expiry = data.get("expires", [])
         if (
             not isinstance(expiry, list)
@@ -151,16 +173,19 @@ class Recall:
                 if kind == "preferences":
                     self.preferences.append(text)
                     tag = _slot(text) or "preference"
-                elif _mentions_name(text) or _slot(text) == "name":
+                elif _mentions_name(text) or _statement(text):
                     continue
-                self.index.append((tag, position, text, _terms(text), deadline))
+                terms = _terms(text)
+                self.index.append((tag, position, text, terms, deadline))
+                if tag == "task":
+                    self.task_terms[text] = terms
         if "expires" in data and row != len(expiry):
             raise ValueError("missing or extra memory expiry")
 
     def select(self, query, history, *, interrupted=False):
         """Limit follow-ups to two user turns. Corrections stand on their own."""
         q = (query or "")[:2000].strip()
-        if not q or _statement(q):
+        if not q or _statement(q) or private_text(unicodedata.normalize("NFKC", q)):
             return "", []
         asks_name = bool(_ASK_NAME.fullmatch(q))
         if not asks_name and _NAME_REFERENCE.search(q):
@@ -171,8 +196,10 @@ class Recall:
         # "report". A generic head alone must not pull in another topic.
         if len(words) > 1 and " of " in q.lower():
             words -= set(re.findall(r"\b(report|volume|summary|list|status|title|name) of\b", q.lower()))
-        previous = [] if asks_name else [h for h in history if is_subject(h)]
-        prior = [h for h in previous if words and words & _terms(h[0])][-2:]
+        # The same request often appears in both the scoped snapshot and
+        # the live conversation. Reuse its already checked topic set.
+        previous = [] if asks_name else [h for h in history if (h[2] and h[0] in self.task_terms) or is_subject(h)]
+        prior = [h for h in previous if words and not words.isdisjoint(self.task_terms.get(h[0]) or _terms(h[0]))][-2:]
         if repeat or _FOLLOW.search(q):
             if interrupted or (history and _mentions_name(history[-1][0])):
                 return "", []

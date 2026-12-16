@@ -25,13 +25,18 @@ _DICTATION = re.compile(r"\b(?:type|paste|dictate)\b|输入|粘贴|听写|輸入
 _BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
+def private_text(text, *, guide_answer=False) -> bool:
+    """Cheap text-only filter, including for deciding whether to retrieve context."""
+    # A Guide answer can describe where to type, but is never a dictation request.
+    return bool(
+        (not guide_answer and _DICTATION.search(text)) or _PRIVATE.search(" ".join(text.split())) or _BIDI.search(text)
+    )
+
+
 def retainable(text, *, guide_answer=False, secrets=None):
     """Do not promote credentials or dictation into subsequent turns."""
     normalized = unicodedata.normalize("NFKC", text)
-    # A Guide answer can describe where to type, but is never a dictation request.
-    if not guide_answer and _DICTATION.search(normalized):
-        return False
-    if _PRIVATE.search(" ".join(normalized.split())) or _BIDI.search(normalized):
+    if private_text(normalized, guide_answer=guide_answer):
         return False
     return _scrub(normalized, secret_values() if secrets is None else secrets) == normalized
 
