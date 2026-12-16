@@ -72,6 +72,9 @@ if env -i PATH="$CLEAN_PATH" /bin/sh -c 'command -v python3 || command -v python
 fi
 echo "   none"
 
+echo "== bundled CPU inference and image encoding (read-only)"
+env -i HOME="$OUT" PATH="$CLEAN_PATH" "$PY" -I -B "$ROOT/scripts/check_runtime.py" || fail "bundled runtime check failed"
+
 echo "== Let it Cook --self-test (onboarding > Demo model > disclosure > dry run)"
 START=$(date +%s)
 env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \

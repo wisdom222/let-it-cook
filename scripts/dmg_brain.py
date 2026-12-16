@@ -129,9 +129,6 @@ def _norm(name: str) -> str:
 # Extras the DMG brain ships with. local-stt: on-device speech (public #115);
 # shipped here, hashed in the lock, so nothing installs packages at runtime.
 BRAIN_EXTRAS = ("local-stt",)
-# What each shipped extra must import in the staged brain (smoke): a broken
-# speech engine then fails the build instead of the first on-device request.
-EXTRA_IMPORTS = {"local-stt": ("onnxruntime", "onnx_asr", "numpy")}
 
 
 _OPS = {
@@ -326,6 +323,12 @@ def prune(py: Path) -> None:
         for suite in (site / package).rglob("tests"):
             if suite.is_dir() and not suite.is_symlink():
                 shutil.rmtree(suite)
+    # In the pinned Apple silicon wheel the Python extension embeds ONNX
+    # Runtime. Its separate C API and offline model tooling are unused here.
+    ort = site / "onnxruntime"
+    for name in ("backend", "quantization", "tools", "transformers"):
+        shutil.rmtree(ort / name, ignore_errors=True)
+    (ort / "capi/libonnxruntime.1.23.2.dylib").unlink(missing_ok=True)
     for cache in py.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
 
@@ -429,37 +432,6 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     strip_install_paths(brain / "python")
 
     prune(brain / "python")
-    # Byte-compile once at build time. unchecked-hash: the cache stays valid
-    # wherever the app is copied, and the brain runs with -B so it never
-    # writes inside the signed bundle. -s/-p: the .pyc files record paths
-    # relative to the runtime, never this build folder. -B and -f: modules the
-    # compiler imports itself would otherwise be cached with full paths first
-    # and then skipped as up to date.
-    subprocess.run(
-        [
-            py,
-            "-I",
-            "-B",
-            "-m",
-            "compileall",
-            "-f",
-            "-q",
-            "-j",
-            "0",
-            "-x",  # algebra tools are not imported by speech inference
-            r"/site-packages/(sympy|mpmath)/",
-            "--invalidation-mode",
-            "unchecked-hash",
-            "-s",
-            str(brain / "python"),
-            "-p",
-            "/",
-            str(brain / "python" / "lib"),
-        ],
-        check=True,
-        env=env,
-        stdout=subprocess.DEVNULL,
-    )
     for script in (brain / "python" / "bin").iterdir():
         if script.is_file() and not script.is_symlink() and script.name not in ("python3", f"python{PY_MINOR}"):
             script.unlink()  # console scripts carry this build machine's absolute path
@@ -558,38 +530,14 @@ def leaks(app: Path, needles: list[bytes], own_needles: list[bytes] | None = Non
     return found
 
 
-SMOKE_IMPORTS = (
-    "sys",
-    "letitcook.cli",
-    "letitcook.server",
-    "websockets",
-    "PIL",
-    "objc",
-    "Quartz",
-    "AppKit",
-    "ScreenCaptureKit",
-    "mcp",
-    "cryptography",
-    "pydantic_core",
-) + tuple(m for name in BRAIN_EXTRAS for m in EXTRA_IMPORTS[name])
-
-
-def smoke_code() -> str:
-    return (
-        f"import {', '.join(SMOKE_IMPORTS)}; "
-        "assert sys.prefix.endswith('/brain/python'), sys.prefix; print(sys.version.split()[0])"
-    )
-
-
 def smoke(py: Path) -> None:
-    """The staged brain imports everything it needs with no outside Python,
-    the shipped extras included."""
+    """Exercise the staged runtime and cache the modules used on startup."""
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
-    code = smoke_code()
-    out = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True, env=env, cwd="/")
+    command = [py, "-I", "-B", ROOT / "scripts/check_runtime.py", "--prepare"]
+    out = subprocess.run(command, capture_output=True, text=True, env=env, cwd="/")
     if out.returncode != 0:
-        raise SystemExit(f"error: the staged brain did not import:\n{out.stderr[-2000:]}")
-    log(f"smoke import ok (Python {out.stdout.strip()}, no outside interpreter)")
+        raise SystemExit(f"error: staged runtime check failed:\n{out.stderr[-2000:]}")
+    log(f"CPU inference and startup cache ok (Python {out.stdout.strip()}, no outside interpreter)")
 
 
 # ---------------------------------------------------------------- sign
