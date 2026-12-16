@@ -19,7 +19,8 @@ def doctor(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_local_servers", AsyncMock(return_value=[]))
     monkeypatch.setattr(cli, "_port_open", lambda *args: True)
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
-    for check in ("pointer_check", "voice_check", "chatgpt_plan_check"):
+    monkeypatch.setattr(cli, "_account_report", lambda cfg: ([], None, False))
+    for check in ("pointer_check", "voice_check"):
         monkeypatch.setattr(cli, check, lambda cfg: ("ok", None))
 
     from letitcook.capture import displays

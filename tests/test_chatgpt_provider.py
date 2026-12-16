@@ -20,7 +20,8 @@ from PIL import Image
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
-from letitcook.cli import _key_vendor, chatgpt_plan_check
+from letitcook import accounts
+from letitcook.cli import _account_report, _key_vendor, chatgpt_plan_check
 from letitcook.config import Config
 from letitcook.providers import chatgpt, get_provider
 from letitcook.providers.base import Message, ProviderError
@@ -107,8 +108,9 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     assert chatgpt.find_codex(None, env={"LET_IT_COOK_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
 
 
-def unexpected_status(_):
-    pytest.fail("doctor must not probe Codex login status")
+def plan(cfg):
+    result = accounts.detect(clis=accounts.CLIS[:1], codex_bin=cfg.codex_bin)["codex"]
+    return chatgpt_plan_check(cfg, result)
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
@@ -121,15 +123,15 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
 
     assert chatgpt.find_codex() is None
     assert chatgpt.trusted_executable(exe) is None
-    line, fix = chatgpt_plan_check(Config(provider="fake:demo"), status=unexpected_status)
+    line, fix = plan(Config(provider="fake:demo"))
     assert "lookup skipped" in line and "ownership" in line and "not found" not in line
     assert fix is None
     cfg = Config(provider="codex:", codex_bin=str(exe))
     assert chatgpt.find_codex(cfg) is None
-    selected_line, fix = chatgpt_plan_check(cfg, status=unexpected_status)
+    selected_line, fix = plan(cfg)
     assert selected_line == line
     assert fix and "Choose another provider" in fix and "could not find" not in fix
-    assert chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status) == (line, fix)
+    assert plan(Config(provider="chatgpt:")) == (line, fix)
     with pytest.raises(ProviderError, match="ownership"):
         collect(get_provider("codex:", cfg))
 
@@ -215,7 +217,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)
         monkeypatch.delenv("LET_IT_COOK_CODEX_BIN", raising=False)
-        line, _ = chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status)
+        line, _ = plan(Config(provider="chatgpt:"))
         assert expected in line
     assert not marker.exists()
 
@@ -223,20 +225,26 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "rc,out,expected",
     [
-        (0, "Logged in using ChatGPT", "chatgpt"),
-        (0, "Logged in using an API key - sk-proj-***ABCDE", "api-key"),
+        (0, "Logged in using ChatGPT", accounts.SIGNED_IN),
+        (0, "Logged in with ChatGPT", accounts.SIGNED_IN),
+        (0, "Try ChatGPT", accounts.UNKNOWN),
+        (0, "Try ChatGPT\nLogged in using an API key", accounts.API_KEY_ONLY),
+        (0, "Logged in using an API key - sk-proj-***ABCDE", accounts.API_KEY_ONLY),
         (1, "Not logged in", "signed-out"),
         (0, "something new", "unknown"),
     ],
 )
 def test_login_status_is_a_category_never_the_output(rc, out, expected):
-    run = lambda argv: SimpleNamespace(returncode=rc, stdout=out, stderr="")  # noqa: E731
-    assert chatgpt.login_status("/x/codex", run) == expected
-    assert chatgpt.login_status("/x/codex", lambda argv: None) == "unknown"
+    assert accounts.CLIS[0].classify(rc, out) == expected
 
 
-def test_login_status_runs_only_the_cli(codex):
-    assert chatgpt.login_status(codex.exe) == "chatgpt"
+def test_doctor_probes_the_configured_codex_once(codex, monkeypatch):
+    monkeypatch.setenv("LET_IT_COOK_CODEX_BIN", "/missing/other")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [])
+    lines, fix, ready = _account_report(Config(provider="chatgpt:", codex_bin=codex.exe))
+    assert codex.exe in lines[0] and "signed in with ChatGPT" in lines[0]
+    assert ready and fix is None and "signed in" in lines[2]
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
     assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
@@ -244,20 +252,21 @@ def test_login_status_runs_only_the_cli(codex):
 
 def test_doctor_reports_presence_and_sign_in_without_tokens(codex):
     cfg = Config(provider="chatgpt:", codex_bin=codex.exe)
-    line, fix = chatgpt_plan_check(cfg)
+    line, fix = plan(cfg)
     assert "signed in with ChatGPT" in line and codex.exe in line and fix is None
     codex.mode("api-key")
-    line, _ = chatgpt_plan_check(cfg)
+    line, fix = plan(cfg)
+    assert "codex login" in fix
     assert "API key" in line and "sk-" not in line and "1234" not in line  # the CLI's masked key is never echoed
     codex.mode("signed-out")
-    line, fix = chatgpt_plan_check(cfg)
+    line, fix = plan(cfg)
     assert "not signed in" in line and "codex login" in fix
 
 
 @pytest.mark.parametrize("provider", ["fake:demo", "chatgpt:", "codex:"])
 def test_doctor_missing_cli_with_ownership_checks(monkeypatch, provider):
     monkeypatch.setattr(chatgpt, "ownership_issue", lambda: None)
-    line, fix = chatgpt_plan_check(Config(provider=provider), find=lambda cfg: None, status=unexpected_status)
+    line, fix = chatgpt_plan_check(Config(provider=provider), accounts.Status(accounts.MISSING))
     assert "Codex CLI not found" in line and "ownership" not in line
     if provider == "fake:demo":
         assert fix is None

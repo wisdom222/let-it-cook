@@ -213,19 +213,23 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
+    env = os.environ if env is None else env
+    explicit = getattr(config, "codex_bin", "") or env.get("LET_IT_COOK_CODEX_BIN", "")
+    return find_cli("codex", env, home, explicit)
+
+
+def find_cli(binary: str, env: dict[str, str], home: Path | None, explicit: str = "") -> str | None:
     if ownership_issue():
         return None
-    env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("LET_IT_COOK_CODEX_BIN") or "").strip()
-    if explicit:
-        p = os.path.expanduser(explicit)
+    if explicit.strip():
+        p = os.path.expanduser(explicit.strip())
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
     for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, binary))
         if found:
             return found
     return None
@@ -291,22 +295,6 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
         )
     except (OSError, subprocess.SubprocessError):
         return None
-
-
-def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
-    """ "chatgpt", "api-key", "signed-out" or "unknown". Runs `codex login status`
-    and classifies its words; the output itself is never returned or printed."""
-    r = run([codex, "login", "status"])
-    if r is None:
-        return "unknown"
-    text = f"{r.stdout or ''}\n{r.stderr or ''}".lower()
-    if r.returncode != 0 or "not logged in" in text:
-        return "signed-out"
-    if "chatgpt" in text:
-        return "chatgpt"
-    if "api key" in text:
-        return "api-key"
-    return "unknown"
 
 
 def available_features(codex: str, run: Callable[..., Any] = _run) -> set[str]:

@@ -484,6 +484,7 @@ final class AppState: ObservableObject {
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
+    @Published var checkingAgents = Set<AgentCLI>()
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
     /// relaunch (macOS asks to quit and reopen after Screen Recording) resumes there.
     var onboardingResumeStep: String? {

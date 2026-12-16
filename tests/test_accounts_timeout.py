@@ -1,52 +1,44 @@
-"""A status probe that runs past its deadline is stopped, also where os.killpg does not exist (Windows)."""
+"""Status probes have bounded time and memory even with a noisy CLI."""
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
 import time
+import tracemalloc
+
+import pytest
 
 from letitcook import accounts
 
 
-def _sleeper(tmp_path, timeout=0.1):
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import time; time.sleep(10)",
+        "import os,time; os.close(1); os.close(2); time.sleep(10)",
+        "import os\nwhile True: os.write(1, b'x'*8192)",
+    ],
+)
+def test_run_status_stops_a_timed_out_child(tmp_path, script):
     start = time.monotonic()
-    result = accounts.run_status(
-        [sys.executable, "-c", "import time; time.sleep(10)"], dict(os.environ), str(tmp_path), timeout=timeout
-    )
-    return result, time.monotonic() - start
+    assert accounts.run_status([sys.executable, "-c", script], {}, str(tmp_path), timeout=0.2) is None
+    assert time.monotonic() - start < 5
 
 
-def test_run_status_stops_a_timed_out_child(tmp_path):
-    result, elapsed = _sleeper(tmp_path)
-    assert result is None
-    assert elapsed < 5.0
+def test_drain_output_but_retain_only_the_prefix(tmp_path):
+    script = "import sys; sys.stderr.buffer.write(b'x' * (8 * 1024**2)); sys.exit(17)"
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        result = accounts.run_status([sys.executable, "-c", script], {}, str(tmp_path))
+        assert result == (17, "x" * accounts.LIMIT)
+        if not tracing:
+            assert tracemalloc.get_traced_memory()[1] < 2 * 1024**2
+    finally:
+        if not tracing:
+            tracemalloc.stop()
 
 
-def test_run_status_falls_back_to_kill_without_killpg(tmp_path, monkeypatch):
-    monkeypatch.delattr(os, "killpg", raising=False)
-    result, elapsed = _sleeper(tmp_path)
-    assert result is None
-    assert elapsed < 5.0
-
-
-def test_run_status_kills_the_process_when_killpg_is_missing(monkeypatch):
-    killed = []
-
-    class FakeProc:
-        pid = 12345
-        returncode = 1
-
-        def communicate(self, timeout=None):
-            if not killed:
-                raise subprocess.TimeoutExpired("probe", timeout)
-            return b"", None
-
-        def kill(self):
-            killed.append(True)
-
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
-    monkeypatch.delattr(accounts.os, "killpg", raising=False)
-    assert accounts.run_status(["probe"], {}, ".") is None
-    assert killed == [True]
+def test_unavailable_executable(tmp_path):
+    assert accounts.run_status([str(tmp_path / "not-installed")], {}, str(tmp_path)) is None

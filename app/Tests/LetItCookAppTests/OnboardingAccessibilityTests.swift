@@ -145,3 +145,23 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+@MainActor @Test func accountChecksMergeRegardlessOfCompletionOrder() {
+    let state = onboardingState()
+    state.agentAccounts = [:]
+    state.checkingAgents = [.codex]
+    state.checkedAgents([.codex: .signedOut])
+    #expect(state.chatgptSignIn == .signedOut && state.agentAccounts.isEmpty)
+    for codexFirst in [false, true] {
+        state.agentAccounts = [.codex: .checking, .claude: .checking, .antigravity: .checking]
+        state.checkingAgents = Set(AgentCLI.allCases)
+        let codex: [AgentCLI: AgentAccount] = [.codex: .signedIn]
+        let others: [AgentCLI: AgentAccount] = [.claude: .timedOut, .antigravity: .missing]
+        state.checkedAgents(codexFirst ? codex : others)
+        #expect(!state.checkingAgents.isEmpty)
+        state.checkedAgents(codexFirst ? others : codex)
+        #expect(state.checkingAgents.isEmpty)
+        #expect(state.agentAccounts == [.codex: .signedIn, .claude: .timedOut, .antigravity: .missing])
+        #expect(state.chatgptSignIn == .chatgpt)
+    }
+}

@@ -6,13 +6,13 @@ No real codex, claude or agy runs: PATH is empty and the fakes sit in the home's
 from __future__ import annotations
 
 import stat
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
 from letitcook import accounts
-from letitcook.cli import agent_accounts_check
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def home(tmp_path: Path) -> Path:
 
 def fake(home: Path, name: str, script: str) -> None:
     p = home / ".local/bin" / name
-    p.write_text("#!/bin/sh\n" + script + "\n")
+    p.write_text('#!/bin/sh\n[ "$1" = --prepare-test ] && exit 0\n' + script + "\n")
     p.chmod(0o755)
 
 
@@ -36,7 +36,8 @@ def only(*ids: str) -> tuple[accounts.AgentCLI, ...]:
 
 
 def detect(home: Path, clis=accounts.CLIS, timeout: float = 3, **env: str) -> dict[str, str]:
-    return accounts.detect(clis, env={"HOME": str(home), "PATH": "", **env}, home=home, timeout=timeout)
+    results = accounts.detect(clis, env={"HOME": str(home), "PATH": "", **env}, home=home, timeout=timeout)
+    return {name: result.state for name, result in results.items()}
 
 
 def test_signed_in_signed_out_and_missing(home):
@@ -64,7 +65,7 @@ def test_every_status_command(home, monkeypatch):
     fake(home, "agy", '[ "$1 $2" = "login --status" ] && exit 0; exit 1')
     found = detect(home)
     assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
-    lines = accounts.summary(found)
+    lines = accounts.summary({name: accounts.Status(state) for name, state in found.items()})
     assert not any("max" in line or "sk-" in line for line in lines)  # only categories
     assert "Anthropic API key" in lines[1]
 
@@ -74,9 +75,9 @@ def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch
     fake(home, "codex", "exec sleep 30")
     fake(home, "claude", "sleep 30 &\nwait")  # leaves a child holding the pipe
     fake(home, "agy", "exit 0")
-    # Each probe has its own timeout. 4 s leaves the fast CLI room to start
-    # on a loaded machine (at 1 s, `exit 0` itself timed out under load),
-    # while the two hanging ones run past it either way.
+    # Keep macOS's first launch check of a new file outside the measured interval.
+    for name in ("codex", "claude", "agy"):
+        subprocess.run([home / ".local/bin" / name, "--prepare-test"], env={}, cwd=home, check=True, timeout=30)
     timeout = 4
     start = time.monotonic()
     found = detect(home, timeout=timeout)
@@ -92,6 +93,14 @@ def test_the_child_gets_no_keys(home):
     assert found == {"claude": accounts.SIGNED_IN}
 
 
+def test_only_the_matching_cli_sees_its_config(home):
+    fake(home, "codex", '[ "$CODEX_HOME:$CLAUDE_CONFIG_DIR" = "A:" ] || exit 1; echo "Logged in using ChatGPT"')
+    fake(home, "claude", """[ "$CODEX_HOME:$CLAUDE_CONFIG_DIR" = ":B" ] || exit 1; echo '{"loggedIn":true}'""")
+    fake(home, "agy", '[ -z "$CODEX_HOME$CLAUDE_CONFIG_DIR" ]')
+    found = detect(home, CODEX_HOME="A", CLAUDE_CONFIG_DIR="B")
+    assert found == {c.id: accounts.SIGNED_IN for c in accounts.CLIS}
+
+
 def test_an_untrusted_cli_is_never_run(home, monkeypatch):
     monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     marker = home / "ran"
@@ -105,13 +114,14 @@ def test_an_untrusted_cli_is_never_run(home, monkeypatch):
     assert not marker.exists()
     # A relative or current-folder PATH entry is never searched.
     monkeypatch.chdir(folder)
-    assert accounts.find(by_id("antigravity"), env={"PATH": ".:bin"}, home=home / "nobody") is None
+    assert accounts.check(by_id("antigravity"), {"PATH": ".:bin"}, home / "nobody", 1).state == accounts.MISSING
 
 
 def test_classify_keeps_a_category_only():
     claude = by_id("claude").classify
     assert claude(0, '{"loggedIn": true}') == accounts.SIGNED_IN
-    assert claude(0, "not json") == accounts.UNKNOWN
+    for malformed in ("not json", "} warning {", '{"loggedIn":1}', "[" * 2000):
+        assert claude(0, malformed) == accounts.UNKNOWN
     assert claude(0, '{"loggedIn": "yes"}') == accounts.UNKNOWN
     assert claude(1, '{"loggedIn": true}') == accounts.SIGNED_OUT
     assert by_id("codex").classify(1, "Not logged in") == accounts.SIGNED_OUT
@@ -119,7 +129,7 @@ def test_classify_keeps_a_category_only():
 
 
 def test_doctor_lines_come_from_detect_only():
-    lines = agent_accounts_check(lambda: {"codex": accounts.SIGNED_IN, "claude": accounts.MISSING})
+    lines = accounts.summary({"codex": accounts.Status(accounts.SIGNED_IN)})
     assert lines[0] == "ChatGPT (codex): signed in; use provider chatgpt: (no API key)"
     assert lines[1] == "Claude (claude): not found"
     assert lines[2] == "Antigravity (agy): not found"

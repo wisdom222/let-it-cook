@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -33,7 +35,7 @@ from typing import Callable
 from .providers import chatgpt
 
 TIMEOUT = 5.0  # seconds per status command
-LIMIT = 64 * 1024  # bytes of output read, at most
+LIMIT = 64 * 1024  # retain this many bytes while draining the pipe
 
 SIGNED_IN, API_KEY_ONLY, SIGNED_OUT, UNKNOWN, TIMED_OUT, MISSING = (
     "signed-in",
@@ -49,10 +51,10 @@ def _classify_codex(code: int, text: str) -> str:
     t = text.lower()
     if code != 0 or "not logged in" in t:
         return SIGNED_OUT
-    if "chatgpt" in t:
-        return SIGNED_IN
     if "api key" in t:
         return API_KEY_ONLY
+    if "logged in using chatgpt" in t or "logged in with chatgpt" in t:
+        return SIGNED_IN
     return UNKNOWN
 
 
@@ -61,8 +63,8 @@ def _classify_claude(code: int, text: str) -> str:
         return SIGNED_OUT
     start, end = text.find("{"), text.rfind("}")
     try:
-        data = json.loads(text[start : end + 1]) if start >= 0 < end else None
-    except ValueError:
+        data = json.loads(text[start : end + 1]) if 0 <= start < end else None
+    except (ValueError, RecursionError):
         return UNKNOWN
     logged_in = data.get("loggedIn") if isinstance(data, dict) else None
     if not isinstance(logged_in, bool):
@@ -104,25 +106,11 @@ CLIS = (
     ),
 )
 
-_CONFIG_VARS = ("CLAUDE_CONFIG_DIR",)  # where a CLI keeps its own settings; never a key
 
-
-def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
-    """Absolute path to a trusted `cli.binary`, or None. Looks only; never installs."""
-    if chatgpt.ownership_issue():
-        return None
-    env = os.environ if env is None else env
-    if cli.id == "codex":
-        return chatgpt.find_codex(None, env=env, home=home)
-    seen: set[str] = set()
-    for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
-        if folder in seen or not chatgpt._safe_owner(Path(folder)):
-            continue
-        seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
-        if found:
-            return found
-    return None
+@dataclass(frozen=True)
+class Status:
+    state: str
+    path: str | None = None
 
 
 def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = TIMEOUT) -> tuple[int, str] | None:
@@ -140,34 +128,41 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
         )
     except OSError:
         return None
-    try:
-        out, _ = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with p.stdout:
+        poll = select.poll()
+        poll.register(p.stdout, select.POLLIN)
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (AttributeError, OSError):
-            p.kill()
-        try:
-            p.communicate(timeout=1)
-        except subprocess.TimeoutExpired:
+            while (remaining := deadline - time.monotonic()) > 0 and poll.poll(remaining * 1000):
+                block = os.read(p.stdout.fileno(), 8192)
+                if not block:
+                    code = p.wait(timeout=max(0, deadline - time.monotonic()))
+                    return code, data.decode("utf-8", "replace")
+                if len(data) < LIMIT:
+                    data.extend(block[: LIMIT - len(data)])
+        except (OSError, subprocess.TimeoutExpired):
             pass
-        return None
-    return p.returncode, out[:LIMIT].decode("utf-8", "replace")
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        p.kill()
+    p.wait()
+    return None
 
 
-def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None, timeout: float = TIMEOUT) -> str:
-    """One CLI's category: signed-in, api-key-only, signed-out, unknown, timed-out or missing."""
-    env = dict(os.environ if env is None else env)
-    home = home or Path.home()
-    exe = find(cli, env, home)
+def check(cli: AgentCLI, env: dict[str, str], home: Path, timeout: float) -> Status:
+    explicit = env.get("LET_IT_COOK_CODEX_BIN", "") if cli.id == "codex" else ""
+    exe = chatgpt.find_cli(cli.binary, env, home, explicit)
     if not exe:
-        return MISSING
+        return Status(MISSING)
     child = chatgpt.child_env(exe, env, home)
-    child.update({k: env[k] for k in _CONFIG_VARS if k in env})
+    if cli.id != "codex":
+        child.pop("CODEX_HOME", None)
+    if cli.id == "claude" and "CLAUDE_CONFIG_DIR" in env:
+        child["CLAUDE_CONFIG_DIR"] = env["CLAUDE_CONFIG_DIR"]
     r = run_status([exe, *cli.args], child, str(home), timeout)
-    if r is None:
-        return TIMED_OUT
-    return cli.classify(*r)
+    return Status(cli.classify(*r) if r else TIMED_OUT, exe)
 
 
 def detect(
@@ -175,21 +170,27 @@ def detect(
     env: dict[str, str] | None = None,
     home: Path | None = None,
     timeout: float = TIMEOUT,
-) -> dict[str, str]:
-    """Every CLI at once; returns when all answered or ran out of time."""
-    out: dict[str, str] = {}
+    codex_bin: str = "",
+) -> dict[str, Status]:
+    """Run each status command once. Keep only its category and trusted path."""
+    env = dict(os.environ if env is None else env)
+    if codex_bin:
+        env["LET_IT_COOK_CODEX_BIN"] = codex_bin
+    home = home or Path.home()
+    out: dict[str, Status] = {}
     threads = [
         threading.Thread(target=lambda c=c: out.__setitem__(c.id, check(c, env, home, timeout)), daemon=True)
         for c in clis
     ]
     for t in threads:
         t.start()
+    deadline = time.monotonic() + timeout + 3
     for t in threads:
-        t.join(timeout + 3)
-    return {c.id: out.get(c.id, TIMED_OUT) for c in clis}
+        t.join(max(0, deadline - time.monotonic()))
+    return {c.id: out.get(c.id, Status(TIMED_OUT)) for c in clis}
 
 
-def summary(found: dict[str, str]) -> list[str]:
+def summary(found: dict[str, Status]) -> list[str]:
     """Plain lines for `let-it-cook doctor`: what is signed in and what Let it Cook does with it."""
     words = {
         SIGNED_IN: "signed in",
@@ -201,7 +202,7 @@ def summary(found: dict[str, str]) -> list[str]:
     }
     lines = []
     for c in CLIS:
-        state = found.get(c.id, MISSING)
+        state = found.get(c.id, Status(MISSING)).state
         line = f"{c.account} ({c.binary}): {words[state]}"
         if state == SIGNED_IN:
             line += f"; use {c.route}"

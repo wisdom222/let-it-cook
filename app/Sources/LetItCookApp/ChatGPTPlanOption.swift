@@ -60,69 +60,37 @@ extension AppState {
         brainSettingsChanged()
     }
 
-    /// Look for the Codex CLI and ask it whether it is signed in. Runs only
-    /// `codex login status`; its output becomes a category and is dropped.
-    /// Codex's own credential files are never opened.
-    func checkChatGPTPlan() {
+    func checkChatGPTPlan() { checkAgentAccounts(onlyCodex: true) }
+
+    /// Settings checks just Codex. Onboarding can join that check without
+    /// starting another process or overwriting the other accounts' results.
+    func checkAgentAccounts(onlyCodex: Bool = false) {
+        let requested = onlyCodex ? [.codex] : AgentCLI.allCases
+        let pending = requested.filter { !checkingAgents.contains($0) }
+        guard !pending.isEmpty else { return }
+        checkingAgents.formUnion(pending)
+        if !onlyCodex { agentAccounts = Dictionary(uniqueKeysWithValues: requested.map { ($0, .checking) }) }
         let env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
                 .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
-            let result: ChatGPTPlan.SignIn
-            if let codex = ChatGPTPlan.find(path: env["PATH"], home: home, explicit: env["LET_IT_COOK_CODEX_BIN"],
-                                            nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) }) {
-                result = Self.loginStatus(codex, env: ChatGPTPlan.childEnvironment(env, codex: codex, home: home,
-                                                                                   nvmBins: nvm), home: home)
-            } else {
-                result = .missing
-            }
-            DispatchQueue.main.async { self?.chatgptSignIn = result }
+            let found = AgentAccounts.detect(pending, env: env, home: home, nvmBins: nvm)
+            DispatchQueue.main.async { self?.checkedAgents(found) }
         }
     }
 
-    /// Onboarding's agent page: run every agent CLI's own status command at
-    /// once (`codex login status`, `claude auth status`, `agy login --status`),
-    /// each with its own deadline. Only categories are kept; no credential
-    /// file of any of them is opened. Codex's answer also updates the ChatGPT plan state.
-    func checkAgentAccounts() {
-        let env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
-                .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
-            let found = AgentAccounts.detect(env: env, home: home, nvmBins: nvm)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.agentAccounts = found
-                switch found[.codex] {
-                case .signedIn?: self.chatgptSignIn = .chatgpt
-                case .apiKeyOnly?: self.chatgptSignIn = .apiKey
-                case .signedOut?: self.chatgptSignIn = .signedOut
-                case .missing?: self.chatgptSignIn = .missing
-                default: self.chatgptSignIn = .unknown
-                }
-            }
+    func checkedAgents(_ found: [AgentCLI: AgentAccount]) {
+        checkingAgents.subtract(found.keys)
+        if !agentAccounts.isEmpty { agentAccounts.merge(found) { _, new in new } }
+        guard let codex = found[.codex] else { return }
+        switch codex {
+        case .signedIn: chatgptSignIn = .chatgpt
+        case .apiKeyOnly: chatgptSignIn = .apiKey
+        case .signedOut: chatgptSignIn = .signedOut
+        case .missing: chatgptSignIn = .missing
+        default: chatgptSignIn = .unknown
         }
-    }
-
-    private static func loginStatus(_ codex: String, env: [String: String], home: String) -> ChatGPTPlan.SignIn {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: codex)
-        p.arguments = ["login", "status"]
-        p.environment = env  // trimmed: no keys, trusted PATH folders only
-        p.currentDirectoryURL = URL(fileURLWithPath: home)
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return .unknown }
-        let deadline = Date().addingTimeInterval(10)
-        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if p.isRunning { p.terminate(); return .unknown }
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return ChatGPTPlan.classify(exitCode: p.terminationStatus, output: text)
     }
 }
 
@@ -144,6 +112,7 @@ struct ChatGPTPlanRow: View {
                     .foregroundStyle(state.chatgptSignIn.usable ? P.landed : P.ink3).font(.system(size: 11))
                 Text(state.chatgptSignIn.summary).font(T.caption).foregroundStyle(P.ink3)
                 Button("Check again") { state.checkChatGPTPlan() }.buttonStyle(LinkButton())
+                    .disabled(state.checkingAgents.contains(.codex))
             }
         }
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }

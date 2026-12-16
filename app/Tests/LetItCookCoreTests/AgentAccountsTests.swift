@@ -123,6 +123,14 @@ import Testing
         #expect(found[.claude] == .signedIn)
     }
 
+    @Test func onlyTheMatchingCLISeesItsConfig() throws {
+        try fake("codex", #"[ "$CODEX_HOME:$CLAUDE_CONFIG_DIR" = "A:" ] || exit 1; echo "Logged in using ChatGPT""#)
+        try fake("claude", #"[ "$CODEX_HOME:$CLAUDE_CONFIG_DIR" = ":B" ] || exit 1; echo '{"loggedIn":true}'"#)
+        try fake("agy", #"[ -z "$CODEX_HOME$CLAUDE_CONFIG_DIR" ]"#)
+        let found = detect(env: ["CODEX_HOME": "A", "CLAUDE_CONFIG_DIR": "B"])
+        #expect(AgentAccounts.signedIn(found) == AgentCLI.allCases)
+    }
+
     @Test func untrustedOrRelativeCandidatesAreNeverRun() throws {
         try fake("agy", "exit 0")
         try FileManager.default.setAttributes([.posixPermissions: 0o757], ofItemAtPath: bin)  // world-writable folder
@@ -142,8 +150,12 @@ import Testing
     @Test func classifyKeepsOnlyACategory() {
         #expect(AgentCLI.codex.classify(exitCode: 0, output: "Logged in using ChatGPT") == .signedIn)
         #expect(AgentCLI.codex.classify(exitCode: 1, output: "Not logged in") == .signedOut)
+        #expect(AgentCLI.codex.classify(exitCode: 0, output: "Try ChatGPT") == .unknown)
+        #expect(AgentCLI.codex.classify(exitCode: 0, output: "Try ChatGPT\nLogged in using an API key") == .apiKeyOnly)
         #expect(AgentCLI.claude.classify(exitCode: 0, output: "warning\n{\"loggedIn\": true}\n") == .signedIn)
-        #expect(AgentCLI.claude.classify(exitCode: 0, output: "not json") == .unknown)
+        for malformed in ["not json", "} warning {", #"{"loggedIn":1}"#, #"{"loggedIn":"yes"}"#] {
+            #expect(AgentCLI.claude.classify(exitCode: 0, output: malformed) == .unknown)
+        }
         #expect(AgentCLI.claude.classify(exitCode: 1, output: "{\"loggedIn\": true}") == .signedOut)
         #expect(AgentCLI.antigravity.classify(exitCode: 2, output: "") == .signedOut)
     }

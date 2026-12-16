@@ -57,17 +57,8 @@ public enum ChatGPTPlan {
     public static func find(path: String?, home: String, explicit: String? = nil, nvmBins: [String] = [],
                             cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
-        if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
-            let p = (explicit as NSString).expandingTildeInPath
-            return p.hasPrefix("/") && isTrusted(p) ? p : nil
-        }
-        var seen = Set<String>()
-        for dir in candidateDirectories(home: home, nvmBins: nvmBins) + pathDirectories(path, cwd: cwd)
-        where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent("codex")
-            if isTrusted(candidate) { return candidate }
-        }
-        return nil
+        AgentAccounts.find(.codex, path: path, home: home, explicit: explicit,
+                           nvmBins: nvmBins, cwd: cwd, isTrusted: isTrusted)
     }
 
     /// Owned by root or this user, not writable by others, and group-writable
@@ -119,8 +110,8 @@ public enum ChatGPTPlan {
     public static func classify(exitCode: Int32, output: String) -> SignIn {
         let t = output.lowercased()
         if exitCode != 0 || t.contains("not logged in") { return .signedOut }
-        if t.contains("chatgpt") { return .chatgpt }
         if t.contains("api key") { return .apiKey }
+        if t.contains("logged in using chatgpt") || t.contains("logged in with chatgpt") { return .chatgpt }
         return .unknown
     }
 }

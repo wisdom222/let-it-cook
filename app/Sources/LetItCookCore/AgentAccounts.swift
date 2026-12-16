@@ -87,13 +87,11 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             }
         case .claude:
             guard exitCode == 0 else { return .signedOut }
-            // `claude auth status` prints JSON with a boolean loggedIn. Only that is read.
-            guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"),
-                  let data = String(output[start...end]).data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let loggedIn = obj["loggedIn"] as? Bool
+            struct Status: Decodable { let loggedIn: Bool }
+            guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end,
+                  let status = try? JSONDecoder().decode(Status.self, from: Data(output[start...end].utf8))
             else { return .unknown }
-            return loggedIn ? .signedIn : .signedOut
+            return status.loggedIn ? .signedIn : .signedOut
         case .antigravity:
             return exitCode == 0 ? .signedIn : .signedOut
         }
@@ -230,7 +228,7 @@ public enum AgentAccounts {
     /// check, a prompt) becomes `.timedOut` and never holds up the others.
     public static let timeout: TimeInterval = 5
 
-    /// The first trusted executable for `cli`, as `ChatGPTPlan.find` does for Codex.
+    /// Check an explicit path alone. Otherwise try known locations before absolute PATH entries.
     public static func find(_ cli: AgentCLI, path: String?, home: String, explicit: String? = nil,
                             nvmBins: [String] = [], cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
@@ -248,10 +246,6 @@ public enum AgentAccounts {
         return nil
     }
 
-    /// Environment variables a CLI keeps besides `ChatGPTPlan.childEnvironment`'s:
-    /// where it keeps its own settings. Never a key.
-    static let configVariables = ["CLAUDE_CONFIG_DIR"]
-
     /// The status of one CLI: find it, run its status command, classify.
     public static func check(_ cli: AgentCLI, env: [String: String], home: String, nvmBins: [String] = [],
                              timeout: TimeInterval = timeout,
@@ -260,7 +254,8 @@ public enum AgentAccounts {
         guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins, isTrusted: isTrusted)
         else { return .missing }
         var child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
-        for k in configVariables { if let v = env[k] { child[k] = v } }
+        if cli != .codex { child.removeValue(forKey: "CODEX_HOME") }
+        if cli == .claude { child["CLAUDE_CONFIG_DIR"] = env["CLAUDE_CONFIG_DIR"] }
         guard let r = CLIProbe.run(exe, cli.statusArguments, environment: child, directory: home, timeout: timeout)
         else { return .timedOut }
         return cli.classify(exitCode: r.exitCode, output: r.output)

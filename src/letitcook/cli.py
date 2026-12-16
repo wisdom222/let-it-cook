@@ -525,15 +525,30 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     )
 
 
-def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
-    """(status line, fix or None) for "Use my ChatGPT plan". Runs only
-    `codex login status` and reports its category: never a token, never the
-    CLI's own output, and Codex's credential files are never opened."""
+def _account_report(cfg: Config) -> tuple[list[str], str | None, bool]:
+    """Use a single, parallel probe for both the plan and the account list."""
+    from . import accounts
+
+    found = accounts.detect(codex_bin=cfg.codex_bin)
+    codex = found["codex"]
+    line, fix = chatgpt_plan_check(cfg, codex)
+    return (
+        [
+            f"ChatGPT plan: {line}",
+            "Agent CLIs signed in on this Mac (their own status command only):",
+            *("  " + s for s in accounts.summary(found)),
+        ],
+        fix,
+        codex.state == accounts.SIGNED_IN,
+    )
+
+
+def chatgpt_plan_check(cfg: Config, status) -> tuple[str, str | None]:
+    from . import accounts
     from .providers import chatgpt
 
-    codex = (find or chatgpt.find_codex)(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
-    if not codex:
+    if status.state == accounts.MISSING:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
             fix = "Let it Cook cannot verify Codex CLI file ownership. Choose another provider."
@@ -542,26 +557,21 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
             "Codex CLI not found (optional: lets Let it Cook use your ChatGPT plan, provider chatgpt:)",
             chatgpt.INSTALL_HINT if selected else None,
         )
-    state = (status or chatgpt.login_status)(codex)
     words = {
-        "chatgpt": "signed in with ChatGPT",
-        "api-key": "signed in with an API key (not a ChatGPT plan)",
-        "signed-out": "not signed in",
-        "unknown": "sign-in state unknown",
-    }[state]
-    line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
-    fix = None
-    if selected and state in ("signed-out", "unknown"):
-        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
-    return line, fix
-
-
-def agent_accounts_check(detect=None) -> list[str]:
-    """`codex login status`, `claude auth status` and `agy login --status`, at
-    once, each with a deadline; categories only, no credential file opened."""
-    from . import accounts
-
-    return accounts.summary((detect or accounts.detect)())
+        accounts.SIGNED_IN: "signed in with ChatGPT",
+        accounts.API_KEY_ONLY: "signed in with an API key (not a ChatGPT plan)",
+        accounts.SIGNED_OUT: "not signed in",
+        accounts.UNKNOWN: "sign-in state unknown",
+        accounts.TIMED_OUT: "status check timed out",
+    }[status.state]
+    line = ("Codex CLI at " + status.path if status.path else "Codex CLI") + ", " + words
+    if selected:
+        line += "; selected"
+        if status.state != accounts.SIGNED_IN:
+            return line, f"The ChatGPT plan is selected but the Codex CLI reports {words}. {chatgpt.SIGN_IN_HINT}"
+    elif status.state == accounts.SIGNED_IN:
+        line += "; use it with --provider chatgpt:"
+    return line, None
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -632,14 +642,11 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
     print(f"Voice (speech-to-text): {voice_line}")
-    plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
-    for line in agent_accounts_check():
-        print(f"  {line}")
+    plan_lines, plan_fix, signed_in = _account_report(cfg)
+    print(*plan_lines, sep="\n")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
-    if "signed in with ChatGPT" in plan_line:
+    if signed_in:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
     if failed_pings:
