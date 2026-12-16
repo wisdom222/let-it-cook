@@ -27,6 +27,8 @@ def check_runtime():
         "mcp",
         "cryptography",
         "pydantic_core",
+        "onnx_asr.models.nemo",
+        "onnx_asr.models.whisper",
         "onnx_asr.preprocessors.numpy_preprocessor",
     ):
         importlib.import_module(name)

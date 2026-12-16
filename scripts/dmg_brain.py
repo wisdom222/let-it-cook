@@ -299,7 +299,7 @@ def _safe_members(tar: tarfile.TarFile):
         yield m
 
 
-def prune(py: Path) -> None:
+def prune(py: Path) -> list[str]:
     lib = py / "lib"
     stdlib = lib / f"python{PY_MINOR}"
     for name in PRUNE_STDLIB:
@@ -318,19 +318,24 @@ def prune(py: Path) -> None:
     for name in PRUNE_SITE:
         for p in site.glob(name + "*"):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
-    # Inference needs the libraries but never runs their development suites.
-    for package in ("sympy", "numpy", "mpmath"):
-        for suite in (site / package).rglob("tests"):
-            if suite.is_dir() and not suite.is_symlink():
-                shutil.rmtree(suite)
-    # In the pinned Apple silicon wheel the Python extension embeds ONNX
-    # Runtime. Its separate C API and offline model tooling are unused here.
-    ort = site / "onnxruntime"
-    for name in ("backend", "quantization", "tools", "transformers"):
-        shutil.rmtree(ort / name, ignore_errors=True)
-    (ort / "capi/libonnxruntime.1.23.2.dylib").unlink(missing_ok=True)
+    for suite in (site / "numpy").rglob("tests"):
+        if suite.is_dir() and not suite.is_symlink():
+            shutil.rmtree(suite)
+    # The audited Apple silicon wheel embeds ORT. Symbolic math is only
+    # used by its offline tools. Preserve all wheel notices and metadata.
+    omitted = []
+    if (site / "onnxruntime-1.23.2.dist-info").is_dir() and (site / "onnx_asr-0.13.0.dist-info").is_dir():
+        ort = site / "onnxruntime"
+        for name in ("backend", "quantization", "tools", "transformers"):
+            shutil.rmtree(ort / name, ignore_errors=True)
+        (ort / "capi/libonnxruntime.1.23.2.dylib").unlink(missing_ok=True)
+        omitted = ["sympy", "mpmath"]
+        for name in omitted:
+            shutil.rmtree(site / name)
+        (site / "isympy.py").unlink(missing_ok=True)
     for cache in py.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
+    return omitted
 
 
 def strip_install_paths(py: Path) -> None:
@@ -431,7 +436,7 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     log(f"brain installed with {len(rows)} hash-locked dependencies")
     strip_install_paths(brain / "python")
 
-    prune(brain / "python")
+    omitted = prune(brain / "python")
     for script in (brain / "python" / "bin").iterdir():
         if script.is_file() and not script.is_symlink() and script.name not in ("python3", f"python{PY_MINOR}"):
             script.unlink()  # console scripts carry this build machine's absolute path
@@ -441,6 +446,7 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
         "python": PY_REL,
         "letitcook": {"version": _project_version(root), "commit": git_head(root)},
         "dependencies": rows,
+        "omitted_modules": omitted,
     }
     (brain / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(work, ignore_errors=True)  # manifest.json keeps what the pip report said

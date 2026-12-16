@@ -241,8 +241,13 @@ The Apple silicon image uses CPython 3.13.18. Sizes exclude speech weights. Sign
 | Freefall, reviewed revision | 128,216,375 | 323 MiB |
 | Let it Cook, initial build | 92,811,578 | 249 MiB |
 | [Selective cache build](https://github.com/wisdom222/let-it-cook/commit/42b23e8f9b3a8027481043f8daaf0667163b5614) | 76,200,649 | 195 MiB |
+| Inference-only packaging and local symbol removal | 63,029,159 | 171 MiB |
 
-The last image is about 41% smaller than the baseline. On this pinned wheel the Python extension embeds ONNX Runtime. Packaging removes the unused standalone C library and offline conversion tools, keeps license notices and caches only app and startup modules. A read-only mount test runs CPU inference on a tiny matrix, encodes two image formats and checks the five-step Demo without an external Python.
+The last image is about 51% smaller than the baseline. On this pinned wheel the Python extension embeds ONNX Runtime. Packaging removes the unused standalone C library and offline conversion tools, keeps license notices and caches only app and startup modules. A read-only mount test runs CPU inference on a tiny matrix, encodes two image formats and checks the five-step Demo without an external Python.
+
+The staged executable retains its debug identifier so the matching dSYM stays with the developer build. The app strips local symbols before signing. For the pinned ONNX Runtime 1.23.2 and ONNX ASR 0.13.0 wheels, the DMG omits the symbolic math packages used by offline conversion. Their metadata and licenses remain. The manifest records omitted modules separately from the build inputs. Source installations retain the full dependencies.
+
+Two isolated copies of the bundled interpreter used the same application source and the same 20 synthetic recordings, ten English and ten Chinese. All 40 transcripts from SenseVoice Small and Whisper Small matched exactly with and without the symbolic math packages. The release check imports Whisper and NeMo support. Other weight variants were not run in this comparison.
 
 An isolated comparison used identical application sources in two copies of the first runtime with the original and reduced cache policies. Across 20 alternating launches per case, median subprocess startup and server imports took 89.3 and 89.7 ms. Adding voice imports gave 127.6 ms for both. A separate server test with JPEG encoding and an offline HTTP client took 104.1 and 109.1 ms. These runs measure warm filesystem caches and exclude the Mac GUI, model weights and network latency.
 

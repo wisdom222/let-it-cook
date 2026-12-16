@@ -68,9 +68,9 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$ROOT/app/build/Let it Cook.app" "$STAGE/Let it Cook.app"
 APP="$STAGE/Let it Cook.app"
-# Debug symbols carry this machine's build paths (object files, home folder):
-# strip them before signing. check_dmg.sh greps the result for the build root.
-strip -S "$APP/Contents/MacOS/LetItCook"
+# Leave debug and local symbols with the build's dSYM. Only strip the copy
+# in the image, before signing. check_dmg.sh also checks for build paths.
+strip -S -x "$APP/Contents/MacOS/LetItCook"
 
 # ---------------------------------------------------------------- brain
 step "Bundled brain (pinned runtime and dependencies)"
