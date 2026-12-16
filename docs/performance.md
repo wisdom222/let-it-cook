@@ -139,6 +139,19 @@ A separate Swift 6.4.4 release-mode test compared the memory store at commit 57a
 
 Opening the file now costs about 0.36 ms more at the median because the Mac checks stored text at load time. Later writes validate the new text. Preparing each snapshot no longer repeats those checks across 24 records. The local service separately checks the received text. These figures cover only the Swift store, excluding transport, service work and model calls. Filesystem and CPU load affect the timings.
 
+### Saving workflow evidence
+
+A Swift release-mode harness updated a single step time in synthetic History records and wrote to an owner-only temporary folder. It compared the full-array encoder from 7a95af3 with reuse of unchanged encoded rows. Each trial also submitted a separate update to the background writer and waited for it to finish before checking the decoded records for equality. Results show the median of three warm medians with alternating order, excluding the first three pairs of each run. The queue column measures only the return to the UI thread.
+
+| Tasks × steps | Pairs per run | Earlier write ms | Cached write ms | Submit µs |
+|---|---:|---:|---:|---:|
+| 20 × 5 | 60 | 0.525 | 0.277 | 3.0 |
+| 200 × 5 | 40 | 3.288 | 0.528 | 7.2 |
+| 200 × 20 | 30 | 10.602 | 0.917 | 8.8 |
+| 200 × 100 | 10 | 46.682 | 2.063 | 9.2 |
+
+The cache trades memory for less encoding. Its retained JSON payload is bounded by the 8 MiB file limit, with additional space for indexes, task snapshots and temporary buffers. Cold writes still encode every row. Each write replaces the complete file atomically. Only the latest waiting snapshot is needed when clock reports arrive faster than disk writes. Exit and explicit removal wait for the writer. [History tests](../app/Tests/LetItCookAppTests/TaskBookTests.swift) check revocation, the file budget and queued updates.
+
 ## Size
 
 The Apple silicon image uses CPython 3.13.18. Sizes exclude speech weights. Signing and compression affect the final size.

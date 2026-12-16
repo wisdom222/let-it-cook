@@ -135,6 +135,18 @@ private func step(_ id: String, _ line: String) -> Step {
                           mode: mode, routine: plan, routineTarget: target)
     }
 
+    @Test func reactivationCannotReuseThePreviousPlanWithoutFreshEvidence() throws {
+        var tasks = try [task("a"), task("b")]
+        let title = tasks[0].title
+        for state in ["active", "done"] {
+            TaskBook.update(TaskUpdated(taskID: "1", state: state, title: title, origin: "user"),
+                            session: "a", mode: "background", in: &tasks, now: now.addingTimeInterval(1))
+            #expect(tasks[0].routine == nil)
+            #expect(TaskBook.evidence(for: tasks[1], in: tasks, now: now.addingTimeInterval(1)).count == 0)
+        }
+        #expect(tasks[0].ended == now.addingTimeInterval(1))
+    }
+
     @Test func independentEvidenceWithFailureAndExpiry() throws {
         let a = try task("a"), b = try task("b")
         let other = try task("c", target: "Other"), drive = try task("d", mode: "drive")
@@ -270,4 +282,67 @@ private func step(_ id: String, _ line: String) -> Step {
     tasks[2].run = "old/3"
     #expect(TaskBook.pending(tasks, session: "s").count == 3)
     #expect(TaskBook.pending(tasks, session: nil).isEmpty)
+}
+
+@Suite struct HistoryWritingTests {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var file: URL { folder.appendingPathComponent("history.json") }
+
+    func row(_ id: String, state: String = "done") -> TaskRecord {
+        TaskRecord(id: id, run: "s/\(id)", title: "Review “日历”, \(id)", state: state,
+                   started: Date(timeIntervalSince1970: 100), mode: "background")
+    }
+
+    @Test func burstsSaveTheLatestClockAndClearWins() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = HistoryStore(url: file)
+        var tasks = [row("1", state: "active"), row("2")]
+        tasks[0].steps = [step("cmd", "press #2")]
+        for i in 0..<100 {
+            tasks[0].steps[0].app = Double(i)
+            store.schedule(tasks, session: "s")
+        }
+        store.flush()
+        #expect(store.load() == tasks)
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        for _ in 0..<50 { store.schedule(tasks, session: "s") }
+        let remaining = TaskBook.pending(tasks, session: "s")
+        #expect(store.save(remaining, session: "s"))
+        store.flush()
+        #expect(HistoryStore(url: file).load() == remaining)
+        #expect(store.save([], session: "s"))
+        #expect(try Data(contentsOf: file) == Data("[]".utf8))
+    }
+
+    @Test func sizeLimitKeepsNewestFinishedAndPendingRows() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pending = row("3", state: "queued")
+        let expected = [row("1"), pending]
+        let limit = try JSONEncoder().encode(expected).count
+        let store = HistoryStore(url: file, limit: limit)
+        #expect(store.save([row("1"), row("2"), pending], session: "s"))
+        #expect(store.load() == expected)
+        #expect(try Data(contentsOf: file).count == limit)
+        var oversized = pending
+        oversized.title = String(repeating: "x", count: limit)
+        #expect(!store.save([oversized], session: "s"))
+        oversized.state = "done"
+        #expect(!store.save([oversized], session: "s"))
+        #expect(store.load() == expected)
+    }
+
+    @Test func forgettingDoesNotReuseCachedSteps() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = HistoryStore(url: file)
+        let fixture = WorkflowTests()
+        var evidence = try [fixture.task("a"), fixture.task("b")]
+        #expect(store.save(evidence, session: "s"))
+        store.schedule(evidence, session: "s")
+        TaskBook.forgetPlans(&evidence, ids: ["a", "b"])
+        #expect(store.save(evidence, session: "s"))
+        store.flush()
+        #expect(store.load() == evidence)
+        #expect(store.load().allSatisfy { $0.routine == nil })
+    }
 }

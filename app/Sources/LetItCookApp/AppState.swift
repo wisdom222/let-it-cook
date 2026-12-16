@@ -4,6 +4,7 @@ import Combine
 import LetItCookClient
 import LetItCookCore
 import Security
+import os
 
 /// One executed line and its six clocks (ms), for the popover and History.
 struct Step: Identifiable, Codable, Equatable {
@@ -67,7 +68,8 @@ enum TaskBook {
             tasks[i].state = t.state
             tasks[i].title = title
             if let notes { tasks[i].notes = notes }
-            if hidden { tasks[i].routine = nil }
+            if hidden || t.state != "done" { tasks[i].routine = nil }
+            if t.state == "active" || t.state == "queued" { tasks[i].ended = nil }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
@@ -434,6 +436,7 @@ final class AppState: ObservableObject {
     private(set) var reconnectAttempt = 0
     private var reconnectWork: DispatchWorkItem?
     let memory: MemoryStore
+    let history = HistoryStore()
     let loginItem: LaunchAtLogin
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
@@ -446,7 +449,7 @@ final class AppState: ObservableObject {
             defaults.set(suggestRoutines, forKey: "suggestRoutines")
             if !suggestRoutines {
                 TaskBook.forgetPlans(&tasks)
-                if !HistoryStore.save(tasks, session: brainSession) {
+                if !history.save(tasks, session: brainSession) {
                     showProblem("Suggestions are off, but the saved steps could not be removed. Check History permissions.")
                 }
             }
@@ -568,7 +571,7 @@ final class AppState: ObservableObject {
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         attachSelection = d.bool(forKey: "attachSelection")
         suggestRoutines = d.bool(forKey: "suggestRoutines")
-        tasks = HistoryStore.load()
+        tasks = history.load()
         if !suggestRoutines { TaskBook.forgetPlans(&tasks) }
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -1310,7 +1313,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        history.schedule(tasks, session: brainSession)
         demoProgress(t)
     }
 
@@ -1321,7 +1324,7 @@ final class AppState: ObservableObject {
         }
         var updated = tasks
         TaskBook.forgetPlans(&updated, ids: sources)
-        guard HistoryStore.save(updated, session: brainSession) else {
+        guard history.save(updated, session: brainSession) else {
             showProblem("Could not forget these steps. Check History permissions.")
             return
         }
@@ -1330,7 +1333,7 @@ final class AppState: ObservableObject {
 
     func clearHistory() {
         let pending = TaskBook.pending(tasks, session: brainSession)
-        guard HistoryStore.save(pending, session: brainSession) else {
+        guard history.save(pending, session: brainSession) else {
             showProblem("Could not clear local history. Check its permissions.")
             return
         }
@@ -1349,13 +1352,10 @@ final class AppState: ObservableObject {
 
     func clock(_ c: ClockReport) {
         guard let (i, j) = TaskBook.stepIndex(cmd: c.cmd_id, session: brainSession, in: tasks) else { return }
-        tasks[i].steps[j].see = c.obs
-        tasks[i].steps[j].send = c.net
-        tasks[i].steps[j].think = c.inf
-        tasks[i].steps[j].act = c.disp
-        tasks[i].steps[j].app = c.app
-        tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        var step = tasks[i].steps[j]
+        (step.see, step.send, step.think, step.act, step.app, step.check) = (c.obs, c.net, c.inf, c.disp, c.app, c.fb)
+        tasks[i].steps[j] = step
+        history.schedule(tasks, session: brainSession)
     }
 }
 
@@ -1382,22 +1382,82 @@ extension Step {
     }
 }
 
-enum HistoryStore {
-    /// Previews and the first-run dry-run test never read the user's history.
+final class HistoryStore {
+    /// Previews and self-tests must never use the user's file.
     static var enabled = true
-    static var url: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private static var defaultURL: URL? {
+        guard enabled else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Let it Cook/history.json")
     }
-    static func load() -> [TaskRecord] {
-        guard enabled, let d = PrivateRecords.read(url, limit: 8 << 20) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+
+    private let url: URL?
+    private let limit: Int
+    private let writer = DispatchQueue(label: "LetItCook.history", qos: .utility)
+    private let pending = OSAllocatedUnfairLock<([TaskRecord], String?)?>(initialState: nil)
+    private var cache: [String: (TaskRecord, Data)] = [:]  // writer only
+
+    init(url: URL? = HistoryStore.defaultURL, limit: Int = 8 << 20) {
+        self.url = url
+        self.limit = limit
     }
-    @discardableResult
-    static func save(_ tasks: [TaskRecord], session: String?) -> Bool {
-        guard enabled else { return true }
+
+    func load() -> [TaskRecord] {
+        guard let url, let data = PrivateRecords.read(url, limit: limit) else { return [] }
+        return (try? JSONDecoder().decode([TaskRecord].self, from: data)) ?? []
+    }
+
+    /// The app submits snapshots on the main thread. Keep only the latest
+    /// while a write is in progress, even during bursts of clock reports.
+    func schedule(_ tasks: [TaskRecord], session: String?) {
+        guard url != nil, pending.withLock({ slot in
+            defer { slot = (tasks, session) }
+            return slot == nil
+        }) else { return }
+        writer.async { [self] in
+            let next = pending.withLock { slot in
+                defer { slot = nil }
+                return slot
+            }
+            if let next { _ = write(next.0, session: next.1) }
+        }
+    }
+
+    /// Removal waits behind earlier writes so they can never restore a cleared run.
+    func save(_ tasks: [TaskRecord], session: String?) -> Bool {
+        writer.sync { write(tasks, session: session) }
+    }
+
+    func flush() { writer.sync {} }
+
+    private func write(_ tasks: [TaskRecord], session: String?) -> Bool {
+        guard let url else { return true }
         do {
-            let data = try JSONEncoder().encode(TaskBook.retainingHistory(tasks, session: session))
+            let rows = TaskBook.retainingHistory(tasks, session: session)
+            let encoder = JSONEncoder()
+            var parts = try rows.map { row -> Data in
+                if let old = cache[row.id], old.0 == row { return old.1 }
+                return try encoder.encode(row)
+            }
+            // Preserve in-flight work even when it follows older records.
+            var size = parts.reduce(1) { $0 + $1.count + 1 }
+            if size > limit {
+                let keep = Set(TaskBook.pending(rows, session: session).map(\.id))
+                for i in rows.indices.reversed() where size > limit && !keep.contains(rows[i].id) {
+                    size -= parts[i].count + 1
+                    parts[i] = Data()
+                }
+                guard size <= limit, size > 1 else { throw MemoryError.writeFailed }
+            }
+            var data = Data(capacity: size)
+            data.append(UInt8(ascii: "["))
+            cache.removeAll(keepingCapacity: true)
+            for (row, bytes) in zip(rows, parts) where !bytes.isEmpty {
+                if data.count > 1 { data.append(UInt8(ascii: ",")) }
+                data.append(bytes)
+                cache[row.id] = (row, bytes)
+            }
+            data.append(UInt8(ascii: "]"))
             try PrivateRecords.write(data, to: url)
             return true
         } catch {
