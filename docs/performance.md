@@ -129,6 +129,12 @@ This isolates Python HTTP handling and local connection setup. It excludes TLS, 
 
 Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), the recovery wait now listens for frame delivery even when it has a 100 ms fallback timer for Stop. In 50 paired trials a second synthetic frame was pushed after 1, 3, …, 99 ms on the same Python event loop. From just before `push` to the waiting coroutine receiving that frame, median / nearest-rank p95 were 50.7 / 102.2 ms upstream and 0.115 / 0.764 ms here. Scheduler load can affect either result. The measurement excludes capture, decoding, recognition, planning and input. Ordinary waits without a poll already used notifications. [Tests](../tests/test_frame_wait_budget.py) check both wake-up paths and the deadline.
 
+### Text safety checks
+
+The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/clients/brain/gate/tests/fixtures/gate_cases.json) yielded 37,274 distinct strings across texts, probes and fuzz cases. Two checks were compared using the same Mac deny patterns in both implementations. First examine alternate spellings for a deny, then check remaining strings for an encoded letter or digit that calls for confirmation. Both versions denied 11,566 and flagged another 129. The older normalization at 9f629e4 denied 10,813. No fixture command was executed.
+
+Across seven pairs in alternating order, scanning the whole corpus took a median 1,715 ms with the Python routines at 4ddb9ab and 557 ms with Let it Cook. Ordinary text skips the extra scanner. Each quote interpretation branches again only when a NUL may truncate a word. These results cover two local checks. They cannot establish safety for arbitrary shell input. The regression suite includes unfinished quotes, nested scopes, ordinary punctuation and a growth check at the 2,000-character input limit.
+
 ## Local recall
 
 `make bench-memory` runs seven samples. The first builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.

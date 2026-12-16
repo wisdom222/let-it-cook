@@ -71,6 +71,7 @@ from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..types import Frame
+from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -188,7 +189,6 @@ DENY_TEXT = re.compile(
 # (U+0003), the other line breaks Python splits lines on (vertical tab, form
 # feed, file/group/record separators, next line) and the Unicode line and
 # paragraph separators.
-LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 # The same set inside a regex character class.
 _BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
 
@@ -245,11 +245,13 @@ def at_command_position(text: str, start: int) -> bool:
 _CONTINUATION = re.compile(rf"\\[{_BREAKS}]")
 
 
-def starts_agent(text: str) -> str | None:
+def starts_agent(text: str, normalized: str | None = None) -> str | None:
     """'deny' when the text runs a Let it Cook agent with its checks off,
     'confirm' when it runs one at all, else None."""
     found = None
-    for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalize_for_deny(text))):
+    if normalized is None:
+        normalized = normalize_for_deny(text)
+    for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalized)):
         masked = _QUOTED.sub(lambda q: re.sub(r"[;&|`)]", " ", q.group()), t)
         for m in _LET_IT_COOK_AGENT.finditer(t):
             end = _COMMAND_END.search(masked, m.end())
@@ -269,56 +271,28 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 CLOSE_REASON = "quits or closes"
 
 
-# Possessive: \x41 has one reading (bash takes up to 2 hex or 3 octal
-# digits), so an unclosed $'... never tries every split (it was exponential).
-_ANSI_C = re.compile(r"\$'((?:[\w./-]|\\x[0-9a-fA-F]{1,2}+|\\[0-7]{1,3}+)*+)'")
-_ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})")
-
-
-_ANSI_C_KEEP = re.compile(r"[\w./-]")
-
-
-def _ansi_c_char(m: re.Match) -> str:
-    """A decoded escape, kept only when it is a word character, ".", "/" or
-    "-"; anything else (a line break, ";", "|") reads as "_": bash keeps the
-    decoded character inside the word, so it never splits the line the deny
-    check reads, and the word stays one word. A NUL stays NUL here:
-    _ansi_c_body cuts the string there."""
-    ch = chr(int(m.group(1), 16) if m.group(1) else int(m.group(2), 8))
-    return ch if ch == "\0" or _ANSI_C_KEEP.fullmatch(ch) else "_"
-
-
-def _ansi_c_body(m: re.Match) -> str:
-    """A $'...' string as bash reads it: escapes decoded, and cut at the
-    first NUL ($'\0', $'\x00', $'\000'): bash drops the NUL and the rest of
-    that string, so sudo$'\x00' ls runs sudo ls and su$'\0x'do runs sudo."""
-    return _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)).split("\0", 1)[0]
-
-
 def join_continuations(text: str) -> str:
     """The text as the shell reads it after a backslash before a line break:
     both gone, the lines joined with nothing between them (`su\\` Return `do`
     is `sudo`). Any character that types as Return counts, and so does CR LF."""
-    return _CONTINUATION.sub("", re.sub(r"\\\r\n", "", text))
+    return _CONTINUATION.sub("", text.replace("\\\r\n", "")) if "\\" in text else text
+
+
+def _bare_words(value: str) -> str:
+    if "'" in value or '"' in value:
+        value = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", value)
+    return re.sub(r"\\(?=[A-Za-z0-9])", "", value) if "\\" in value else value
 
 
 def normalize_for_deny(text: str) -> str:
-    """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
-    out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
-    # A backslash before a line break continues the command on the next line.
-    # The shell joins the two with nothing between them; this keeps a space,
-    # and text_rules also checks the text joined the shell's way
-    # (join_continuations), so "su\" Return "do ls" reads as "sudo ls" while
-    # "sudo \" Return "ls" still reads as sudo.
-    out = re.sub(r"\\\r?\n", " ", out)
-    # Quotes inside or around a bare word vanish in the shell: ba''sh,
-    # b"a"sh, 'sh' and $'curl' run bash, sh and curl. In $'...' the shell
-    # also reads hex and octal escapes: $'\x73h' and $'\163h' run sh. An
-    # escape that decodes to anything else ($'\x0a', $'\x3b') is "_".
-    out = _ANSI_C.sub(_ansi_c_body, out)
-    out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
-    # The shell drops a backslash before a letter or digit: s\udo runs sudo.
-    return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
+    """Inspect alternate spellings without changing the proposed text."""
+    out = re.sub(r"\$\{IFS\}|\$IFS", " ", text) if "$" in text else text
+    # Also check the joined form in text_rules. This view keeps a space.
+    if "\\" in out:
+        out = re.sub(r"\\\r?\n", " ", out)
+    if "$'" not in out and '$"' not in out:
+        return _bare_words(out)
+    return "\n;\n".join(dict.fromkeys(map(_bare_words, spellings(out))))
 
 
 # Move to Trash, Empty Trash, delete immediately: deleting files.
@@ -845,15 +819,16 @@ class SafetyGate:
         """The deny and agent rules for typed text, on one `type` line or on
         the whole line typed before a Return (`typed_line`)."""
         joined = join_continuations(text)
-        if DENY_TEXT.search(normalize_for_deny(text)) or (
-            joined != text and DENY_TEXT.search(normalize_for_deny(joined))
-        ):
+        normalized = normalize_for_deny(text)
+        if DENY_TEXT.search(normalized) or (joined != text and DENY_TEXT.search(normalize_for_deny(joined))):
             return Verdict("deny", "dangerous shell text")
-        agent = starts_agent(text)
+        agent = starts_agent(text, normalized)
         if agent == "deny":
             return Verdict("deny", "starts another Let it Cook agent with its checks off")
         if agent == "confirm":
             return Verdict("confirm", "starts another Let it Cook agent")
+        if "$'" in text and ansi_c_spells_command(text):
+            return Verdict("confirm", ESCAPED_REASON)
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:

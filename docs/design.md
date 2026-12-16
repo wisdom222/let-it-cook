@@ -51,7 +51,9 @@ The two features have separate controls. Both start off.
 
 ## Research and licenses
 
-The Mac and Python implementation incorporates MIT-licensed [Freefall](https://github.com/walidboulanouar/freefall/tree/9f629e494186bab87a19731037c3d03981a15d91). See [LICENSE](../LICENSE). The following projects informed design choices. No source, assets or runtime services from these five projects are bundled.
+The Mac and Python implementation incorporates MIT-licensed [Freefall](https://github.com/walidboulanouar/freefall/tree/9f629e494186bab87a19731037c3d03981a15d91). See [LICENSE](../LICENSE). The [next upstream revision](https://github.com/walidboulanouar/freefall/compare/9f629e494186bab87a19731037c3d03981a15d91...4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee) kept the same license. We reviewed the changes to local provider defaults, empty planner replies, capture pauses, quiet displays, Accessibility focus, microphone input, status labels, date comparisons and text safety checks. The Mac client also discards incomplete speech, verifies recovered controls and invalidates pending images on region changes. Windows, Linux and parallel Rust client changes are outside the product.
+
+The following projects informed design choices. No source, assets or runtime services from these five projects are bundled.
 
 | Reference and snapshot | What informed the design |
 |---|---|

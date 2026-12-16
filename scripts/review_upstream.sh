@@ -2,7 +2,7 @@
 # Manual comparison only. No working files, local branches or push URLs change.
 set -eu
 cd "$(dirname "$0")/.."
-reviewed=9f629e494186bab87a19731037c3d03981a15d91
+reviewed=4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee
 ref=refs/remotes/upstream/main
 git fetch --no-tags --no-write-fetch-head https://github.com/walidboulanouar/freefall.git "refs/heads/main:$ref"
 tip=$(git rev-parse "$ref")
