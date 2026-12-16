@@ -238,6 +238,105 @@ def test_repeat_does_not_replace_its_subject_or_jump_over_a_withheld_task(monkey
     assert expired.select("continue", []) == ("", [])
 
 
+def test_repeat_skips_repeat_turns_and_honors_a_gap():
+    rows = [("Check weather", "dry", True), ("再来一次", "OK", True), ("Again", "OK", True)]
+    memory = Recall(dict(preferences=[], tasks=["Export receipts"]))
+    assert memory.select("Continue", rows) == ("", rows[:1])
+    assert memory.select("然后呢？", rows) == ("", rows[:1])
+    assert memory.select("again", rows, interrupted=True) == ("", [])
+    assert memory.select("again", [], interrupted=True) == ("", [])
+
+
+@pytest.mark.parametrize("mode", ["guide", "dry-run"])
+def test_repeating_does_not_evict_or_refresh_the_previous_user_request(tmp_path, monkeypatch, mode):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode=mode) as sim:
+            s = sim.session
+            s.owner = True
+            planner = FakeProvider(script='done "ok"\n')
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            await sim.receive("memory.set", preferences=[], tasks=["Export receipts"])
+            await sim.ask("Describe the weather")
+            stored = s._history.copy()
+            assert len(stored) == 1
+            for repeat in ("再来一次", "again", "again", "繼續", "repeat it"):
+                await sim.ask(repeat)
+                prompt = planner.calls[-1]["messages"][-1].content
+                assert "Describe the weather" in prompt and "Export receipts" not in prompt
+                assert s._history == stored
+            s._history[0] = (-5000, *stored[0][1:])
+            assert not s.recall("again", mode == "guide")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", ["private", "instant", "decline", "external", "selection", "stop", "wrong mode"])
+def test_a_gap_never_redirects_repeat_to_an_older_task(tmp_path, monkeypatch, gap):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.owner = True
+            planner = FakeProvider(script='done "ok"\n')
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            await sim.receive("memory.set", preferences=[], tasks=["Export receipts"])
+            await sim.ask("Describe the weather")
+            assert "Describe the weather" in " ".join(s.recall("again", False))
+            if gap == "selection":
+                await sim.receive("selection.ask", text="What is this?", quote="A test")
+                await s.job
+            elif gap == "stop":
+                await s.stop()
+                sim.frame()
+            elif gap == "wrong mode":
+                s.modes.add("guide")
+                await s.call("set_mode", mode="guide")
+                await s.call("set_mode", mode="dry-run")
+            elif gap == "instant":
+                await sim.ask("next tab")
+            elif gap == "external":
+                await sim.ask("Check the calendar", replay=True)
+            elif gap == "decline":
+                await sim.ask("Don't remember this request")
+            else:
+                await sim.ask("Where is the password field?")
+            for follow_up in ("again", "continue", "然后呢？", "Explain it"):
+                assert s.recall(follow_up, False) == []
+            await sim.ask("again")
+            prompt = planner.calls[-1]["messages"][-1].content
+            assert "Describe the weather" not in prompt and "Export receipts" not in prompt
+            assert s.recall("again", False) == []
+            await sim.ask("Summarize invoices")
+            assert "Summarize invoices" in " ".join(s.recall("再来一次", False))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_acting_mode_requires_a_recent_user_subject_for_a_bare_repeat(tmp_path, monkeypatch, mode):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.owner = s.consent = True
+            s.mode = mode
+            s.modes.add(mode)
+            await sim.receive("memory.set", preferences=["Call me Lee"], tasks=["Send invoice"])
+            for title in [None, "Don't remember this", "What is my name?", "我的名字是什么", "Call me Lee"]:
+                if title:
+                    s._history = [(s.clock.now(), mode, title, "OK", True)]
+                for repeat in ("Again", "再来一次", "照上次做"):
+                    await sim.receive("input.text.append", text=repeat)
+                    assert "full request" in sim.data("error")[-1]["message"]
+                    assert not s.current and not sim.commands and not s.tasks.list()
+
+    asyncio.run(run())
+
+
 def test_only_shared_topic_words_justify_recall():
     m = Recall(
         dict(
@@ -270,14 +369,18 @@ def test_guide_follows_up_without_leaking_other_topics_or_crossing_modes():
             record("Old request")
             record("Calendar shortcuts")
             record("How do I search?", "Type in the field")
-            record("Don't remember this request")
-            record("Secret", "not for later")
-            record("Follow this", "Your password is private")
-            record("App-generated task", key="other")
             assert len(session.history) == 2
             for query in ["and then?", "然后呢？", "下一步呢", "what's next?"]:
                 assert "Type in the field" in hints(query)
                 assert "Calendar" not in hints(query)
+            record("Don't remember this request")
+            record("Secret", "not for later")
+            record("Follow this", "Your password is private")
+            record("App-generated task", key="other")
+            # A new, explicit topic can still find a related turn. A pronoun
+            # cannot jump over an unseen request to guess at an earlier one.
+            assert len(session.history) == 2
+            assert not hints("and then?") and not hints("again")
             assert "Calendar shortcuts" in hints("Check my calendar")
             assert not hints("Show the weather")
             assert not session.brain().private_hints

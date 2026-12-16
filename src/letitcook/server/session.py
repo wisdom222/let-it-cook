@@ -41,7 +41,7 @@ from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
-from .recall import Recall
+from .recall import Recall, is_repeat, is_subject
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -321,6 +321,7 @@ class Session:
         # follow-up without enabling persistent memory or acting-mode recall.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self._skip_history = False
+        self._interrupted = False  # no stored text or metadata for a withheld turn
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -651,6 +652,7 @@ class Session:
                 else:
                     await self.start(text, user=True, point=point)
         except instant.InstantError as exc:
+            self.break_continuity()
             await self.emit("error", code="audio", message=str(exc))
         except MissingSTTKey as exc:
             await self.audio_error(
@@ -761,7 +763,7 @@ class Session:
                 if not all(isinstance(v, str) and v.strip() and len(v) <= 2_000 for v in (text, quote_text)):
                     raise ValueError("invalid selection or question")
                 self.require_key(self.cfg.provider)
-                self.last_scroll = None
+                self.break_continuity()
                 self.job = asyncio.create_task(self.read_selection(text, quote_text))
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -835,6 +837,8 @@ class Session:
                 before = previous.preferences if isinstance(previous, Recall) else previous
                 after = self.memory.preferences if isinstance(self.memory, Recall) else self.memory
                 if not self.memory or before != after:
+                    if previous or self._history or self.current is not None:
+                        self.break_continuity()
                     self._history.clear()
                     self._skip_history = self.current is not None  # a late result cannot undo a clear or correction
             case "answer.insert":
@@ -1013,7 +1017,7 @@ class Session:
         if guide and not context:
             context = GUIDE_CONTEXT
         if isinstance(context, Recall):
-            context, earlier = context.select(query, earlier)
+            context, earlier = context.select(query, earlier, interrupted=self._interrupted)
         hints = [memory_hint(context)] if context else []
         if earlier:
             hints.append(history_hint(earlier))
@@ -1025,8 +1029,15 @@ class Session:
         now = self.clock.now()
         if not self.memory and self.mode != "guide":
             self._history.clear()
+        if self._history and (self._history[-1][1] != self.mode or now - self._history[-1][0] > HISTORY_TTL_S):
+            self.break_continuity()
         self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
         return [(q, a, user) for _, _, q, a, user in self._history]
+
+    def break_continuity(self):
+        """An ambiguous follow-up cannot skip over an unrecorded request."""
+        self.last_scroll = None
+        self._interrupted = True
 
     def remember(self, t, outcome):
         """Only Guide has a short follow-up context with personal memory off."""
@@ -1035,11 +1046,18 @@ class Session:
             self._history.clear()
             return
         user = t.id in self.user_tasks
-        if self._skip_history or (not user and (guide or isinstance(self.memory, Recall))):
-            return
-        if not retainable(t.title) or not retainable(outcome, guide_answer=guide):
+        if (
+            self._skip_history
+            or (not user and (guide or isinstance(self.memory, Recall)))
+            or not retainable(t.title)
+            or not retainable(outcome, guide_answer=guide)
+        ):
+            self.break_continuity()
             return
         _ = self.history  # expire first
+        if is_repeat(t.title):
+            return  # leave the subject and its original deadline in place
+        self._interrupted = False
         self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[: 600 if guide else 400], user))
         del self._history[: -(2 if guide else TASK_HISTORY)]
 
@@ -1132,6 +1150,13 @@ class Session:
                     intent = instant.named(text, self.current_table())
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user, point=point)
+        if not routine and user and (mode or self.mode) in ("background", "drive") and is_repeat(text):
+            # A saved title can help answer a question. It is not proof of
+            # what just ran, particularly after a reconnect or an interruption.
+            recent = self.history
+            if self._interrupted or not recent or not is_subject(recent[-1]) or (mode and mode != self.mode):
+                await self.emit("error", code="instant", message="Please say the full request to repeat it.")
+                return
         if not routine_only:
             self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -1195,6 +1220,7 @@ class Session:
         # Explicit Stop and session shutdown already finish it in stop().
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
+        self.break_continuity()
         self.stopped.add(t.id)
         self.tasks.done(t.id)
         self.current = None
@@ -1269,6 +1295,8 @@ class Session:
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
+        if t.id in self.stopped or routine_only:
+            self.break_continuity()
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
@@ -1335,7 +1363,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.last_scroll = None
+        self.break_continuity()
         target = self.scroll_target() if user and intent.kind in ("scroll", "repeat") else None
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target))
         return self.describe(t)
@@ -1610,7 +1638,7 @@ class Session:
             if not held:
                 return ["busy: another action is running (task stop to cancel it)"]
             self.validate_mode(self.mode)
-            self.last_scroll = None
+            self.break_continuity()
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
             if self.frames_held is not None:
@@ -1660,12 +1688,12 @@ class Session:
                     await self.emit("error", code="insert", message="Insert did not run")
                 await self.label("Listening")
 
-        self.last_scroll = None
+        self.break_continuity()
         self.job = asyncio.create_task(run())
         return self.job
 
     async def stop(self, notify=True):
-        self.last_scroll = None
+        self.break_continuity()
         self.stopping = True
         try:
             cancelled = []
@@ -1766,7 +1794,7 @@ class Session:
                 self.idle()
                 self.validate_mode(args["mode"])
                 if self.mode != args["mode"]:
-                    self.last_scroll = None
+                    self.break_continuity()
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":
@@ -1788,7 +1816,7 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
-                self.last_scroll = None
+                self.break_continuity()
 
                 async def act():
                     await self.fresh()

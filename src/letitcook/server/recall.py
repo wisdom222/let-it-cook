@@ -74,6 +74,10 @@ _CHANGE = re.compile(
 )
 
 
+def is_repeat(text):
+    return bool(_REPEAT.fullmatch(text.strip()))
+
+
 def _terms(text):
     words = {m[1] or m[0] for m in _WORDS.finditer(text.casefold())} - _SKIP
     return {_TOPICS.get(w, w) for w in words}
@@ -93,6 +97,11 @@ def _mentions_name(text):
 
 def _statement(text):
     return _CHANGE.match(text) or _slot(text)
+
+
+def is_subject(turn):
+    text, _, user = turn
+    return user and not is_repeat(text) and not _statement(text) and not _mentions_name(text)
 
 
 class Recall:
@@ -131,7 +140,7 @@ class Recall:
                 row += 1
                 # The Mac can save "again" as the current request before
                 # planning. It has no independent subject to repeat.
-                if kind == "tasks" and _REPEAT.fullmatch(text):
+                if kind == "tasks" and is_repeat(text):
                     continue
                 position += 1
                 if secrets is None:
@@ -148,7 +157,7 @@ class Recall:
         if "expires" in data and row != len(expiry):
             raise ValueError("missing or extra memory expiry")
 
-    def select(self, query, history):
+    def select(self, query, history, *, interrupted=False):
         """Limit follow-ups to two user turns. Corrections stand on their own."""
         q = (query or "")[:2000].strip()
         if not q or _statement(q):
@@ -156,20 +165,18 @@ class Recall:
         asks_name = bool(_ASK_NAME.fullmatch(q))
         if not asks_name and _NAME_REFERENCE.search(q):
             return "", []
-        repeat = bool(_REPEAT.fullmatch(q))
+        repeat = is_repeat(q)
         words = set() if asks_name or repeat else _terms(q)
         # The subject of "a report of disk usage" matters more than
         # "report". A generic head alone must not pull in another topic.
         if len(words) > 1 and " of " in q.lower():
             words -= set(re.findall(r"\b(report|volume|summary|list|status|title|name) of\b", q.lower()))
-        previous = []
-        if not asks_name:
-            previous = [h for h in history if h[2] and not _statement(h[0]) and not _mentions_name(h[0])]
+        previous = [] if asks_name else [h for h in history if is_subject(h)]
         prior = [h for h in previous if words and words & _terms(h[0])][-2:]
-        if repeat or (not prior and _FOLLOW.search(q)):
-            if history and _mentions_name(history[-1][0]):
+        if repeat or _FOLLOW.search(q):
+            if interrupted or (history and _mentions_name(history[-1][0])):
                 return "", []
-            prior = previous[-1:]
+            prior = prior or previous[-1:]
         seen = {q.casefold(), *(item[0].casefold() for item in prior)}
         ranked = []
         now = time.time()
