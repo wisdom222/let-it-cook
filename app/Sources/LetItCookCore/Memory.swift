@@ -142,7 +142,7 @@ public final class MemoryStore {
         func take(_ entries: [Entry], preference: Bool) -> [String] {
             entries.compactMap { e in
                 let end = e.expires(preference: preference)
-                guard e.scope == scope, e.at <= now && now < end else { return nil }
+                guard e.scope == scope, !(now < e.at), now < end else { return nil }
                 let length = e.text.unicodeScalars.count
                 guard length <= remaining else { return nil }
                 remaining -= length

@@ -196,7 +196,8 @@ public final class KeyPresence {
 
     public func has(_ account: String) -> Bool {
         let t = now()
-        if let hit = seen[account], t.timeIntervalSince(hit.at) < ttl, t >= hit.at { return hit.saved }
+        // Date >= is unavailable on some older systems when built with newer SDKs.
+        if let hit = seen[account], !(t < hit.at), t.timeIntervalSince(hit.at) < ttl { return hit.saved }
         let saved = lookup(account)
         seen[account] = (saved, t)
         return saved

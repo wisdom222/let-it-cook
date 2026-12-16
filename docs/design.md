@@ -13,6 +13,8 @@ A spoken request goes through a short sequence.
 
 Selection questions and source lookup have their own paths. A selection requires deliberate preview and submission. Only a plain answer is displayed, even when the text resembles a command. Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
 
+A still display can stop delivering idle frames. After a full heartbeat without a callback or a sent frame, the client can request one fresh image from ScreenCaptureKit. It uses the live stream’s content filter, crop, process binding and password masking. A stream callback, crop change, filter change or stop invalidates a pending image. No stored frame gets a new capture time.
+
 ## Short speech on a Mac
 
 [Local speech](../src/letitcook/audio/local_speech.py) reuses the bundled ONNX Runtime, NumPy and filter bank front end. The optional [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) model by Alibaba (iic, FunAudioLLM) uses the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). The k2-fsa conversion is pinned to one revision. Both files are checked by SHA-256 during installation. No speech weights ship in the app.

@@ -44,6 +44,22 @@ import LetItCookCore
         #expect(session.configCapture().mode == .app && session.configCapture().targetApp == nil)
     }
 
+    @Test func replacedCaptureCannotResumeOrStopItsSuccessor() async {
+        let session = ClientSession(config: SessionConfig())
+        let old = session.newCapturer(), next = session.newCapturer()
+        session.capturer = old
+        session.capturing = true
+        old.onHold?(nil, 0)
+        old.onError?("capture stopped: the target app exited")
+        session.capturer = next
+        session.heldFrames(.noBounds, since: 0)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(session.framesHeld?.why == .noBounds && session.capturing)
+        next.onHold?(nil, 0)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(session.framesHeld == nil)
+    }
+
     @Test func ignoresLateFailureAfterReplacementOrClose() {
         let session = ClientSession(config: SessionConfig())
         let old = ScreenCapturer(options: CaptureOptions(), clock: session.clock) { _ in }

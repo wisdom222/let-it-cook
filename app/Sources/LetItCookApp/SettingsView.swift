@@ -444,7 +444,7 @@ struct SettingsView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(entry.text).font(T.callout).foregroundStyle(P.ink).lineLimit(2).textSelection(.enabled)
                     .help("\(entry.text)\nSaved \(entry.at.formatted(date: .abbreviated, time: .shortened))")
-                Text(end <= Date() ? "Expired \(date)" : "Expires \(date)").font(T.caption).foregroundStyle(P.ink3)
+                Text(Date() < end ? "Expires \(date)" : "Expired \(date)").font(T.caption).foregroundStyle(P.ink3)
             }
             Button {
                 state.clearMemory(entry)

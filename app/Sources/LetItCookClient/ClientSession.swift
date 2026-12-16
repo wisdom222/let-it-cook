@@ -417,29 +417,32 @@ public final class ClientSession {
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
     func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+        let c = ScreenCapturer(options: configCapture(), clock: clock)
+        c.seq = lastFrameSeq
+        let deliver: (@escaping (ClientSession) -> Void) -> Void = { [weak self, weak c] work in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c, !self.stopped else { return }
+                work(self)
+            }
         }
-        c.seq = max(c.seq, lastFrameSeq)
+        c.onFrame = { [weak c] frame in deliver { if c?.stopped == false { $0.sendFrame(frame) } } }
+        c.onHold = { why, since in deliver { $0.heldFrames(why, since: since) } }
+        c.onLog = { line in deliver { $0.events.log(line) } }
+        c.onError = { error in
+            deliver { session in
+                session.events.log(error)
+                if error.contains("target app exited") { session.capturing = false }
+                if error == ScreenCapturer.needsAccessibility {
+                    session.overlay?.model.showError("Allow Accessibility to share the screen")
+                    session.events.error(ErrorEvent(code: "accessibility", message: error))
+                }
+            }
+        }
         return c
     }
 
     func startCapture() {
         let c = newCapturer()
-        c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
-        }
-        c.onError = { [weak self] e in
-            DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
-                if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
-                    self?.events.error(ErrorEvent(code: "accessibility", message: e))
-                }
-            }
-        }
         capturer = c
         capturing = true
         Task {

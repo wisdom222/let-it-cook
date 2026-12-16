@@ -982,7 +982,7 @@ public final class Executor {
         let deadline = Date().addingTimeInterval(frontmostWait)
         while true {
             if frontmostPID() == pid { return true }
-            if Date() >= deadline { return false }
+            if !(Date() < deadline) { return false }
             usleep(20_000)
         }
     }

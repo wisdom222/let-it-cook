@@ -66,7 +66,7 @@ public struct CaptureOptions: Sendable {
 public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public let options: CaptureOptions
     let clock: SessionClock
-    let onFrame: (CapturedFrame) -> Void
+    var onFrame: (CapturedFrame) -> Void
     public var onError: ((String) -> Void)?
     /// Diagnostics (target window changes, region switches), logged only,
     /// never sent to the brain.
@@ -81,7 +81,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public private(set) var framesSeen = 0
     public private(set) var framesSent = 0
 
-    public init(options: CaptureOptions, clock: SessionClock, onFrame: @escaping (CapturedFrame) -> Void) {
+    public init(options: CaptureOptions, clock: SessionClock, onFrame: @escaping (CapturedFrame) -> Void = { _ in }) {
         self.options = options
         self.clock = clock
         self.onFrame = onFrame
@@ -122,7 +122,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             while true {
                 running = Self.targetProcess(target)
                 if let pid = running?.processIdentifier { targetApp = Self.capturableApp(pid: pid, in: content) }
-                if targetApp != nil || Date() >= deadline { break }
+                if targetApp != nil || !(Date() < deadline) { break }
                 try await Task.sleep(nanoseconds: 250_000_000)
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             }
@@ -174,8 +174,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
         try await s.startCapture()
+        watchStream(filter)
         stream = s
-        lastRegionCheck = clock.now()
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
@@ -323,7 +323,32 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
-                try? await s.updateContentFilter(Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me))
+                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
+                self.updateFilter(filter, on: s)
+            }
+        }
+    }
+
+    /// Serialize draw-layer changes so a slow completion cannot restore an old filter.
+    private func updateFilter(_ filter: SCContentFilter, on stream: SCStream) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            nextFilter = filter
+            applyFilter(on: stream)
+        }
+    }
+
+    private func applyFilter(on stream: SCStream) {
+        guard !filterPending, let filter = nextFilter else { return }
+        nextFilter = nil
+        filterPending = true
+        stream.updateContentFilter(filter) { [weak self] error in
+            guard let self else { return }
+            self.queue.async {
+                self.filterPending = false
+                guard !self.stopped else { return }
+                if error == nil { self.snapshotFilter = filter }
+                self.applyFilter(on: stream)
             }
         }
     }
@@ -333,6 +358,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stopLock.lock()
         _stopped = true
         stopLock.unlock()
+        queue.async { [self] in
+            watchdog?.cancel()
+            watchdog = nil
+            snapshotFilter = nil
+            nextFilter = nil
+        }
         let s = stream
         stream = nil
         Task { try? await s?.stopCapture() }
@@ -388,22 +419,97 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        guard !stopped else { return }
+        stop()
         onError?("capture stopped: \(error.localizedDescription)")
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
-        refreshRegionIfDue()
-        let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
-        // This frame's own geometry: masking and mapping never use another config's.
+        guard type == .screen, !stopped else { return }
+        lastCallback = clock.now()
+        guard sb.isValid, let pb = sb.imageBuffer else { return }
+        let info = Self.frameInfo(sb)
         let displayTime = (info?[.displayTime] as? NSNumber)?.uint64Value
-        guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // When these pixels were on screen (an idle frame: nothing changed
         // since), so the brain can place the frame after an input it saw
         // posted even when the frame beats that input's acknowledgement.
         let captured = displayTime.flatMap { clock.at(hostTicks: $0) }
+        let status = (info?[.status] as? Int).flatMap { SCFrameStatus(rawValue: $0) }
+        process(pb, status: status, displayTime: displayTime, captured: captured)
+    }
+
+    private static func frameInfo(_ sb: CMSampleBuffer) -> [SCStreamFrameInfo: Any]? {
+        (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+    }
+
+    // MARK: Quiet streams
+
+    /// Latest stream callback or snapshot attempt on the session clock.
+    var lastCallback: Double = -1
+    var snapshotPending = false
+    var filterPending = false
+    private var nextFilter: SCContentFilter?
+    private var watchdog: DispatchSourceTimer?
+    /// The stream's current content filter, for `snapshot`.
+    var snapshotFilter: SCContentFilter?
+    /// One fresh picture with the stream's own filter and `cfg`, or nil.
+    /// Replaceable in tests.
+    lazy var snapshot: (SCStreamConfiguration, @escaping (CVPixelBuffer?) -> Void) -> Void = { [weak self] cfg, done in
+        guard let filter = self?.snapshotFilter else { return done(nil) }
+        SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: cfg) { sb, error in
+            guard error == nil, let sb, sb.isValid else { return done(nil) }
+            if let raw = Self.frameInfo(sb)?[.status] as? Int, raw != SCFrameStatus.complete.rawValue { return done(nil) }
+            done(sb.imageBuffer)
+        }
+    }
+
+    /// Still displays can stop delivering even idle frames. Ask for fresh
+    /// pixels with the stream's filter, geometry and masking rules.
+    func quietTick() {
+        guard !stopped, !snapshotPending, !filterPending, !regionPending else { return }
+        let asked = clock.now()
+        guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
+        refreshRegionIfDue()
+        guard !regionPending else { return }
+        let area = display, since = regionSince, filter = snapshotFilter
+        lastCallback = asked
+        snapshotPending = true
+        snapshot(configuration(for: area)) { [weak self] pb in
+            guard let self else { return }
+            self.queue.async {
+                self.snapshotPending = false
+                // A same-size move can change every coordinate without changing the buffer size.
+                guard let pb, !self.stopped, self.lastCallback == asked,
+                      !self.regionPending, self.display == area, self.regionSince == since,
+                      !self.filterPending, self.snapshotFilter === filter else { return }
+                self.process(pb, status: nil, displayTime: nil, captured: asked)
+            }
+        }
+    }
+
+    private func watchStream(_ filter: SCContentFilter) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            snapshotFilter = filter
+            lastCallback = clock.now()
+            lastRegionCheck = lastCallback
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            let interval = max(0.1, options.heartbeat)
+            t.schedule(deadline: .now() + interval, repeating: interval / 2, leeway: .milliseconds(30))
+            t.setEventHandler { [weak self] in self?.quietTick() }
+            t.resume()
+            watchdog = t
+        }
+    }
+
+    /// One picture from the stream or a quiet-stream snapshot. `status` nil:
+    /// a complete frame.
+    func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
+        refreshRegionIfDue()
+        // This frame's own geometry: masking and mapping never use another config's.
+        guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
-        if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
+        if let status, status != .complete {
             if status != .idle { return }
             heartbeatIfDue(pb, area: area, captured: captured)
             return
