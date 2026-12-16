@@ -58,6 +58,10 @@ import LetItCookCore
     let shared = attach(visible: true)
     #expect(state.answer == nil)
     session.events.memoryLookup?(.name)
+    let label = state.label
+    session.events.label(LabelUpdated(label: "Working"))
+    session.events.error(ErrorEvent(code: "audio", message: String(repeating: "old error ", count: 10)))
+    #expect(state.label == label)
     session.events.say("Late reply from a closed session")
     session.events.task(TaskUpdated(taskID: "1", state: "active", title: "Call me someone else", origin: "user"))
     #expect(state.answer == nil && state.tasks == before)
@@ -72,6 +76,15 @@ import LetItCookCore
     current.events.memoryLookup?(.name)
     #expect(state.answer == nil)
     state.live = false
+    state.quote = SelectedText(text: "selection", source: "Mail",
+                               owner: ProcessIdentity(pid: 1, startSec: 2, startUsec: 3), session: "test")
+    state.draft = "Review this"
+    state.overlay.model.set(state: .thinking)
+    current.events.memoryLookup?(.name)
+    #expect(state.answer == nil && state.quote?.text == "selection" && state.draft == "Review this")
+    #expect(state.overlay.model.state == .error && state.overlay.model.labelText.contains("selection"))
+    #expect(!state.overlay.model.labelText.contains("Lin"))
+    state.discardQuote()
     current.events.memoryLookup?(.name)
     #expect(state.answer == "Call me Lin")
     state.clearMemory()

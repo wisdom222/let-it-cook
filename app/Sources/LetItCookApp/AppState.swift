@@ -988,17 +988,19 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
-        s.microphoneOpen = { [weak self, weak s] in
-            guard let self, let s, self.session === s else { return false }
-            return self.listening || self.live
+        // A closed session may report late, with task and command IDs reused by the next one.
+        let current = { [weak self, weak s] () -> AppState? in
+            guard let s, self?.session === s else { return nil }
+            return self
         }
-        s.events.stopMicrophone = { [weak self, weak s] in
-            guard let self, let s, self.session === s else { return }
+        s.microphoneOpen = { current().map { $0.listening || $0.live } ?? false }
+        s.events.stopMicrophone = {
+            guard let self = current() else { return }
             self.discardMemoryCard()
             self.abortMicrophone()
         }
-        s.events.connected = { [weak self, weak s] created in
-            guard let self, let s, self.session === s else { return }
+        s.events.connected = { created in
+            guard let self = current() else { return }
             self.status = .connected
             self.brainSession = created.session
             self.voiceSession = created
@@ -1013,14 +1015,14 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                self.session?.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
             }
         }
-        s.events.disconnected = { [weak self, weak s] why in
+        s.events.disconnected = { why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
-            guard let self, let s, self.session === s else { return }
+            guard let self = current() else { return }
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1032,43 +1034,43 @@ final class AppState: ObservableObject {
             self.abortMicrophone()
             if lost { self.recover(after: why) }
         }
-        s.events.liveState = { [weak self, weak s] l in
-            guard let self, let s, self.session === s else { return }
+        s.events.liveState = { l in
+            guard let self = current() else { return }
             if l.on && self.live { _ = self.audioTake?.drain() }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self, weak s] text in
-            guard let self, let s, self.session === s else { return }
+        s.events.say = { text in
+            guard let self = current() else { return }
             self.demoSaid = text
             self.showAnswer(text)
         }
-        s.events.selectionAnswer = { [weak self, weak s] text in
-            guard let self, let s, self.session === s else { return }
-            self.showAnswer(text, kind: .quote)
-        }
-        s.events.memoryLookup = { [weak self, weak s] slot in
-            guard let self, let s, self.session === s, self.status == .connected, s.config.ownerToken != nil,
-                  self.forcedMode == nil, !self.live, !self.listening, self.quote == nil, self.overlay.model.confirm == nil else { return }
+        s.events.selectionAnswer = { current()?.showAnswer($0, kind: .quote) }
+        s.events.memoryLookup = { slot in
+            guard let self = current(), let s = self.session, self.status == .connected, s.config.ownerToken != nil,
+                  self.forcedMode == nil, !self.live, !self.listening, self.overlay.model.confirm == nil else { return }
+            guard self.quote == nil else {
+                self.overlay.model.showError("Close the selection and ask again")
+                return
+            }
             self.showMemoryCard(slot, in: s)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self, weak s] t in
-            guard let self, let s, self.session === s else { return }
-            self.taskUpdated(t)
+        s.events.label = { current()?.label = BuddyState(label: $0.label) }
+        s.events.task = { current()?.taskUpdated($0) }
+        s.events.commandDone = { c, out in
+            guard let self = current() else { return }
+            if c.line.hasPrefix("type ") { self.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
+            self.commandDone(c, out)
         }
-        s.events.commandDone = { [weak self] c, out in
-            if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
-            self?.commandDone(c, out)
-        }
-        s.events.error = { [weak self] e in
-            if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+        s.events.error = { e in
+            guard let self = current() else { return }
+            if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
-            if n.full != n.short { self?.showProblem(n.full) }
+            if n.full != n.short { self.showProblem(n.full) }
         }
-        s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.clock = { current()?.clock($0) }
         s.events.log = { NSLog("Let it Cook: %@", $0) }
     }
 
