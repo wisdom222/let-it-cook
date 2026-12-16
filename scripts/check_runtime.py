@@ -12,6 +12,7 @@ def check_runtime():
     import letitcook
     import numpy as np
     import onnxruntime as ort
+    from letitcook.audio.local_speech import _wave
     from onnxruntime.datasets import get_example
     from PIL import Image
 
@@ -33,6 +34,13 @@ def check_runtime():
         client.build_request("GET", "https://example.invalid")
     for fmt in ("JPEG", "PNG"):
         Image.new("RGB", (16, 16)).save(io.BytesIO(), format=fmt)
+    # The optional speech stack is present in every image. Test extreme
+    # samples, fractional midpoints, incomplete triples and an odd byte.
+    pcm = np.array([1, 32767, 32767, 0, -32768, -32768, 3, -1, 0, 4, 5], np.int16)
+    for n in range(len(pcm) + 1):
+        wave = _wave(np, pcm[:n].tobytes() + b"\0", 24000)
+        expected = np.array([1, 32767, 0, -32768, 3, -0.5, 4], np.float32)[: n * 2 // 3] / 32768
+        assert wave.dtype == np.float32 and np.array_equal(wave, expected)
     session = ort.InferenceSession(get_example("mul_1.onnx"), providers=["CPUExecutionProvider"])
     x = np.arange(6, dtype=np.float32).reshape(3, 2)
     (y,) = session.run(None, {"X": x})

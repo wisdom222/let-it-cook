@@ -38,6 +38,18 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Audio conversion
+
+The Mac sends 24 kHz PCM16 to the local recognizer, which expects 16 kHz floats. A fixed 3-to-2 conversion avoids building two time axes and interpolating in double precision. On the same bundled interpreter, old and new buffers matched byte for byte for 1,211 input lengths at seven rates, including clipped samples, odd byte counts and partial triples. Repeating the 160-clip SenseVoice set with both language settings gave the same text and intent scores.
+
+| Synthetic 24 kHz audio | Alternating pairs | Median conversion time, before → after | Peak traced allocations, before → after |
+|---|---:|---:|---:|
+| 1 s | 500 | 138 → 13 µs | 907 → 126 KiB |
+| 10 s | 100 | 1,308 → 115 µs | 9,063 → 691 KiB |
+| 60 s | 30 | 9,211 → 840 µs | 54,376 → 3,816 KiB |
+
+These measurements cover conversion only. The largest savings are in temporary arrays for long speech. The process also holds the recording, model and inference buffers. The short command improvement is a fraction of a millisecond.
+
 ### Missed and false voice stops
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. This separate challenge set pairs six whole-utterance stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The voices are Daniel, Samantha, Karen, Moira, Rishi and Tessa in English, and Meijia and Tingting in Mandarin. The test applies the application's transcript cleaner and stop detector to each real decoding. It sends no commands.

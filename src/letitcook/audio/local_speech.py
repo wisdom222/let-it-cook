@@ -418,6 +418,25 @@ class SenseVoice:
         return ""
 
 
+def _wave(np, pcm: bytes, rate: int):
+    """Mono PCM16 to 16 kHz float32, keeping the original linear interpolation."""
+    samples = np.frombuffer(pcm, np.int16, count=len(pcm) // 2)
+    if rate == 24_000:
+        # Mac push-to-talk. Each triple gives one sample and one midpoint.
+        # Add in float32 to avoid int16 overflow. A trailing pair gives one sample.
+        wave = np.empty(len(samples) * 2 // 3, np.float32)
+        wave[::2] = samples[:-1:3]
+        np.add(samples[1:-1:3], samples[2::3], dtype=np.float32, out=wave[1::2])
+        wave[1::2] *= 0.5
+        wave *= 1 / 32768
+        return wave
+    wave = samples.astype(np.float32) / 32768
+    if rate != RATE and len(wave):
+        at = np.arange(int(len(wave) * RATE / rate)) * rate / RATE
+        wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
+    return wave
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -440,11 +459,7 @@ class Model:
         )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
-        np = self.np
-        wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
-        if rate != RATE and len(wave):
-            at = np.arange(int(len(wave) * RATE / rate)) * rate / RATE
-            wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
+        wave = _wave(self.np, pcm, rate)
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
