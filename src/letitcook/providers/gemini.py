@@ -34,8 +34,8 @@ def default_thinking(model: str) -> dict | None:
     return {"thinkingLevel": "minimal"}
 
 
-def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
-    system = "\n\n".join(m.content for m in messages if m.role == "system")
+def _conversation(messages, images, *, camel=False):
+    system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
     contents: list[dict] = []
     for m in messages:
         if m.role == "system":
@@ -45,8 +45,14 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     if images:
         if not contents or contents[-1]["role"] != "user":
             contents.append({"role": "user", "parts": []})
-        parts = [{"inline_data": {"mime_type": f.mime, "data": f.b64()}} for f in images]
+        data, mime = ("inlineData", "mimeType") if camel else ("inline_data", "mime_type")
+        parts = [{data: {mime: f.mime, "data": f.b64()}} for f in images]
         contents[-1]["parts"] = parts + contents[-1]["parts"]
+    return system, contents
+
+
+def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
+    system, contents = _conversation(messages, images)
     gen: dict = {"maxOutputTokens": max_tokens, "temperature": 0.2}
     if thinking:
         gen["thinkingConfig"] = dict(thinking)
@@ -81,6 +87,46 @@ class GeminiProvider:
         self.thinking = default_thinking(self.model) if thinking == "auto" else thinking
         self.timing = StreamTiming()
 
+    def _payload(self, messages, images, tools, max_tokens):
+        return build_payload(messages, images, max_tokens, self.thinking)
+
+    async def _parts(self, payload):
+        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
+        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+        async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
+            if "error" in event:
+                err = event["error"] if isinstance(event["error"], dict) else {}
+                status = err.get("status") or err.get("code") or "unknown"
+                detail = err.get("message") if "tools" not in payload else None
+                message = str(status) + (f": {detail}" if detail else "")
+                raise ProviderError("Gemini error: " + redact_provider_text(message, (self._key,))[:240])
+            usage = event.get("usageMetadata")
+            if isinstance(usage, dict):
+                if usage.get("promptTokenCount") is not None:
+                    self.timing.input_tokens = usage["promptTokenCount"]
+                if usage.get("candidatesTokenCount") is not None:
+                    self.timing.output_tokens = usage["candidatesTokenCount"]
+            # Alternatives are independent answers, never more steps of the same plan.
+            candidates = event.get("candidates", [])
+            if not isinstance(candidates, list) or not all(isinstance(c, dict) for c in candidates):
+                raise ProviderError("Invalid Gemini candidates")
+            for i, candidate in enumerate(candidates):
+                if candidate.get("index", i) != 0:
+                    continue
+                content = candidate.get("content", {})
+                parts = content.get("parts", []) if isinstance(content, dict) else None
+                if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+                    raise ProviderError("Invalid Gemini content")
+                for part in parts:
+                    if not part.get("thought"):
+                        yield part
+                break
+
+    async def _chunks(self, parts, images):
+        async for part in parts:
+            if isinstance(text := part.get("text"), str) and text:
+                yield text
+
     async def stream(
         self,
         messages: list[Message],
@@ -91,43 +137,22 @@ class GeminiProvider:
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
-        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
-        self.timing = StreamTiming()
-        payload = build_payload(messages, images, max_tokens, self.thinking)
-        retried = False
-        while True:
+        payload = self._payload(messages, images, tools, max_tokens)
+        for retry in (False, True):
+            self.timing = StreamTiming()
             yielded = False
             try:
-                async for ev in sse_json(
-                    url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
-                ):
-                    if "error" in ev:
-                        err = ev["error"] if isinstance(ev["error"], dict) else {}
-                        status = err.get("status", "unknown")
-                        detail = redact_provider_text(str(err.get("message") or ""))[:200]
-                        raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
-                    for cand in ev.get("candidates", []):
-                        for part in cand.get("content", {}).get("parts", []):
-                            text = part.get("text")
-                            if text and not part.get("thought"):
-                                self.timing.mark_token()
-                                # Any output rules out retrying the first request.
-                                # Only a nonblank reply confirms the fallback.
-                                if not yielded:
-                                    yielded = not retried or not text.isspace()
-                                yield text
-                    usage = ev.get("usageMetadata")
-                    if usage:
-                        self.timing.input_tokens = usage.get("promptTokenCount")
-                        self.timing.output_tokens = usage.get("candidatesTokenCount")
+                async for chunk in self._chunks(self._parts(payload), images):
+                    self.timing.mark_token()
+                    # Never retry after emitting output. A blank retry alone
+                    # does not establish that the fallback works.
+                    yielded = yielded or not retry or not chunk.isspace()
+                    yield chunk
             except ProviderError as exc:
-                if not yielded and _drop_thinking_for_retry(payload, exc):
-                    retried = True
-                    self.timing = StreamTiming()
+                if not retry and not yielded and _drop_thinking_for_retry(payload, exc):
                     continue
                 raise
-            if retried and yielded:
+            if retry and yielded:
                 self.thinking = None
             self.timing.mark_done()
             return

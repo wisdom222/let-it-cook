@@ -213,6 +213,13 @@ def test_grid_denormalize_points_and_bounds():
         ),
         ("press_key", {"key": "Enter"}, ["press return"]),
         ("press_key", {"key": "BackSpace"}, ["press delete"]),
+        ("press_key", {"key": "+"}, ["press plus"]),
+        ("hotkey", {"keys": "cmd++"}, ["press cmd+plus"]),
+        (
+            "type_text_at",
+            {"x": 500, "y": 500, "text": "a\r\nb", "press_enter": False},
+            ["click 640 400", 'type "a\\nb"'],
+        ),
         ("press_key", {"key": "Delete"}, ["press forwarddelete"]),
         ("press_key", {"key": "ArrowUp"}, ["press up"]),
         ("press_key", {"key": " "}, ["press space"]),
@@ -249,6 +256,20 @@ def test_action_to_lines_supported_actions(action, args, expected):
         ("hotkey", {"keys": ["cmd", "NotARealKey"]}),
         ("scroll", {"x": 500, "y": 500, "direction": "diagonal"}),
         ("type", {"text": ""}),
+        ("type", {"text": "", "clear_before_typing": True, "press_enter": True}),
+        ("type", {"text": 1, "x": 30, "y": 10}),
+        ("type", {"text": "hello", "press_enter": "false"}),
+        ("type", {"text": "hello", "clear_before_typing": 1}),
+        ("type", {"text": "hello", "x": 50}),
+        ("type_text_at", {"text": "hello"}),
+        ("scroll_at", {"direction": "up", "y": 100}),
+        ("scroll", {"direction": "left", "x": "bad", "y": 100}),
+        ("mouse_down", {"button": "extra"}),
+        ("mouse_down", None),
+        ("hotkey", {"keys": ["cmd", 1]}),
+        ("hotkey", {"keys": "cmd++delete"}),
+        ("click", {"x": 10, "y": 99, "safety_decision": {"decision": "unknown"}}),
+        ("click", {"x": 10, "y": 99, "safety_decision": None}),
     ],
 )
 def test_unsupported_and_unknown_actions_become_say_lines(action, args):
@@ -259,6 +280,16 @@ def test_unsupported_and_unknown_actions_become_say_lines(action, args):
     assert isinstance(parsed, Command)
     assert parsed.verb == "say"
     assert action in parsed.args["text"]
+
+
+def test_unsupported_calls_do_not_read_private_arguments_aloud():
+    for name, args in [
+        ("navigate", {"url": "https://example.invalid/private", "intent": "Open private"}),
+        ("hotkey", {"keys": ["cmd", "private"]}),
+        ("type", {"text": "private", "press_enter": "false"}),
+        ("click", {"safety_decision": {"decision": "blocked", "explanation": "private"}}),
+    ]:
+        assert "private" not in "".join(action_to_lines(name, args, width=1280, height=800))
 
 
 def test_safety_decision_handling():

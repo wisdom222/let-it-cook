@@ -355,6 +355,69 @@ def test_gemini_failed_fallback_keeps_thinking_for_the_next_turn(mock, gemini_pr
     assert seen[2].content == seen[0].content
 
 
+@pytest.mark.parametrize("bad", [None, 1, ["invalid"], [{"content": None}], [{"content": {"parts": [None]}}]])
+def test_gemini_malformed_choices_do_not_reach_the_parser(mock, gemini_provider, bad):
+    seen = mock(lambda _: sse([{"candidates": bad}]))
+    with pytest.raises(ProviderError, match="Invalid Gemini"):
+        collect(gemini_provider)
+    assert len(seen) == 1 and gemini_provider.timing.done_at is None
+
+
+def test_gemini_stream_uses_one_alternative_and_preserves_usage(mock, gemini_provider):
+    def choice(index, text):
+        return {"index": index, "content": {"parts": [{"text": text}]}}
+
+    mock(
+        lambda _: sse(
+            [
+                {"candidates": [choice(1, "other")], "usageMetadata": {"promptTokenCount": 9}},
+                {"candidates": [choice(1, "other"), choice(0, "first"), choice(0, "duplicate")]},
+                {"usageMetadata": {"candidatesTokenCount": 3}},
+            ]
+        )
+    )
+    out = "".join(collect(gemini_provider))
+    assert "first" in out and "other" not in out and "duplicate" not in out
+    assert (gemini_provider.timing.input_tokens, gemini_provider.timing.output_tokens) == (9, 3)
+
+
+def test_gemini_action_stream_preserves_text_order_and_drops_other_plans(mock, monkeypatch):
+    provider = get_provider("gemini-computer-use:gemini-4-neon", cfg_with(monkeypatch, GEMINI_API_KEY="stub"))
+    action = {"functionCall": {"name": "click", "args": {"x": 500, "y": 500}}}
+    mock(
+        lambda _: sse(
+            [
+                {
+                    "candidates": [
+                        {"content": {"parts": [{"text": "One "}, {**action, "thought": True}]}},
+                        {"content": {"parts": [action]}},
+                    ]
+                },
+                {
+                    "candidates": [
+                        {"content": {"parts": [{"text": "thing"}, action, {"text": "Then\n"}, {"text": "end"}]}}
+                    ]
+                },
+            ]
+        )
+    )
+    assert collect(provider) == ['say "One thing"\n', "click 2 1\n", 'say "Then"\n', 'say "end"\n']
+
+
+def test_gemini_never_retries_a_partial_response(monkeypatch, gemini_provider):
+    attempts = []
+
+    async def interrupted(*args, **kwargs):
+        attempts.append(1)
+        yield {"candidates": [{"content": {"parts": [{"text": "answer\n"}]}}]}
+        raise ProviderError("HTTP 400 from fixture")
+
+    monkeypatch.setattr("letitcook.providers.gemini.sse_json", interrupted)
+    with pytest.raises(ProviderError):
+        collect(gemini_provider)
+    assert len(attempts) == 1 and gemini_provider.timing.done_at is None
+
+
 def test_gemini_blank_retry_does_not_disable_thinking(mock, gemini_provider):
     replies = iter([httpx.Response(400), gemini_reply(" ", "\t\n"), gemini_reply("ready")])
     seen = mock(lambda request: next(replies))

@@ -12,13 +12,12 @@ become `say "..."` lines and are never silently dropped.
 from __future__ import annotations
 
 import math
-from typing import Any, AsyncIterator, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..act.keys import normalize_key
-from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
-from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
-from .gemini import GeminiProvider, _drop_thinking_for_retry, default_thinking
+from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS, quote
+from .base import Frame, Message, ToolSpec
+from .gemini import GeminiProvider, _conversation
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -64,22 +63,22 @@ _GEMINI_KEY_ALIASES: dict[str, str] = {
 }
 
 
-def quote_arg(text: str) -> str:
-    """Encode text as a double-quoted single-line argument for `commands.py`."""
-    escaped = (
-        text.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\r\n", "\n")
-        .replace("\r", "\n")
-        .replace("\n", "\\n")
-        .replace("\t", "\\t")
-    )
-    return f'"{escaped}"'
+_POINT_ACTIONS = {
+    "click": "click {} {}",
+    "click_at": "click {} {}",
+    "double_click": "double {} {}",
+    "triple_click": "click {} {} left x3",
+    "right_click": "click {} {} right",
+    "middle_click": "click {} {} middle",
+    "move": "move {} {}",
+    "hover_at": "move {} {}",
+}
+_KEY_ACTIONS = {"press_key": "press", "key_down": "hold", "key_up": "release"}
 
 
 def format_say(text: str) -> str:
     cleaned = " ".join(text.strip().split())
-    return f"say {quote_arg(cleaned or 'action noted')}"
+    return f"say {quote(cleaned or 'action noted')}"
 
 
 def denormalize_coord(value: int | float, size: int) -> int:
@@ -120,10 +119,7 @@ def normalize_gemini_key(raw: str) -> str | None:
     if token == "delete":
         # X11 / Playwright `Delete` is forward delete; macOS Backspace is `BackSpace`.
         return "forwarddelete"
-    token = _GEMINI_KEY_ALIASES.get(token, token)
-    key = normalize_key(token)
-    # The adapter emits a command line that the parser will normalize again.
-    return key
+    return normalize_key(_GEMINI_KEY_ALIASES.get(token, token))
 
 
 def _extract_xy(
@@ -137,14 +133,10 @@ def _extract_xy(
         return None
 
 
-def _unsupported_say(name: str, args: Mapping[str, Any], detail: str = "") -> str:
-    bits: list[str] = [f"Unsupported Gemini action {name}"]
-    if detail:
-        bits.append(detail)
-    intent = args.get("intent")
-    if isinstance(intent, str) and intent.strip():
-        bits.append(f"intent: {intent.strip()}")
-    return format_say("; ".join(bits))
+def _unsupported_say(name: str, detail: str = "") -> str:
+    # Keep raw action arguments, URLs and typed values out of spoken diagnostics.
+    message = f"Unsupported Gemini action {name or 'unknown'}"
+    return format_say(f"{message}. {detail}" if detail else message)
 
 
 def action_to_lines(
@@ -161,59 +153,26 @@ def action_to_lines(
     cleanly with `letitcook.commands.parse_line(..., width=width, height=height)`.
     """
     action = (name or "").strip().lower()
-    data: Mapping[str, Any] = args if isinstance(args, Mapping) else {}
+    if not isinstance(args, Mapping):
+        return [_unsupported_say(action, "invalid arguments")]
+    data = args
 
-    # Honor Gemini Computer Use safety decisions before emitting any action.
-    safety = data.get("safety_decision")
-    if isinstance(safety, Mapping):
-        decision = str(safety.get("decision", "")).strip().lower()
-        explanation = str(safety.get("explanation") or "").strip()
+    if "safety_decision" in data:
+        safety = data["safety_decision"]
+        decision = str(safety.get("decision", "")).strip().lower() if isinstance(safety, Mapping) else ""
         if decision == "blocked":
-            msg = f"Blocked action {action}: {explanation}" if explanation else f"Blocked action {action}"
-            return [format_say(msg)]
-        if decision == "require_confirmation" and require_confirmation_blocks:
-            msg = (
-                f"Confirmation required for {action}: {explanation}"
-                if explanation
-                else f"Confirmation required for {action}"
-            )
-            return [format_say(msg)]
+            return [format_say(f"Blocked action {action}")]
+        if decision == "require_confirmation":
+            if require_confirmation_blocks:
+                return [format_say(f"Confirmation required for {action}")]
+        elif decision not in ("allowed", "allow", "safe"):
+            return [_unsupported_say(action, "unknown safety decision")]
 
-    if action in {"click", "click_at"}:
+    if action in _POINT_ACTIONS:
         pt = _extract_xy(data, width, height)
         if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"click {pt[0]} {pt[1]}"]
-
-    if action == "double_click":
-        pt = _extract_xy(data, width, height)
-        if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"double {pt[0]} {pt[1]}"]
-
-    if action == "triple_click":
-        pt = _extract_xy(data, width, height)
-        if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"click {pt[0]} {pt[1]} left x3"]
-
-    if action == "right_click":
-        pt = _extract_xy(data, width, height)
-        if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"click {pt[0]} {pt[1]} right"]
-
-    if action == "middle_click":
-        pt = _extract_xy(data, width, height)
-        if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"click {pt[0]} {pt[1]} middle"]
-
-    if action in {"move", "hover_at"}:
-        pt = _extract_xy(data, width, height)
-        if pt is None:
-            return [_unsupported_say(action, data, "missing or invalid x/y")]
-        return [f"move {pt[0]} {pt[1]}"]
+            return [_unsupported_say(action, "missing or invalid x/y")]
+        return [_POINT_ACTIONS[action].format(*pt)]
 
     if action == "drag_and_drop":
         start = _extract_xy(data, width, height, "start_x", "start_y")
@@ -223,16 +182,15 @@ def action_to_lines(
         if end is None:
             end = _extract_xy(data, width, height, "destination_x", "destination_y")
         if start is None or end is None:
-            return [_unsupported_say(action, data, "missing or invalid drag coordinates")]
+            return [_unsupported_say(action, "missing or invalid drag coordinates")]
         return [f"drag {start[0]} {start[1]} {end[0]} {end[1]}"]
 
     if action in {"scroll", "scroll_at", "scroll_document"}:
-        if action == "scroll_document" and "x" not in data and "y" not in data:
+        pt = _extract_xy(data, width, height)
+        if pt is None:
+            if action == "scroll_at" or "x" in data or "y" in data:
+                return [_unsupported_say(action, "missing or invalid x/y")]
             pt = denormalize_point(500, 500, width, height)
-        else:
-            pt = _extract_xy(data, width, height)
-            if pt is None:
-                pt = denormalize_point(500, 500, width, height)
         direction = str(data.get("direction", "down")).strip().lower()
         raw_mag = data.get("magnitude_in_pixels", data.get("magnitude", DEFAULT_SCROLL_MAGNITUDE))
         try:
@@ -245,104 +203,68 @@ def action_to_lines(
             elif direction == "left":
                 dx, dy = -denormalize_magnitude(raw_mag, width), 0
             else:
-                return [_unsupported_say(action, data, f"unknown scroll direction {direction!r}")]
-        except ValueError as exc:
-            return [_unsupported_say(action, data, str(exc))]
+                return [_unsupported_say(action, "unknown scroll direction")]
+        except ValueError:
+            return [_unsupported_say(action, "invalid scroll distance")]
         return [f"scroll {pt[0]} {pt[1]} {dx} {dy}"]
 
     if action in {"type", "type_text_at"}:
-        lines: list[str] = []
-        if "x" in data and "y" in data:
+        text = data.get("text")
+        if not isinstance(text, str) or not text:
+            return [_unsupported_say(action, "empty type text")]
+        if any(type(data.get(k, False)) is not bool for k in ("press_enter", "clear_before_typing")):
+            return [_unsupported_say(action, "invalid typing option")]
+        lines = []
+        if action == "type_text_at" or "x" in data or "y" in data:
             pt = _extract_xy(data, width, height)
             if pt is None:
-                return [_unsupported_say(action, data, "invalid x/y for type")]
+                return [_unsupported_say(action, "invalid x/y for type")]
             lines.append(f"click {pt[0]} {pt[1]}")
         if data.get("clear_before_typing"):
-            lines.append("press cmd+a")
-            lines.append("press delete")
-        text = data.get("text")
-        if isinstance(text, str) and text:
-            for idx in range(0, len(text), MAX_TYPE_CHARS):
-                lines.append(f"type {quote_arg(text[idx : idx + MAX_TYPE_CHARS])}")
+            lines.extend(("press cmd+a", "press delete"))
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        for idx in range(0, len(text), MAX_TYPE_CHARS):
+            lines.append("type " + quote(text[idx : idx + MAX_TYPE_CHARS]))
         if data.get("press_enter"):
             lines.append("press return")
-        if not lines:
-            return [_unsupported_say(action, data, "empty type text")]
         return lines
 
-    if action == "press_key":
-        raw_key = data.get("key")
-        norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
-        if norm is None:
-            return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"press {norm}"]
-
-    if action in {"hotkey", "key_combination"}:
-        raw_keys = data.get("keys")
-        if isinstance(raw_keys, str):
-            parts = [p for p in raw_keys.split("+") if p]
-        elif isinstance(raw_keys, list):
-            parts = [str(p) for p in raw_keys]
-        else:
-            parts = []
-        if not parts:
-            return [_unsupported_say(action, data, "missing keys")]
-        normalized: list[str] = []
-        for p in parts:
-            norm = normalize_gemini_key(p)
-            if norm is None:
-                return [_unsupported_say(action, data, f"unknown key {p!r} in {raw_keys!r}")]
-            normalized.append(norm)
-        return [f"press {'+'.join(normalized)}"]
-
-    if action == "key_down":
-        raw_key = data.get("key")
-        norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
-        if norm is None:
-            return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"hold {norm}"]
-
-    if action == "key_up":
-        raw_key = data.get("key")
-        norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
-        if norm is None:
-            return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"release {norm}"]
+    if action in _KEY_ACTIONS or action in {"hotkey", "key_combination"}:
+        keys = [data.get("key")] if action in _KEY_ACTIONS else data.get("keys")
+        if isinstance(keys, str):
+            keys = keys[:-2].split("+") + ["plus"] if keys.endswith("++") else keys.split("+")
+        if not isinstance(keys, list) or not keys:
+            return [_unsupported_say(action, "missing keys")]
+        normalized = []
+        for key in keys:
+            if not (name := normalize_gemini_key(key)):
+                return [_unsupported_say(action, "unknown key")]
+            normalized.append("plus" if name == "+" else name)
+        return [_KEY_ACTIONS.get(action, "press") + " " + "+".join(normalized)]
 
     if action in {"wait", "wait_5_seconds"}:
         raw_sec = 5 if action == "wait_5_seconds" else data.get("seconds", 1)
         if isinstance(raw_sec, bool) or not isinstance(raw_sec, (int, float)) or not math.isfinite(raw_sec):
-            return [_unsupported_say(action, data, f"invalid seconds {raw_sec!r}")]
-        ms = max(0, min(MAX_WAIT_MS, int(round(float(raw_sec) * 1000.0))))
+            return [_unsupported_say(action, "invalid wait time")]
+        ms = round(max(0, min(raw_sec, MAX_WAIT_MS / 1000)) * 1000)
         return [f"wait {ms}"]
 
     if action in {"mouse_down", "mouse_up"}:
         # Map onto `hold mouse` / `release mouse`, moving first when Gemini gives a point
         # (a move while the button is held becomes a drag in the executor).
         button = str(data.get("button", "left")).strip().lower()
-        if button not in {"left", "right", "middle"}:
-            button = "left"
+        if action == "mouse_down" and button not in {"left", "right", "middle"}:
+            return [_unsupported_say(action, "unknown mouse button")]
         lines = []
         if "x" in data or "y" in data:
             pt = _extract_xy(data, width, height)
             if pt is None:
-                return [_unsupported_say(action, data, "invalid x/y")]
+                return [_unsupported_say(action, "invalid x/y")]
             lines.append(f"move {pt[0]} {pt[1]}")
         lines.append(f"hold mouse {button}" if action == "mouse_down" else "release mouse")
         return lines
 
-    # Known Gemini actions without a direct command grammar equivalent, plus any unknown action:
-    # always produce a `say` line so nothing is silently dropped.
-    detail_parts: list[str] = []
-    if action == "long_press":
-        pt = _extract_xy(data, width, height)
-        if pt is not None:
-            detail_parts.append(f"at ({pt[0]}, {pt[1]})")
-    elif action == "navigate" and isinstance(data.get("url"), str):
-        detail_parts.append(f"url={data['url']}")
-    elif action == "open_app" and isinstance(data.get("app_name"), str):
-        detail_parts.append(f"app={data['app_name']}")
-    return [_unsupported_say(action or "unknown", data, ", ".join(detail_parts))]
+    return [_unsupported_say(action)]
 
 
 def build_payload(
@@ -357,20 +279,7 @@ def build_payload(
     thinking_level: str | None = None,
 ) -> dict[str, Any]:
     """Build a `streamGenerateContent` request body with the `computerUse` tool."""
-    system_parts = [m.content for m in messages if m.role == "system" and m.content]
-    contents: list[dict[str, Any]] = []
-    for m in messages:
-        if m.role == "system":
-            continue
-        role = "model" if m.role == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": m.content}]})
-
-    if images:
-        if not contents or contents[-1]["role"] != "user":
-            contents.append({"role": "user", "parts": []})
-        image_parts = [{"inlineData": {"mimeType": f.mime, "data": f.b64()}} for f in images]
-        contents[-1]["parts"] = image_parts + contents[-1]["parts"]
-
+    system, contents = _conversation(messages, images, camel=True)
     if not contents:
         contents.append({"role": "user", "parts": [{"text": "Inspect the screen and choose the next action."}]})
 
@@ -401,12 +310,12 @@ def build_payload(
         "tools": request_tools,
         "generationConfig": gen_cfg,
     }
-    if system_parts:
-        payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
     return payload
 
 
-class GeminiComputerUseProvider:
+class GeminiComputerUseProvider(GeminiProvider):
     """Provider that drives a Gemini Computer Use model and emits command lines."""
 
     supports_images = True
@@ -427,45 +336,27 @@ class GeminiComputerUseProvider:
         thinking_level: str | None = "auto",
         require_confirmation_blocks: bool = True,
     ) -> None:
-        self.model = (model or DEFAULT_MODEL).removeprefix("models/")
+        super().__init__(model or DEFAULT_MODEL, api_key, (base_url or DEFAULT_BASE_URL).rstrip("/"))
         self.name = f"gemini-computer-use:{self.model}"
-        self._key = api_key
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.environment = environment
         self.default_width = default_width
         self.default_height = default_height
         self.excluded_predefined_functions = tuple(excluded_predefined_functions)
         self.enable_prompt_injection_detection = enable_prompt_injection_detection
-        if thinking_level == "auto":
-            default = default_thinking(self.model)
-            self.thinking_level: str | None = default.get("thinkingLevel") if default else None
-        else:
-            self.thinking_level = thinking_level
+        if thinking_level != "auto":
+            self.thinking = {"thinkingLevel": thinking_level} if thinking_level else None
         self.require_confirmation_blocks = require_confirmation_blocks
-        self.timing = StreamTiming()
+
+    @property
+    def thinking_level(self):
+        return (self.thinking or {}).get("thinkingLevel")
 
     def stream_text(self, messages, *, max_tokens=800, **_):
         # Keep the exact model, endpoint and account. No computerUse declarations or command conversion.
         return GeminiProvider(self.model, self._key, self.base_url).stream(messages, max_tokens=max_tokens)
 
-    async def stream(
-        self,
-        messages: list[Message],
-        *,
-        images: Sequence[Frame] = (),
-        tools: Sequence[ToolSpec] = (),
-        max_tokens: int = 800,
-    ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
-
-        width = images[-1].width if images else self.default_width
-        height = images[-1].height if images else self.default_height
-        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
-
-        self.timing = StreamTiming()
-        payload = build_payload(
+    def _payload(self, messages, images, tools, max_tokens):
+        return build_payload(
             messages,
             images,
             tools=tools,
@@ -475,85 +366,38 @@ class GeminiComputerUseProvider:
             enable_prompt_injection_detection=self.enable_prompt_injection_detection,
             thinking_level=self.thinking_level,
         )
-        retried = False
-        while True:
-            text_buffer: list[str] = []
-            yielded = False
 
-            # This attempt's buffer, bound here: each retry gets a new one.
-            def flush_text_buffer(buf: list[str] = text_buffer) -> str | None:
-                if not buf:
-                    return None
-                combined = "".join(buf).strip()
-                buf.clear()
-                if not combined:
-                    return None
-                return format_say(combined) + "\n"
+    async def _chunks(self, parts, images):
+        width = images[-1].width if images else self.default_width
+        height = images[-1].height if images else self.default_height
+        buffer = []
 
-            try:
-                async for event in sse_json(
-                    url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+        def flush():
+            text = "".join(buffer).strip()
+            buffer.clear()
+            if text:
+                yield format_say(text) + "\n"
+
+        async for part in parts:
+            call = part.get("functionCall") or part.get("function_call")
+            if isinstance(call, Mapping):
+                for chunk in flush():
+                    yield chunk
+                for line in action_to_lines(
+                    str(call.get("name", "")),
+                    call.get("args"),
+                    width=width,
+                    height=height,
+                    require_confirmation_blocks=self.require_confirmation_blocks,
                 ):
-                    if "error" in event:
-                        status = event["error"].get("status") or event["error"].get("code") or "unknown"
-                        raise ProviderError(f"Gemini Computer Use error: {status}")
-
-                    usage = event.get("usageMetadata")
-                    if isinstance(usage, Mapping):
-                        if usage.get("promptTokenCount") is not None:
-                            self.timing.input_tokens = usage.get("promptTokenCount")
-                        if usage.get("candidatesTokenCount") is not None:
-                            self.timing.output_tokens = usage.get("candidatesTokenCount")
-
-                    for cand in event.get("candidates", ()):
-                        parts = cand.get("content", {}).get("parts", ())
-                        for part in parts:
-                            if part.get("thought"):
-                                continue
-                            fc = part.get("functionCall") or part.get("function_call")
-                            if isinstance(fc, Mapping):
-                                pending = flush_text_buffer()
-                                if pending is not None:
-                                    self.timing.mark_token()
-                                    yielded = True
-                                    yield pending
-                                lines = action_to_lines(
-                                    str(fc.get("name", "")),
-                                    fc.get("args"),
-                                    width=width,
-                                    height=height,
-                                    require_confirmation_blocks=self.require_confirmation_blocks,
-                                )
-                                for line in lines:
-                                    self.timing.mark_token()
-                                    yielded = True
-                                    yield line + "\n"
-                                continue
-                            text = part.get("text")
-                            if isinstance(text, str) and text:
-                                text_buffer.append(text)
-                                if "\n" in text:
-                                    pending = flush_text_buffer()
-                                    if pending is not None:
-                                        self.timing.mark_token()
-                                        yielded = True
-                                        yield pending
-            except ProviderError as exc:
-                if not yielded and _drop_thinking_for_retry(payload, exc):
-                    retried = True
-                    self.timing = StreamTiming()
-                    continue
-                raise
-
-            pending = flush_text_buffer()
-            if pending is not None:
-                self.timing.mark_token()
-                yielded = True
-                yield pending
-            if retried and yielded:
-                self.thinking_level = None
-            self.timing.mark_done()
-            return
+                    yield line + "\n"
+            elif isinstance(text := part.get("text"), str):
+                buffer.append(text)
+                if "\n" in text:
+                    for chunk in flush():
+                        yield chunk
+        for chunk in flush():
+            yield chunk
 
 
 def create(model: str, config: Any) -> GeminiComputerUseProvider:
