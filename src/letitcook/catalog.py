@@ -20,7 +20,7 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -29,7 +29,11 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+_FIELDS = {
+    "openrouter": ("architecture", "input_modalities", "output_modalities", "context_length"),
+    "vercel": ("modalities", "input", "output", "context_window"),
+}
+CATALOG_VENDORS = tuple(_FIELDS)
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "letitcook-catalog/1"
@@ -47,11 +51,24 @@ class Model:
     name: str
     vision: bool
     tools: bool
-    context: int = 0
+    context: int
     tested: bool = False
 
-    def drives_letitcook(self) -> bool:
-        return self.vision and self.tools
+    def __post_init__(self):
+        # The cache uses the same checks as the network, including strict
+        # booleans ("false" would pass both capability filters by truthiness).
+        if not (
+            isinstance(self.id, str)
+            and self.id.strip()
+            and self.id.isprintable()
+            and isinstance(self.name, str)
+            and self.name.isprintable()
+            and type(self.context) is int
+            and 0 <= self.context < 2**63
+            and type(self.vision) is bool
+            and type(self.tools) is bool
+        ):
+            raise ValueError("invalid model")
 
 
 @dataclass
@@ -70,55 +87,38 @@ class Catalog:
 
 
 # ------------------------------------------------------------------ parsing
-def _openrouter(entry: dict[str, Any]) -> Model | None:
-    arch = entry.get("architecture") or {}
-    inputs = arch.get("input_modalities") or []
-    outputs = arch.get("output_modalities") or ["text"]
-    if "text" not in outputs:
-        return None
-    params = entry.get("supported_parameters") or []
-    return Model(
-        id=str(entry["id"]),
-        name=str(entry.get("name") or entry["id"]),
-        vision="image" in inputs,
-        tools="tools" in params,
-        context=int(entry.get("context_length") or 0),
-    )
-
-
-def _vercel(entry: dict[str, Any]) -> Model | None:
-    if entry.get("type", "language") != "language":
-        return None
-    tags = entry.get("tags") or []
-    mods = entry.get("modalities") or {}
-    if "text" not in (mods.get("output") or ["text"]):
-        return None
-    return Model(
-        id=str(entry["id"]),
-        name=str(entry.get("name") or entry["id"]),
-        vision="vision" in tags or "image" in (mods.get("input") or []),
-        tools="tool-use" in tags or "tools" in (entry.get("supported_parameters") or []),
-        context=int(entry.get("context_window") or 0),
-    )
-
-
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+def _has(values, capability):
+    return isinstance(values, list) and capability in values
 
 
 def parse(vendor: str, body: Any) -> list[Model]:
     data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, list):
+    if vendor not in _FIELDS or not isinstance(data, list):
         raise CatalogError(f"{vendor} catalog: no model list in the answer")
+    group, inputs, outputs, window = _FIELDS[vendor]
+    gateway = vendor == "vercel"
     out = []
     for entry in data:
-        if not isinstance(entry, dict) or not entry.get("id"):
+        if not isinstance(entry, dict) or (gateway and entry.get("type", "language") != "language"):
             continue
+        mods = entry.get(group, {})
+        if not isinstance(mods, dict) or (outputs in mods and not _has(mods[outputs], "text")):
+            continue
+        tags = entry.get("tags") if gateway else None
+        key = entry.get("id")
+        size = entry.get(window, 0)
         try:
-            model = PARSERS[vendor](entry)
-        except (TypeError, ValueError):
+            out.append(
+                Model(
+                    key,
+                    entry.get("name") or key,
+                    _has(mods.get(inputs), "image") or _has(tags, "vision"),
+                    _has(entry.get("supported_parameters"), "tools") or _has(tags, "tool-use"),
+                    int(size) if isinstance(size, str) and size.isdecimal() else size,
+                )
+            )
+        except ValueError:
             continue
-        if model:
-            out.append(model)
     return sorted(out, key=lambda m: m.id)
 
 
@@ -126,7 +126,7 @@ def parse(vendor: str, body: Any) -> list[Model]:
 def tested_ids(vendor: str, path: Path | None = None) -> set[str]:
     try:
         data = json.loads((path or TESTED_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return set()
     models = data.get("models") if isinstance(data, dict) else None
     ids = models.get(vendor) if isinstance(models, dict) else None
@@ -141,64 +141,61 @@ def catalog_url(vendor: str, cfg: Config) -> str:
 
 
 def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
-    """GET the public model list. Only user-agent and accept headers are sent:
-    no key, no cookie (a fresh client with no cookie jar shared with anything)."""
-    # trust_env=False: no ~/.netrc credentials and no proxy auth from the environment.
-    with httpx.Client(
-        timeout=TIMEOUT,
-        transport=transport,
-        follow_redirects=False,
-        trust_env=False,
-        headers={"user-agent": USER_AGENT, "accept": "application/json"},
-    ) as c:
-        resp = c.get(url)
-        if resp.status_code >= 400:
-            raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
-        if len(resp.content) > MAX_BYTES:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+    """Read a bounded public list with no credentials or shared cookies."""
+    host = httpx.URL(url).host
+    headers = {"user-agent": USER_AGENT, "accept": "application/json", "accept-encoding": "identity"}
+    with (
+        httpx.Client(timeout=TIMEOUT, transport=transport, trust_env=False) as client,
+        client.stream("GET", url, headers=headers) as resp,
+    ):
+        if not resp.is_success:
+            raise CatalogError(f"HTTP {resp.status_code} from {host}")
+        if resp.headers.get("content-encoding", "identity").lower() != "identity":
+            raise CatalogError(f"unexpected catalog encoding from {host}")
+        too_big = f"catalog from {host} is larger than {MAX_BYTES // 2**20} MB"
+        size = resp.headers.get("content-length", "0")
+        if len(size) > 19 or (size.isdecimal() and int(size) > MAX_BYTES):
+            raise CatalogError(too_big)
+        body = bytearray()
+        for block in resp.iter_bytes():
+            if len(body) + len(block) > MAX_BYTES:
+                raise CatalogError(too_big)
+            body.extend(block)
         try:
-            return resp.json()
-        except ValueError:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
+            return json.loads(body)
+        except (ValueError, RecursionError):
+            raise CatalogError(f"catalog from {host} is not JSON") from None
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
     return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}.json"
 
 
-def _valid_cached_model(row: Any) -> bool:
-    # A string such as "false" would pass the capability filters by truthiness.
-    return (
-        isinstance(row, dict)
-        and isinstance(row.get("id"), str)
-        and bool(row["id"].strip())
-        and isinstance(row.get("name"), str)
-        and isinstance(row.get("vision"), bool)
-        and isinstance(row.get("tools"), bool)
-        and type(row.get("context")) is int
-        and row["context"] >= 0
-    )
-
-
 def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
     try:
-        data = json.loads(path.read_text())
-        if not isinstance(data["models"], list) or not all(_valid_cached_model(row) for row in data["models"]):
+        if not path.is_file() or path.stat().st_size > MAX_BYTES:
             return None
-        models = [Model(**{k: m[k] for k in ("id", "name", "vision", "tools", "context")}) for m in data["models"]]
-        return float(data["fetched_at"]), models
-    except (OSError, ValueError, KeyError, TypeError):
+        data = json.loads(path.read_bytes())
+        stamp, rows = data["fetched_at"], data["models"]
+        # A valid Unix date, representable by datetime (through year 9999).
+        if type(stamp) not in (int, float) or not 0 <= stamp < 253402300799 or not isinstance(rows, list):
+            return None
+        return stamp, [Model(**row) for row in rows]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
+    rows = [{k: v for k, v in vars(m).items() if k != "tested"} for m in models]
+    data = json.dumps({"fetched_at": fetched_at, "models": rows}, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(data) > MAX_BYTES:
+        raise OSError("catalog cache too large")
     # Concurrent refreshes need separate files.
-    tmp = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with tmp:
-            json.dump({"fetched_at": fetched_at, "models": rows}, tmp)
+            tmp.write(data)
         os.replace(tmp.name, path)
     except OSError:
         Path(tmp.name).unlink(missing_ok=True)
@@ -250,5 +247,5 @@ def to_json(cat: Catalog, models: list[Model]) -> dict[str, Any]:
         "vendor": cat.vendor,
         "fetched_at": cat.date,
         "source": cat.source,
-        "models": [asdict(m) for m in models],
+        "models": [vars(m).copy() for m in models],
     }
