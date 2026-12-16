@@ -43,12 +43,39 @@ QUERIES = [
     ("请帮我调整音量", ""),
     ("Show the next meeting", ""),
     ("打开备忘录", ""),
+    ("What is Let it Cook?", ""),
+    ("Read a document", ""),
+    ("搜索午饭", ""),
+    ("查看本周计划", ""),
+    ("What is that status label?", ""),
+    ("Call me Jules", ""),
+    ("Forget my name", ""),
+    ("我喜欢浅色模式", ""),
+    ("Reply in Italian", ""),
+    ("Please check the time", ""),
+    ("整理桌面", ""),
+    ("检查日曆", PREFERENCES[3]),
+    ("Open my calendar", PREFERENCES[3]),
+    ("Subtitle settings", PREFERENCES[5]),
+    ("Do it again", TASKS[0]),
+    ("Search for weather", TASKS[5]),
+    ("天气怎么样", TASKS[5]),
+    ("看一下行事曆", PREFERENCES[3]),
+    ("請幫忙查天氣", TASKS[5]),
+    ("切换 caption 字体", PREFERENCES[5]),
+    ("Change the brightness", ""),
+    ("Is it safe to close the window?", ""),
 ]
 
 
 def main():
-    data = {"preferences": PREFERENCES, "tasks": TASKS}
+    data = {"preferences": PREFERENCES, "tasks": TASKS, "expires": [4102444800] * (len(PREFERENCES) + len(TASKS))}
     full = "Stated preferences: " + " | ".join(PREFERENCES) + "\nRecent tasks (newest first): " + " | ".join(TASKS)
+    builds = []
+    for _ in range(500):
+        start = time.perf_counter_ns()
+        memory = Recall(data)
+        builds.append((time.perf_counter_ns() - start) / 1000)
     tracemalloc.start()
     memory = Recall(data)
     _, peak = tracemalloc.get_traced_memory()
@@ -73,6 +100,7 @@ def main():
     print(f"{len(QUERIES)} synthetic queries, {hits} hits, {missed} missing, {extra} unrelated rows")
     print(f"Mean context bytes (unfenced) {len(full.encode())} -> {statistics.mean(sizes):.1f}")
     print(f"Snapshot JSON {len(json.dumps(data, ensure_ascii=False).encode())} bytes, Python index peak {peak} bytes")
+    print(f"Index refresh, 500 runs, p50 {statistics.median(builds):.1f} µs, p95 {sorted(builds)[474]:.1f} µs")
     print(
         f"In-memory selection, 10000 runs, p50 {statistics.median(samples):.1f} µs, p95 {sorted(samples)[9499]:.1f} µs"
     )

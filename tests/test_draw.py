@@ -297,7 +297,6 @@ async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", 
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            # A Mac client: drawing is not in the Windows and Linux clients yet.
             create = dict(
                 mode=mode,
                 modes=["dry-run", "background", mode],
@@ -352,7 +351,7 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
             prompt = planner.calls[0]["messages"][0].content
             assert "Start with answer" in prompt and DRAW_VISIBLE_NOTE in prompt
             # The written answer is the guide history's answer.
-            assert "Type in the field" in s.guide_history[-1][1]
+            assert "Type in the field" in s.history[-1][1]
 
     asyncio.run(run())
 

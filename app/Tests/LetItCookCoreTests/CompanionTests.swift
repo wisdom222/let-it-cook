@@ -176,9 +176,9 @@ import Testing
         let m = MemoryStore(directory: dir)
         #expect(m.snapshot().isEmpty)
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        m.record(task: "Open my calendar", at: t0)
-        m.record(task: "Remember that I use Arc for work", at: t0.addingTimeInterval(1))
-        m.record(task: "open my calendar", at: t0.addingTimeInterval(2))  // repeat moves to the top
+        try m.record(task: "Open my calendar", at: t0)
+        try m.record(task: "Remember that I use Arc for work", at: t0.addingTimeInterval(1))
+        try m.record(task: "open my calendar", at: t0.addingTimeInterval(2))  // repeat moves to the top
         #expect(try mode(dir) == 0o700)
         #expect(try mode(m.url) == 0o600)
 
@@ -188,6 +188,9 @@ import Testing
         let ctx = again.snapshot(at: t0.addingTimeInterval(3))
         #expect(ctx.preferences == ["I use Arc for work"])
         #expect(ctx.tasks == ["open my calendar"])
+        #expect(ctx.expires == [1_800_000_001 + 365 * 86400, 1_800_000_002 + 7 * 86400])
+        #expect(again.snapshot(at: t0.addingTimeInterval(2 + 7 * 86400)).tasks.isEmpty)
+        #expect(again.snapshot(scope: "Mail", at: t0).expires.isEmpty)
 
         try again.clear()
         #expect(!FileManager.default.fileExists(atPath: again.url.path))
@@ -199,14 +202,14 @@ import Testing
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
         let m = MemoryStore(directory: dir)
-        for i in 0..<30 { m.record(task: "task \(i)") }
+        for i in 0..<30 { try m.record(task: "task \(i)") }
         #expect(m.contents.tasks.count == MemoryStore.maxTasks)
         #expect(m.contents.tasks.first?.text == "task 29")
-        m.record(task: "log in with my password hunter2")
+        try m.record(task: "log in with my password hunter2")
         #expect(!m.contents.tasks.contains { $0.text.contains("hunter2") })
-        m.record(task: "paste sk-proj-AbC123dEf456GhI789jKl0 into the field")
+        try m.record(task: "paste sk-proj-AbC123dEf456GhI789jKl0 into the field")
         #expect(m.contents.tasks.first?.text == "task 29")
-        m.record(task: String(repeating: "x", count: 900))
+        try m.record(task: String(repeating: "x", count: 900))
         #expect(m.contents.tasks.first?.text.count == MemoryStore.maxEntryChars)
         #expect(m.snapshot().tasks.joined().count <= MemoryStore.maxContextChars)
     }
@@ -217,7 +220,7 @@ import Testing
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
         try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: dir.path)
         let m = MemoryStore(directory: dir)
-        #expect(throws: MemoryError.folderNotPrivate) { try m.save() }
+        #expect(throws: MemoryError.folderNotPrivate) { try m.save(m.contents) }
         #expect(!FileManager.default.fileExists(atPath: m.url.path))
     }
 
@@ -225,7 +228,12 @@ import Testing
         #expect(MemoryStore.statedPreference(in: "remember that my team is Platform") == "my team is Platform")
         #expect(MemoryStore.statedPreference(in: "I prefer dark mode") == "I prefer dark mode")
         #expect(MemoryStore.statedPreference(in: "Always reply in French") == "Always reply in French")
-        #expect(MemoryStore.statedPreference(in: "open Safari") == nil)
+        for task in ["open Safari", "Reply in this thread", "Answer in Slack", "用邮件回复", "用電話回覆", "Call me back"] {
+            #expect(MemoryStore.statedPreference(in: task) == nil)
+        }
+        for preference in ["Reply in Italian", "Answer in Traditional Chinese", "請用繁體中文回答", "以后用英文回复。"] {
+            #expect(MemoryStore.slot(preference) == "language")
+        }
     }
 }
 
@@ -236,10 +244,10 @@ extension CompanionTests {
         let store = MemoryStore(directory: dir)
         let now = Date()
         for text in ["请记住：叫我小顾", "以后用中文回答", "Call me Alex", "Always reply in French", "打开日历"] {
-            store.record(task: text, scope: "Notes", at: now)
+            try store.record(task: text, scope: "Notes", at: now)
         }
-        store.record(task: "请叫我小王", scope: "Mail", at: now)
-        store.record(task: "打开备忘录", at: now)
+        try store.record(task: "请叫我小王", scope: "Mail", at: now)
+        try store.record(task: "打开备忘录", at: now)
         let reopened = MemoryStore(directory: dir)
         let notes = reopened.snapshot(scope: "Notes", at: now)
         #expect(notes.preferences == ["Always reply in French", "Call me Alex"])
@@ -258,11 +266,11 @@ extension CompanionTests {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
         let store = MemoryStore(directory: dir)
-        for text in ["请记住我的密码是 654321", "输入“绝密”", "remember that the API key is xyz", "验证码是零零零", "type my note"] {
-            store.record(task: text)
+        for text in ["請記住我的密碼", "輸入內容", "記住驗證碼", "API-key hello", "请记住我的密码是 654321", "输入“绝密”", "remember that the API key is xyz", "验证码是零零零", "type my note"] {
+            try store.record(task: text)
         }
         #expect(store.contents.isEmpty)
-        store.record(task: "记住我常用苹果日历")
+        try store.record(task: "记住我常用苹果日历")
         #expect(store.snapshot().preferences == ["我常用苹果日历"])
     }
 }
@@ -274,23 +282,75 @@ extension CompanionTests {
         let store = MemoryStore(directory: dir)
         for request in ["Paste this text", "请在备忘录输入内容", "Remember 1234 5678 9012 3456", "OTP 095362",
                         "Remember api_key = private", "Please type “note”", "remember \u{202E}abcdef", "记住：ghp_sample"] {
-            store.record(task: request)
+            try store.record(task: request)
         }
         #expect(store.contents.isEmpty)
-        store.record(task: "I prefer dark mode.")
-        store.record(task: "I prefer light mode!")
+        try store.record(task: "I prefer dark mode.")
+        try store.record(task: "I prefer light mode!")
         #expect(store.contents.preferences.map(\.text) == ["I prefer light mode!"])
         let fm = FileManager.default
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.url.path)
         #expect(store.load().isEmpty)
-        try store.save()
+        try store.save(store.contents)
         #expect(try mode(store.url) == 0o600)
         let target = dir.appendingPathComponent("other.json")
         try fm.moveItem(at: store.url, to: target)
         try fm.createSymbolicLink(at: store.url, withDestinationURL: target)
         #expect(store.load().isEmpty)
-        try store.save()
+        try store.save(store.contents)
         #expect(try Data(contentsOf: target) == Data(contentsOf: store.url))
         #expect(try fm.attributesOfItem(atPath: store.url.path)[.type] as? FileAttributeType == .typeRegular)
+    }
+}
+
+extension CompanionTests {
+    @Test func multilingualCorrectionsReplaceOnlyTheMatchingKind() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let memory = MemoryStore(directory: dir)
+        for request in ["Call me Vivian", "Reply in English", "我喜欢浅色模式", "請記住：請叫我小林", "以後用中文回覆", "我更喜歡深色模式",
+                        "Call me tomorrow", "Remember to buy milk", "別記住這段話", "Do not remember my address"] {
+            try memory.record(task: request)
+        }
+        let saved = memory.snapshot()
+        #expect(saved.preferences == ["我更喜歡深色模式", "以後用中文回覆", "請叫我小林"])
+        #expect(saved.tasks == ["Remember to buy milk", "Call me tomorrow"])
+    }
+
+    @Test func failedChangesNeverHideOrReplaceAnExistingMemory() throws {
+        let dir = scratchDir()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: dir.deletingLastPathComponent()) }
+        let memory = MemoryStore(directory: dir)
+        try memory.clear()
+        try memory.record(task: "Call me Ari")
+        let entry = try #require(memory.contents.preferences.first)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: dir.path)
+        #expect(throws: MemoryError.folderNotPrivate) { try memory.record(task: "Call me Lee") }
+        #expect(throws: MemoryError.folderNotPrivate) { try memory.forget(entry) }
+        #expect(throws: MemoryError.folderNotPrivate) { try memory.clear() }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        #expect(memory.contents.preferences == [entry])
+        #expect(memory.contents == memory.load())
+        try fm.moveItem(at: memory.url, to: dir.appendingPathComponent("original.json"))
+        try fm.createDirectory(at: memory.url, withIntermediateDirectories: false)
+        let sentinel = memory.url.appendingPathComponent("untouched")
+        try Data("ok".utf8).write(to: sentinel)
+        #expect(throws: MemoryError.writeFailed) { try memory.clear() }
+        #expect(fm.fileExists(atPath: sentinel.path))
+        #expect(memory.contents.preferences == [entry])
+    }
+
+    @Test func aFreshEntryCanBeForgottenByTheIdentityShownOnDisk() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let memory = MemoryStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_800_000_000.625)
+        try memory.record(task: "Call me Ari", scope: "Notes", at: now)
+        try memory.record(task: "Call me Ari", scope: "Mail", at: now)
+        let saved = try #require(memory.load().preferences.first { $0.scope == "Notes" })
+        try memory.forget(saved)
+        #expect(memory.contents.preferences.map(\.scope) == ["Mail"])
+        #expect(memory.load().preferences == memory.contents.preferences)
     }
 }

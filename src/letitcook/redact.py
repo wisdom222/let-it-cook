@@ -14,18 +14,26 @@ import re
 import unicodedata
 
 _PRIVATE = re.compile(
-    r"\b(?:type|paste|dictate|otp|pin)\b|password|passcode|api[ _-]?key|secret|token|verification code|bearer "
-    r"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|输入|粘贴|听写|sk-proj-|github_pat_|ghp_"
+    r"\b(?:otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer "
+    r"|do not remember|don['’]t remember|never remember|不要记住|不要記住|别记住|別記住"
+    r"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞"
+    r"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|sk-proj-|github_pat_|ghp_"
     r"|(?<!\d)(?:\d[ -]?){13,19}(?!\d)",
     re.I,
 )
+_DICTATION = re.compile(r"\b(?:type|paste|dictate)\b|输入|粘贴|听写|輸入|貼上|聽寫", re.I)
 _BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
-def retainable(text):
+def retainable(text, *, guide_answer=False, secrets=None):
     """Do not promote credentials or dictation into subsequent turns."""
     normalized = unicodedata.normalize("NFKC", text)
-    return not (_PRIVATE.search(normalized) or _BIDI.search(normalized)) and redact(normalized) == normalized
+    # A Guide answer can describe where to type, but is never a dictation request.
+    if not guide_answer and _DICTATION.search(normalized):
+        return False
+    if _PRIVATE.search(normalized) or _BIDI.search(normalized):
+        return False
+    return _scrub(normalized, secret_values() if secrets is None else secrets) == normalized
 
 
 MARK = "[redacted]"
@@ -173,13 +181,21 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     `extra` values, URL credentials and token shapes scrubbed."""
     if not text:
         return text
-    text = text[:MAX_SCAN]
+    return _scrub(text, secret_values(extra))
+
+
+def secret_values(extra=()):
+    """Take one snapshot per batch. Never cache credentials across requests."""
     # Longest first across ALL sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
     candidates = (*proxy_passwords(), *extra)
-    values = sorted(
+    return sorted(
         {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
     )
+
+
+def _scrub(text, values):
+    text = text[:MAX_SCAN]
     for value in values:
         if value in text:
             text = text.replace(value, MARK)

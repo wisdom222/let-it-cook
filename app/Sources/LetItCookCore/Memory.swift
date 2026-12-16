@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Stored only in `~/.letitcook/memory.json` (folder 0700, file 0600). It
 /// leaves the Mac only inside the planner prompt sent to the model the user
-/// chose (`memory.set`, PROTOCOL.md). Viewable and clearable in Settings.
+/// chose (`memory.set`, protocol/README.md). Viewable and clearable in Settings.
 public final class MemoryStore {
     public struct Entry: Codable, Equatable, Sendable, Identifiable {
         public var text: String
@@ -14,7 +14,8 @@ public final class MemoryStore {
         public init(text: String, at: Date, scope: String? = nil) {
             self.scope = scope
             self.text = text
-            self.at = at
+            // Match the whole-second ISO dates in the file when comparing a reloaded row.
+            self.at = Date(timeIntervalSince1970: at.timeIntervalSince1970.rounded(.down))
         }
     }
 
@@ -31,6 +32,7 @@ public final class MemoryStore {
     public struct Snapshot: Encodable, Sendable {
         public var preferences: [String]
         public var tasks: [String]
+        public var expires: [Int]  // Unix seconds, preferences then tasks, local service only
         public var isEmpty: Bool { preferences.isEmpty && tasks.isEmpty }
     }
 
@@ -62,84 +64,101 @@ public final class MemoryStore {
 
     /// An explicit preference is stored once. A correction replaces only a
     /// known, single-valued preference in the same sharing scope.
-    public func record(task: String, scope: String? = nil, at now: Date = Date()) {
+    public func record(task: String, scope: String? = nil, at now: Date = Date()) throws {
         guard let t = Self.clean(task) else { return }
+        var next = contents
         let p = Self.statedPreference(in: t).flatMap(Self.clean)
         if let p {
             let slot = Self.slot(p)
-            contents.preferences.removeAll {
+            next.preferences.removeAll {
                 $0.scope == scope && ($0.text.caseInsensitiveCompare(p) == .orderedSame || slot != nil && Self.slot($0.text) == slot)
             }
-            contents.preferences.insert(Entry(text: p, at: now, scope: scope), at: 0)
-            contents.preferences = Array(contents.preferences.prefix(Self.maxPreferences))
+            next.preferences.insert(Entry(text: p, at: now, scope: scope), at: 0)
+            next.preferences = Array(next.preferences.prefix(Self.maxPreferences))
         } else {
-            contents.tasks.removeAll { $0.scope == scope && $0.text.caseInsensitiveCompare(t) == .orderedSame }
-            contents.tasks.insert(Entry(text: t, at: now, scope: scope), at: 0)
-            contents.tasks = Array(contents.tasks.prefix(Self.maxTasks))
+            next.tasks.removeAll { $0.scope == scope && $0.text.caseInsensitiveCompare(t) == .orderedSame }
+            next.tasks.insert(Entry(text: t, at: now, scope: scope), at: 0)
+            next.tasks = Array(next.tasks.prefix(Self.maxTasks))
         }
-        try? save()
+        try save(next)
     }
 
     public func forget(_ entry: Entry) throws {
-        contents.tasks.removeAll { $0 == entry }
-        contents.preferences.removeAll { $0 == entry }
-        try save()
+        var next = contents
+        next.tasks.removeAll { $0 == entry }
+        next.preferences.removeAll { $0 == entry }
+        try save(next)
     }
+
+    // Keep the same vocabulary as server/recall.py. "Reply in Slack" is a task.
+    private static let replyLanguage =
+        #"^(always )?(reply|respond|answer) in (english|spanish|french|german|portuguese|arabic|hindi|japanese|korean|"#
+        + #"russian|italian|dutch|polish|turkish|ukrainian|mandarin|cantonese|((simplified|traditional) )?chinese)$"#
+        + #"|^(以后|以後|请|請|总是|總是|默认|預設)?用((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|"#
+        + #"[英法德日中俄韩韓][语語文]|西班牙[语語文]|葡萄牙[语語文])(回答|回复|回覆)$"#
 
     static func slot(_ preference: String) -> String? {
         let t = preference.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
-        if ["call me ", "my name is ", "叫我", "请叫我", "我的名字是"].contains(where: t.hasPrefix) { return "name" }
-        if ["always reply in ", "always respond in ", "reply in ", "respond in "].contains(where: t.hasPrefix)
-            || t.range(of: #"^(以后|请|总是|默认)?用.{1,12}(回答|回复)[。！.]?$"#, options: .regularExpression) != nil { return "language" }
-        if ["i prefer dark mode", "i prefer light mode", "我喜欢深色模式", "我喜欢浅色模式"].contains(t) { return "appearance" }
+        if t.range(of: #"^(my name is |call me (?!later\b|back\b|tomorrow\b|tonight\b|when\b|at\b|on\b|in\b|after\b|now\b|if\b)|[请請]?叫我|我的名字是).+"#, options: .regularExpression) != nil {
+            return "name"
+        }
+        if t.range(of: replyLanguage, options: .regularExpression) != nil { return "language" }
+        if ["i prefer dark mode", "i prefer light mode"].contains(t)
+            || t.range(of: #"^我更?喜[欢歡][深浅淺]色模式$"#, options: .regularExpression) != nil { return "appearance" }
         return nil
     }
 
     public func clear() throws {
+        try PrivateRecords.remove(url)
         contents = Contents()
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    /// Write with 0600 in a 0700 folder; refuses a folder another user owns or can write.
-    public func save() throws {
-        try PrivateRecords.write(JSONEncoder.memory.encode(contents), to: url)
+    // The UI and the next snapshot must agree with the last successful write.
+    func save(_ next: Contents) throws {
+        try PrivateRecords.write(JSONEncoder.memory.encode(next), to: url)
+        contents = next
     }
 
     public func snapshot(scope: String? = nil, at now: Date = Date()) -> Snapshot {
         var remaining = Self.maxContextChars
+        var expires = [Int]()
         func take(_ entries: [Entry], days: Double) -> [String] {
             entries.compactMap { e in
-                guard e.scope == scope, (0...days * 86400).contains(now.timeIntervalSince(e.at)),
-                      let line = Self.clean(e.text), line.unicodeScalars.count <= remaining else { return nil }
+                let end = e.at.addingTimeInterval(days * 86400)
+                guard e.scope == scope, e.at <= now && now < end, let line = Self.clean(e.text),
+                      line.unicodeScalars.count <= remaining else { return nil }
                 remaining -= line.unicodeScalars.count
+                expires.append(Int(end.timeIntervalSince1970))
                 return line
             }
         }
-        return Snapshot(preferences: take(contents.preferences, days: 365), tasks: take(contents.tasks, days: 7))
+        let preferences = take(contents.preferences, days: 365)
+        let tasks = take(contents.tasks, days: 7)
+        return Snapshot(preferences: preferences, tasks: tasks, expires: expires)
     }
 
     /// "Remember that I use Arc", "I prefer dark mode", "always reply in French".
     public static func statedPreference(in text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = t.lowercased()
-        for p in ["remember that ", "remember: ", "remember ", "请记住", "记住"] where lower.hasPrefix(p) {
+        if lower.hasPrefix("remember to ") { return nil }
+        for p in ["remember that ", "remember: ", "remember ", "请记住", "记住", "請記住", "記住"] where lower.hasPrefix(p) {
             let rest = t.dropFirst(p.count).trimmingCharacters(in: CharacterSet(charactersIn: " ，,：:"))
             return rest.isEmpty ? nil : rest
         }
-        if slot(t) != nil || ["我喜欢", "我习惯", "我更喜欢", "我偏好", "我常用"].contains(where: t.hasPrefix) { return t }
-        for p in ["i prefer ", "i always ", "i never ", "i like ", "i use ", "call me ", "always ", "never ", "my name is "]
-        where lower.hasPrefix(p) {
-            return t
-        }
-        return nil
+        let prefixes = ["我喜欢", "我習慣", "我习惯", "我更喜欢", "我更喜歡", "我喜歡", "我偏好", "我常用",
+                        "i prefer ", "i always ", "i never ", "i like ", "i use ", "always ", "never "]
+        return prefixes.contains(where: lower.hasPrefix) || slot(t) != nil ? t : nil
     }
 
     /// Suppress the whole request before truncation. Removing just the key
     /// could leave a misleading preference, or the rest of a dictated secret.
     public static func isPrivate(_ text: String) -> Bool {
         let lower = text.precomposedStringWithCompatibilityMapping.lowercased()
-        if ["password", "passcode", "api key", "api_key", "secret", "token", "bearer ", "verification code",
+        if ["password", "passcode", "passphrase", "api key", "api-key", "api_key", "apikey", "secret", "token", "bearer ", "verification code",
             "密码", "验证码", "口令", "密钥", "令牌", "银行卡", "身份证", "私钥", "助记词", "输入", "粘贴", "听写",
+            "密碼", "驗證碼", "金鑰", "密鑰", "權杖", "銀行卡", "身分證", "私鑰", "助記詞", "輸入", "貼上", "聽寫",
+            "do not remember", "don't remember", "don’t remember", "never remember", "不要记住", "不要記住", "别记住", "別記住",
             "sk-proj-", "github_pat_", "ghp_"].contains(where: lower.contains) { return true }
         if lower.range(of: #"\b(type|paste|dictate|otp|pin)\b|(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#, options: .regularExpression) != nil { return true }
         return lower.split(whereSeparator: \.isWhitespace).contains { looksSecret(String($0)) }
@@ -181,6 +200,16 @@ package enum PrivateRecords {
         defer { try? input.close() }
         guard let data = try? input.read(upToCount: limit + 1), data.count <= limit else { return nil }
         return data
+    }
+
+    static func remove(_ file: URL) throws {
+        let dir = file.deletingLastPathComponent()
+        guard let bits = mode(dir, type: .typeDirectory), bits & 0o022 == 0 else {
+            if access(dir.path, F_OK) != 0 && errno == ENOENT { return }
+            throw MemoryError.folderNotPrivate
+        }
+        // Never recurse if a directory has appeared at the file's path.
+        guard unlink(file.path) == 0 || errno == ENOENT else { throw MemoryError.writeFailed }
     }
 
     package static func write(_ data: Data, to file: URL) throws {

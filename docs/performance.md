@@ -54,9 +54,16 @@ For search, the median interval between first visible feedback and the first act
 
 ## Local recall
 
-`make bench-memory` builds a bilingual index with six preferences and six tasks. Nineteen synthetic questions have 12 expected hits and seven expected misses. The sample returned all 12, with zero additional records. Across all questions, raw memory text averaged 20.2 bytes compared to 289 bytes when sending the whole sample. That comparison excludes prompt framing, prior conversation and the rest of the request. The saving in total model tokens depends on the task.
+`make bench-memory` builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
 
-Index construction peaked at about 14 KB of traced Python allocations. Across 10,000 lookups, p50 was 4.0 µs and p95 was 4.6 µs. Only in-memory selection is timed. Neither the process footprint nor file I/O, wire transfer, model calls or speech is included. These cases are small regression examples. Additional languages, paraphrases and ambiguous continuations need broader evaluation.
+Across all queries, raw memory text averaged 16.2 bytes compared with 289 bytes when sending the whole sample. The local JSON snapshot with expiry times was 442 bytes. The planner receives the matching text in a separate prompt section. The byte comparison excludes prompt framing, prior conversation and the rest of the request. Actual token savings depend on the task.
+
+| Operation | Repetitions | p50 | p95 |
+|---|---:|---:|---:|
+| Refresh index, including privacy filters | 500 | 103 µs | 126.5 µs |
+| Select relevant records in memory | 10,000 | 3.8 µs | 4.8 µs |
+
+A warm index refresh peaked at 7,260 bytes of traced Python allocations on a run with an isolated environment. Each refresh reads the configured secret values once for filtering and discards them after the batch. System proxy settings and environment size can affect refresh cost. These figures exclude startup, disk, wire transfer, model calls, speech and the process's overall memory footprint.
 
 ## Size
 

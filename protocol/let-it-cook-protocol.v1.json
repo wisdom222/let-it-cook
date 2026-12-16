@@ -231,13 +231,14 @@
       "x-events": ["memory.set"], "x-direction": "client-to-brain",
       "description": "A scoped snapshot for on-device ranking, up to 1500 scalars in total. Only the authenticated built-in session accepts snapshots. The legacy text form supports clearing with an empty string.",
       "type": "object", "additionalProperties": false,
-      "oneOf": [{"required": ["text"], "maxProperties": 1}, {"required": ["preferences", "tasks"], "maxProperties": 2}],
+      "oneOf": [{"required": ["text"], "maxProperties": 1}, {"required": ["preferences", "tasks"], "not": {"required": ["text"]}}],
       "properties": {
         "text": {"type": "string", "maxLength": 2000},
+        "expires": {"type": "array", "maxItems": 24, "items": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}},
         "preferences": {"type": "array", "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
         "tasks": {"type": "array", "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 200}}
       },
-      "examples": [{"preferences": ["I use Arc"], "tasks": ["Open the calendar"]}, {"text": ""}]
+      "examples": [{"preferences": ["I use Arc"], "tasks": ["Open the calendar"], "expires": [1900000000, 1869068800]}, {"text": ""}]
     },
     "AnswerInsert": {
       "x-events": ["answer.insert"], "x-direction": "client-to-brain",

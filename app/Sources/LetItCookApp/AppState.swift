@@ -1240,8 +1240,13 @@ final class AppState: ObservableObject {
 
     func remember(task: String) {
         guard let session, session.config.ownerToken != nil else { return }
-        memory.record(task: task, scope: session.config.targetApp)
-        sendMemory()
+        do {
+            try memory.record(task: task, scope: session.config.targetApp)
+            sendMemory()
+        } catch {
+            session.setMemory("")
+            showProblem("Could not save memory. Check the permissions of ~/.letitcook.")
+        }
     }
 
     func sendMemory() {
@@ -1256,7 +1261,11 @@ final class AppState: ObservableObject {
     func clearMemory(_ entry: MemoryStore.Entry? = nil) {
         do {
             if let entry { try memory.forget(entry) } else { try memory.clear() }
-        } catch { showProblem("Could not update the local memory file. Check its permissions.") }
+        } catch {
+            session?.setMemory("")
+            showProblem("Could not remove memory. Check the permissions of ~/.letitcook.")
+            return
+        }
         if status == .connected { session?.setMemory("") }  // also discard conversational context
         sendMemory()
         objectWillChange.send()

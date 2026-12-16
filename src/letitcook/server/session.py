@@ -30,7 +30,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
-from ..redact import error_text, redact
+from ..redact import error_text, redact, retainable
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
@@ -41,13 +41,13 @@ from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
-from .recall import Recall, retainable
+from .recall import Recall
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
-GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+GUIDE_CONTEXT = Recall({"preferences": [], "tasks": []})  # guide follow-ups with persistent memory off
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
@@ -317,13 +317,10 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
-        # Acting modes: earlier tasks and how they ended, oldest first, so
-        # "make it bigger" or "go back to the game" means something. Part of
-        # the user's Memory: kept only while memory is on (memory.set with
-        # text), dropped when it is cleared, when the mode changes and after
-        # HISTORY_TTL_S. In this session only; never in run logs.
+        # One mode-scoped conversation. Guide can answer an immediate
+        # follow-up without enabling persistent memory or acting-mode recall.
         self._history = []  # (brain clock, mode, request, result, from_user)
-        self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self._skip_history = False
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -781,7 +778,7 @@ class Session:
                     raise ValueError("memory snapshots require the built-in brain")
                 if not self.memory:
                     self._history.clear()
-                    self.guide_history.clear()
+                    self._skip_history = self.current is not None  # a late result cannot undo a clear
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
@@ -947,7 +944,9 @@ class Session:
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent", "pointer")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
-        context, earlier = self.memory, self.history if planning and not guide else []
+        context, earlier = self.memory, self.history if planning else []
+        if guide and not context:
+            context = GUIDE_CONTEXT
         if planning and isinstance(context, Recall):
             context, earlier = context.select(query, earlier)
         if planning and context:
@@ -958,35 +957,31 @@ class Session:
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
-        if guide and self.guide_history:
-            hint = history_hint([(q, a, True) for q, a in self.guide_history[-GUIDE_HISTORY:]])
-            b.hints.append(hint)
-            b.private_hints.append(hint)
         return b
 
     @property
     def history(self):
-        """(request, result, from_user) of earlier tasks that still count:
-        none with Memory off, none from another mode, none older than
-        HISTORY_TTL_S. Whatever no longer counts is dropped for good."""
+        """Current conversation only. Changing mode or expiring drops turns."""
         now = self.clock.now()
-        if not self.memory:
+        if not self.memory and self.mode != "guide":
             self._history.clear()
         self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
         return [(q, a, user) for _, _, q, a, user in self._history]
 
     def remember(self, t, outcome):
-        """Keep a finished acting task for follow-ups, only while Memory is on."""
-        if not self.memory:
+        """Only Guide has a short follow-up context with personal memory off."""
+        guide = self.mode == "guide"
+        if not self.memory and not guide:
             self._history.clear()
             return
-        if t.id not in self.user_tasks and isinstance(self.memory, Recall):
+        user = t.id in self.user_tasks
+        if self._skip_history or (not user and (guide or isinstance(self.memory, Recall))):
             return
-        if not retainable(t.title) or not retainable(outcome):
+        if not retainable(t.title) or not retainable(outcome, guide_answer=guide):
             return
         _ = self.history  # expire first
-        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
-        del self._history[:-TASK_HISTORY]
+        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[: 600 if guide else 400], user))
+        del self._history[: -(2 if guide else TASK_HISTORY)]
 
     async def read_selection(self, text: str, selected: str) -> None:
         """Text-only answer. Neither the selection nor its reply enters the action parser or task history."""
@@ -1105,6 +1100,7 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         if point and user and not routine:
             b.pointed = lambda frame: instant.pointer_in_frame(point["x"], point["y"], frame, self.displays)
+        self._skip_history = not (self.memory or b.cfg.guide)
         self.job = asyncio.create_task(self.plan(b, t, routine, routine_only))
         return self.describe(t)
 
@@ -1167,8 +1163,7 @@ class Session:
                     self.planning = None
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
-                self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
-                del self.guide_history[:-GUIDE_HISTORY]
+                self.remember(t, shown or "(nothing)")
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status

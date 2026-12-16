@@ -435,14 +435,14 @@ struct SettingsView: View {
         }
     }
 
-    @ViewState var memoryContents = MemoryStore.Contents()
+    var memoryContents: MemoryStore.Contents { state.memory.contents }
 
     func memoryRow(_ entry: MemoryStore.Entry, _ kind: String) -> some View {
         LabeledContent("\(kind) · \(entry.scope ?? "Screen")") {
             Text(entry.text).font(T.callout).lineLimit(2).textSelection(.enabled)
+                .help("Saved \(entry.at.formatted(date: .abbreviated, time: .shortened))")
             Button {
                 state.clearMemory(entry)
-                memoryContents = state.memory.contents
             } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless).accessibilityLabel("Forget \(entry.text)")
         }
@@ -453,7 +453,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.companion.memoryEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember my recent tasks and preferences")
-                    Text("The built-in brain can share relevant preferences and recent requests with your model. Private mode keeps each app separate. Matching expires after 7 days for tasks and a year for preferences. Saved in ~/.letitcook/memory.json.")
+                    Text("Share relevant preferences and tasks with your model. Private mode keeps apps separate. Tasks match for 7 days and preferences for a year. Saved in ~/.letitcook/memory.json. Guide can use two recent turns for follow-ups even when this is off.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -469,11 +469,9 @@ struct SettingsView: View {
             }
             Button("Clear memory") {
                 state.clearMemory()
-                memoryContents = state.memory.load()
             }
             .disabled(memoryContents.isEmpty)
         }
-        .onAppear { memoryContents = state.memory.load() }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes
