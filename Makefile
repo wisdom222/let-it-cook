@@ -53,7 +53,7 @@ check: lint test
 bench: bench-memory
 	$(PY) scripts/bench_speed.py --label cook --runs $(RUNS) --seed $(SEED)
 bench-memory:
-	@for set in base development followup dialogue conversation; do $(PY) scripts/bench_recall.py --sample $$set || exit 1; done
+	@for set in base development followup dialogue conversation similar overlap; do $(PY) scripts/bench_recall.py --sample $$set || exit 1; done
 
 bench-speech:
 	$(PY) scripts/bench_speech.py $(SPEECH_MODEL)

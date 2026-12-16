@@ -65,11 +65,12 @@ The [retain](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/d
 
 That architecture supports semantic, keyword, graph and temporal retrieval with result fusion. Running a database and model-based extraction, ranking and reflection would add substantial work for a menu-bar app holding a few records. The Mac uses separate scopes, small indexes and explicit evidence checks. If paraphrase failures justify a larger approach, first test it against bilingual examples, false recalls, memory use, cold startup and p95 latency. Measure on the target Mac. Server documentation and local microbenchmarks measure different operations.
 
-Three implementation details from the reviewed Hindsight source are useful here.
+Four ideas from the reviewed Hindsight source are useful here.
 
 - [Source scope](https://github.com/hindsightai/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/source_scope.py) treats the source and its derived fact as separate disclosures. In Let it Cook, the planner can see matched preferences. Supporting runs stay in Mac History. Only the steps that the user approves are submitted for replay.
 - [Retractions](https://github.com/hindsightai/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/reflect/retractions.py) account for missing evidence, which a cursor over newly added events can miss. With only 200 finished runs, the Mac can reevaluate evidence at review and again on confirmation. There is no second copy of a learned procedure to synchronize. The same principle applies to earlier model answers. Their sources can expire even while the Mac keeps the same session open.
 - [Consolidation](https://github.com/hindsightai/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/triage.py) distinguishes corroboration from a changed conclusion. A repeat here adds confidence only when it succeeds independently. A change to a control invalidates earlier matches. The [source budget](https://github.com/hindsightai/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/source_facts.py) also illustrates why a long item should not crowd out a shorter one. The Mac skips entries that no longer fit its text budget.
+- [Selecting informative terms](https://github.com/hindsightai/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/search/bm25_term_selection.py) highlights the cost of relying on common words. For a few dozen Mac records, directly compare what each candidate matches. If one request matches both a city and weather, drop earlier requests matching only weather. Keep independent topics, general preferences and the latest answer to a repeated question. Compare both sources before limiting the number of rows. No corpus statistics are stored.
 
 ### Screenpipe
 

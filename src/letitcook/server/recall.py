@@ -12,18 +12,20 @@ _SKIP = frozenset(
     "to is in of by at on as an or be do go your me my our if all so we will would could should this has it "
     "the and for are you can please about open show find get use prefer like always that from "
     "what how with into want need tell help remember page again last previous check read search list look up mode "
-    "change adjust switch export set turn today tomorrow yesterday week month "
+    "change adjust switch export set turn today tomorrow yesterday week month recent details saved latest "
+    "monday tuesday wednesday thursday friday saturday sunday weekend "
     "where who which why when have had was did see new create make add another next current now "
-    "give take explain those these they them title save something anything just more "
-    "一个 一下 这个 这次 我想 请把 请问 现在 今天 帮忙 当前 如何 怎么 是否 可以 "
-    "导出 匯出 调整 調整 上周 本周 下周 这周 上週 本週 下週 這週 上月 本月 下月 屏幕 螢幕 "
-    "打开 打開 请帮 帮我 查找 显示 我喜 喜欢 我偏 偏好 我用 记住 我的 那个 上次 刚才 什么 "
-    "搜索 搜尋 查看 检查 檢查 整理 模式 色模 我叫 文字 内容 內容 文本 使用".split()
+    "give take explain summarize summarise review those these they them title save something anything just more "
+    "一个 一下 这个 这次 我想 请把 请问 现在 帮忙 当前 如何 怎么 是否 可以 "
+    "导出 匯出 调整 調整 屏幕 螢幕 "
+    "打开 打開 请帮 查找 我喜 喜欢 我偏 偏好 我用 记住 我的 那个 上次 刚才 什么 "
+    "搜索 搜尋 检查 檢查 整理 模式 色模 我叫 文字 内容 內容 文本 使用".split()
 )
 # Remove filler before taking adjacent pairs. Otherwise the last character
 # of a polite request can join the first character of an unrelated subject.
 _FILLER = re.compile(
-    r"麻[烦煩]|[请請]?[帮幫]我|我想要?|[这這那][个個段条條次份些张張篇]|(?:查|看|找)一下"
+    r"查看|[显顯]示|[上下本这這][周週月]|[周週]末|[今明昨]天|怎[么麼][样樣]|[预預][报報]"
+    r"|麻[烦煩]|[请請]?[帮幫]我|我想要?|[这這那][个個段条條次份些张張篇]|(?:查|看|找)一下"
     r"|(?:[周週]|星期|礼拜|禮拜)(?:[一二三四五六]|日(?![历曆])|天(?![气氣]))|(?:添加|新增)新?|的"
 )
 # A few bilingual Mac topics. Only whole terms are mapped, never action arguments.
@@ -40,11 +42,19 @@ _TOPICS = {
         ("dark mode", "深色", "暗色"),
         ("light mode", "浅色", "淺色"),
         ("receipt", "receipts"),
+        ("invoice", "invoices", "发票", "發票"),
+        ("budget", "budgets", "预算", "預算"),
         ("shortcut", "shortcuts"),
         ("报表", "報表"),
     )
     for alias in group
 }
+# Give Chinese topics a boundary before forming pairs. "南京天气" and
+# "北京天气" share a topic, but the accidental pair "京天" is not a place.
+_HAN_TOPIC = re.compile("(" + "|".join(k for k in _TOPICS if not k.isascii()) + ")")
+_SUBJECTS = frozenset(_TOPICS.values())
+# These requests often carry a place or project as a second keyword.
+_SPECIFIC = {"weather", "calendar", "budget", "invoice"}
 # Keep repetitions distinct from questions asking for an explanation.
 _REPEAT = re.compile(
     r"(?:(?:please|can you|could you) )?(?:again|do (?:it|that) (?:again|one more time)|repeat(?: it| that)?"
@@ -53,10 +63,10 @@ _REPEAT = re.compile(
     re.I,
 )
 _FOLLOW = re.compile(
-    r"^(?:and (?:then|after that)|what(?:(?:['’]s| is)(?: the)?| (?:do|should) i do)? next(?: step)?"
+    r"^(?:and (?:then|after that)|(?:then )?what(?:(?:['’]s| is)(?: the)?| (?:do|should) i do)? next(?: step)?"
     r"|what about that|what did you (?:do|say) just now|how did you do (?:it|that)"
     r"|(?:can|could) you (?:elaborate|show me how to do that)|(?:然后|然後|接下[来來]|下一步|那?之[后後])"
-    r"(?:呢|(?:[该該]|应该|應該)?怎[么麼][办辦做])|(?:上一[条條]|我[刚剛]才都?)[说說]了(?:什[么麼]|啥)"
+    r"(?:呢|(?:[该該]|应该|應該)?怎[么麼][办辦做])|(?:上一[条條]|[我你][刚剛]才都?)[说說]了?(?:什[么麼]|啥)"
     r"|(?:[请請]|能|可以)?(?:再|更)?(?:[详詳][细細]地?|展[开開])?(?:([说說讲講])一(?:[下遍次]|\1)|解[释釋]一下)"
     r"[吗嗎]?)[.。!！?？]*$"
     r"|\b(?:(?:say|show) (?:it|that) again|(?:make|explain|summarize|translate|edit|repeat) (?:it|that|those|them))\b"
@@ -100,8 +110,10 @@ def is_repeat(text):
 def _terms(text):
     text = text.casefold()
     if not text.isascii():
-        text = _FILLER.sub(" ", text)
+        text = " ".join(_HAN_TOPIC.split(_FILLER.sub(" ", text)))
     words = {m[1] or m[0] for m in _WORDS.finditer(text)} - _SKIP
+    if "weather" in words:
+        words.difference_update(("forecast", "report"))
     return {_TOPICS.get(w, w) for w in words}
 
 
@@ -189,8 +201,8 @@ class Recall:
 
     def lookup(self, query, history, *, interrupted=False):
         """Report the earliest expiry among the records actually sent to the planner."""
-        q = (query or "")[:2000].strip()
-        if not q or _statement(q) or private_text(unicodedata.normalize("NFKC", q)):
+        q = (query or "").strip()
+        if not q or len(q) > 2000 or _statement(q) or private_text(unicodedata.normalize("NFKC", q)):
             return "", [], math.inf
         asks_name = bool(_ASK_NAME.fullmatch(q))
         if not asks_name and _NAME_REFERENCE.search(q):
@@ -201,30 +213,70 @@ class Recall:
         # "report". A generic head alone must not pull in another topic.
         if len(words) > 1 and " of " in q.lower():
             words -= set(re.findall(r"\b(report|volume|summary|list|status|title|name) of\b", q.lower()))
-        # The same request often appears in both the scoped snapshot and
-        # the live conversation. Reuse its already checked topic set.
-        previous = [] if asks_name else [h for h in history if (h[2] and h[0] in self.task_terms) or is_subject(h)]
-        prior = [h for h in previous if words and not words.isdisjoint(self.task_terms.get(h[0]) or _terms(h[0]))][-2:]
+        # A request may appear in both sources. Prefer its latest actual
+        # answer and compare topics before applying either result limit.
+        subjects = words & _SUBJECTS
+        prior, matches = {}, {}
+
+        def match(key, terms):
+            shared = words & terms
+            if subjects and shared.isdisjoint(subjects) and not terms.isdisjoint(_SUBJECTS):
+                return 0
+            # Two different places or projects sharing only the category
+            # are a poor match, even when only one old task is available.
+            if shared == subjects and shared < words and shared < terms and not subjects.isdisjoint(_SPECIFIC):
+                return 0
+            matches[key] = shared
+            return len(shared)
+
+        previous = None
+        for row in reversed(history) if not asks_name else ():
+            title = row[0]
+            terms = self.task_terms.get(title)
+            if not row[2] or (terms is None and not is_subject(row)):
+                continue
+            previous = previous or row
+            if not words:
+                break
+            if terms is None:
+                terms = _terms(title)
+            if not words.isdisjoint(terms) and match(key := title.casefold(), terms):
+                prior.setdefault(key, row)
         if repeat or _FOLLOW.search(q):
             if interrupted or (history and _mentions_name(history[-1][0])):
                 return "", [], math.inf
-            prior = prior or previous[-1:]
-        seen = {q.casefold(), *(item[0].casefold() for item in prior)}
+            if not prior and previous:
+                prior[previous[0].casefold()] = previous
+        seen = {q.casefold(), *prior}
         ranked = []
         now = time.time()
         for tag, age, text, terms, deadline in self.index:
-            if now >= deadline or text.casefold() in seen:
+            if now >= deadline or (key := text.casefold()) in seen:
                 continue
-            score = len(words & terms)
             if tag == "language":
                 score = 20
-            if tag == "name":
+            elif tag == "name":
                 score = 10 if asks_name else 0
-            if score or (repeat and tag == "task" and not prior and age == 1):
+            elif repeat and tag == "task" and not prior and age == 1:
+                score = 1
+            elif words.isdisjoint(terms):
+                continue
+            else:
+                score = match(key, terms) if tag == "task" else len(words & terms)
+            if score:
                 ranked.append((score, tag != "task", -age, text, deadline))
+                seen.add(key)
+        # If both city and weather match, omit requests matching only
+        # weather. Independent topics and general preferences still apply.
+        if len(matches) > 1 and len(words) > 1:
+            strong = [m for m in matches.values() if len(m) > 1]
+            weak = {key for key, m in matches.items() if any(m < other for other in strong)}
+            for key in weak:
+                prior.pop(key, None)
+            ranked = [r for r in ranked if r[1] or r[3].casefold() not in weak]
         lines = []
         expires = math.inf
         for _, pref, _, text, deadline in sorted(ranked, reverse=True)[:3]:
             expires = min(expires, deadline)
             lines.append(("Preference: " if pref else "Earlier request: ") + text)
-        return "\n".join(lines), prior, expires
+        return "\n".join(lines), list(prior.values())[:2][::-1], expires

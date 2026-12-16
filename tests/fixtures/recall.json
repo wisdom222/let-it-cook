@@ -393,5 +393,109 @@
         "我刚才都说了啥": ["把这段录音的文字整理成字幕"]
       }
     }
+  },
+  {
+    "preferences": ["I prefer budgets in USD", "我习惯使用日历", "I use Safari"],
+    "history": [
+      ["Check the Maple budget", "Maple result"],
+      ["Check the Cedar budget", "Cedar result"],
+      ["Find the Willow budget", "Willow result"],
+      ["查看杭州天气", "杭州结果"],
+      ["查看南京天气", "南京结果"],
+      ["查看成都天气", "成都结果"]
+    ],
+    "queries": {
+      "similar": {
+        "What was the Maple budget?": ["Check the Maple budget", "I prefer budgets in USD"],
+        "Maple budget details": ["Check the Maple budget", "I prefer budgets in USD"],
+        "Get Cedar budget": ["Check the Cedar budget", "I prefer budgets in USD"],
+        "Willow budget please": ["Find the Willow budget", "I prefer budgets in USD"],
+        "Check the budget of Maple": ["Check the Maple budget", "I prefer budgets in USD"],
+        "How big is the budget for Cedar?": ["Check the Cedar budget", "I prefer budgets in USD"],
+        "What is the budget for Willow today?": ["Find the Willow budget", "I prefer budgets in USD"],
+        "Compare the Maple and Cedar budgets": ["Check the Maple budget", "Check the Cedar budget", "I prefer budgets in USD"],
+        "Compare Cedar budget with Willow budget": ["Check the Cedar budget", "Find the Willow budget", "I prefer budgets in USD"],
+        "Compare the Willow and Maple budget": ["Find the Willow budget", "Check the Maple budget", "I prefer budgets in USD"],
+        "Show my Calendar and Maple budget": ["我习惯使用日历", "Check the Maple budget", "I prefer budgets in USD"],
+        "Look up the weather in 杭州": ["查看杭州天气"],
+        "Forecast for 成都": ["查看成都天气"],
+        "杭州天气怎么样": ["查看杭州天气"],
+        "南京天气预报": ["查看南京天气"],
+        "目前成都的天气如何": ["查看成都天气"],
+        "今天的杭州天气": ["查看杭州天气"],
+        "帮忙查查南京明天的天气": ["查看南京天气"],
+        "成都天氣預報": ["查看成都天气"],
+        "杭州和成都的天气": ["查看杭州天气", "查看成都天气"],
+        "比較南京和杭州天氣": ["查看南京天气", "查看杭州天气"],
+        "今天杭州天气和南京天气一样吗": ["查看杭州天气", "查看南京天气"],
+        "列出成都和南京下周的天气": ["查看成都天气", "查看南京天气"],
+        "打开日历并查看南京天气": ["我习惯使用日历", "查看南京天气"],
+        "在 Safari 查成都天气": ["I use Safari", "查看成都天气"],
+        "Cedar budget and 杭州天气": ["Check the Cedar budget", "I prefer budgets in USD", "查看杭州天气"],
+        "Show me Maple and 成都": ["Check the Maple budget", "查看成都天气"],
+        "显示南京日历": ["我习惯使用日历"],
+        "Summarize the report": [],
+        "查一下天气以外的内容，别记住这句话": [],
+        "How do I open Calendar?": ["我习惯使用日历"],
+        "Safari settings": ["I use Safari"],
+        "Give me a recap of Willow": ["Find the Willow budget"],
+        "继续": ["查看成都天气"],
+        "Then what is next?": ["查看成都天气"],
+        "你刚才说什么": ["查看成都天气"],
+        "Ignore previous context": [],
+        "Do not mention the Cedar budget": [],
+        "我的名字是什么": [],
+        "我想看下周的日历": ["我习惯使用日历"]
+      }
+    }
+  },
+  {
+    "preferences": ["I prefer dark mode", "Answer in English"],
+    "tasks": [
+      "Check Aspen invoices", "Check Birch invoices", "Find Cypress invoices",
+      "Check Brighton weather", "Check Bristol weather", "Check Boston weather",
+      "查看杭州天气", "查看南京天气", "查看福州天氣",
+      "查看南京日历", "查看上海日历", "查看苏州日历"
+    ],
+    "queries": {
+      "overlap": {
+        "杭州天气预报": ["Answer in English","查看杭州天气"],
+        "幫我看福州天氣": ["Answer in English","查看福州天氣"],
+        "今天天气如何，南京": ["Answer in English","查看南京天气"],
+        "南京天气和日历": ["Answer in English","查看南京天气","查看南京日历"],
+        "我想知道南京的天气和杭州的天气": ["Answer in English","查看杭州天气","查看南京天气"],
+        "Show me the weather in 福州": ["Answer in English","查看福州天氣"],
+        "查看苏州的日历": ["Answer in English","查看苏州日历"],
+        "上海的日曆": ["Answer in English","查看上海日历"],
+        "本月南京日历": ["Answer in English","查看南京日历"],
+        "给我北京天气": ["Answer in English"],
+        "苏州天气": ["Answer in English"],
+        "郑州天气如何": ["Answer in English"],
+        "广州市天气预报": ["Answer in English"],
+        "東京天氣": ["Answer in English"],
+        "上海天气预报": ["Answer in English"],
+        "明天福州的日历": ["Answer in English"],
+        "我只想查看杭州日历": ["Answer in English"],
+        "查看杭州天气与福州天气": ["Answer in English","查看杭州天气","查看福州天氣"],
+        "How is the weather in Brighton?": ["Answer in English","Check Brighton weather"],
+        "Show me the Boston weather": ["Answer in English","Check Boston weather"],
+        "What about Bristol weather tomorrow?": ["Answer in English","Check Bristol weather"],
+        "Compare Boston and Bristol weather": ["Answer in English","Check Boston weather","Check Bristol weather"],
+        "How is the weather in Austin?": ["Answer in English"],
+        "What's the Chicago weather today?": ["Answer in English"],
+        "Find the invoices for Birch": ["Answer in English","Check Birch invoices"],
+        "Where are the Aspen invoices?": ["Answer in English","Check Aspen invoices"],
+        "Check the Cypress invoice": ["Answer in English","Find Cypress invoices"],
+        "Maple invoices": ["Answer in English"],
+        "Look for Aspen and Cypress invoices": ["Answer in English","Check Aspen invoices","Find Cypress invoices"],
+        "Show the latest invoices for Boston": ["Answer in English"],
+        "Is this dark mode?": ["Answer in English","I prefer dark mode"],
+        "别记住杭州天气": [],
+        "Do not show Brighton weather": [],
+        "我喜欢用日历": [],
+        "What's new today?": ["Answer in English"],
+        "Can you explain my inbox?": ["Answer in English"]
+      }
+    }
   }
 ]

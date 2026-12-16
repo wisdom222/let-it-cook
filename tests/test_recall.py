@@ -576,3 +576,42 @@ def test_guide_follow_ups_inherit_the_original_conversation_limit(tmp_path, monk
             assert "button is below" not in planner.calls[-1]["messages"][-1].content
 
     asyncio.run(run())
+
+
+def test_stronger_task_matches_compete_across_sources_before_truncation(monkeypatch):
+    now = 10
+    monkeypatch.setattr("letitcook.server.recall.time.time", lambda: now)
+    live = [("Paris weather", "first", True), ("PARIS weather", "latest", True), ("London weather", "rain", True)]
+    m = Recall(dict(preferences=[], tasks=["Berlin weather", "Paris weather", "Dublin weather"], expires=[55, 50, 30]))
+    assert m.lookup("Weather in Paris", live) == ("", live[1:2], float("inf"))
+    assert m.lookup("Berlin weather today", live) == ("Earlier request: Berlin weather", [], 55)
+    assert m.lookup("Weather in London and Dublin", live) == ("Earlier request: Dublin weather", live[2:], 30)
+    assert m.select("Rome weather", live) == ("", [])
+    now = 30
+    assert m.select("Weather in Dublin", live) == ("", [])
+
+
+def test_same_category_does_not_require_carrying_a_different_city_or_project():
+    m = Recall(dict(preferences=["I use Safari"], tasks=["北京天气", "苏州天气", "南京日历", "徐州日历"]))
+    assert m.select("南京天气", []) == ("", [])
+    assert m.select("徐州的天氣", []) == ("", [])
+    assert m.select("在 Safari 查看廣州天氣", [])[0] == "Preference: I use Safari"
+    assert m.select("北京的天气和徐州日历", [])[0].splitlines() == [
+        "Earlier request: 北京天气",
+        "Earlier request: 徐州日历",
+    ]
+
+
+def test_a_privacy_instruction_past_the_query_budget_cannot_be_cut_off():
+    m = Recall(dict(preferences=["Reply in English"], tasks=["Check invoices"]))
+    assert m.select("Check invoice" + " detail" * 340 + " do not remember this", []) == ("", [])
+
+
+@pytest.mark.parametrize(
+    "record,other",
+    [("上海天气", "查查苏州天气"), ("Denver weather", "Munich weather"), ("Maple budget", "Cedar budget")],
+)
+def test_even_a_single_task_must_match_the_named_subject(record, other):
+    m = Recall(dict(preferences=[], tasks=[record]))
+    assert m.select(other, []) == ("", [])
+    assert m.select(other, [(record, "done", True)]) == ("", [])
