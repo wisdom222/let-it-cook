@@ -34,6 +34,8 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 
 Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For text entry with a Chinese command, delimit the words to type, for example “在搜索框输入‘天气’，然后点击搜索按钮。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
 
+In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.
+
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
 
 ## What is remembered

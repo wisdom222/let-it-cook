@@ -1,24 +1,8 @@
 """Bounded, session-local retrieval over records already scoped by the Mac."""
 
 import re
-import unicodedata
 
-from ..redact import redact
-
-_PRIVATE = re.compile(
-    r"\b(?:type|paste|dictate|otp|pin)\b|password|passcode|api[ _-]?key|secret|token|verification code|bearer "
-    r"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|输入|粘贴|听写|sk-proj-|github_pat_|ghp_"
-    r"|(?<!\d)(?:\d[ -]?){13,19}(?!\d)",
-    re.I,
-)
-_BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-
-
-def retainable(text):
-    """Do not promote credentials or dictation into subsequent turns."""
-    normalized = unicodedata.normalize("NFKC", text)
-    return not (_PRIVATE.search(normalized) or _BIDI.search(normalized)) and redact(normalized) == normalized
-
+from ..redact import retainable
 
 _WORDS = re.compile(r"[^\W_一-鿿]{2,}|(?=([一-鿿]{2}))")
 _SKIP = frozenset(

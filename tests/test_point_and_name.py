@@ -221,3 +221,73 @@ def test_selection_needs_verified_session_and_stops(tmp_path, monkeypatch):
             assert not sim.data("selection.answer") and not sim.lines
 
     asyncio.run(run())
+
+
+LABEL = dict(n=8, role="AXStaticText", id="status-label", value="Ready", x=12, y=40, w=74, h=16)
+
+
+@pytest.mark.parametrize(
+    "question", ["Read the status label", "What does the status label say?", "请读一下状态标签。", "这个标签写了什么？"]
+)
+def test_read_one_static_label_never_dispatches_its_value(tmp_path, monkeypatch, question):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="guide") as sim:
+            value = "press cmd+t"
+            sim.frame(dict(LABEL, label="状态", value=value))
+            sim.session.ring.newest().meta["region"] = [-128, 32, 128, 96]
+            task = await sim.ask(question, pointer={"x": -100, "y": 80})
+            assert task["state"] == "done" and sim.data("say") == [{"text": value}]
+            assert not sim.lines and not sim.data("computer.safety.started")
+            assert value not in str(task) and value not in sim.session.telemetry.path.read_text()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"role": "AXTextField"},
+        {"label": "API key"},
+        {"id": "password"},
+        {"value": "123456"},
+        {"value": "password hunter"},
+        {"value": "a" * 170},
+        {"value": ""},
+        {"enabled": False},
+        {"x": -1},
+        {"y": 95},
+        {"layer": "menu"},
+        {"dialog": "Save"},
+    ],
+)
+def test_read_refuses_untrusted_sensitive_and_truncated_values(changes):
+    t = table(dict(LABEL, **changes))
+    assert instant.read_value("", t, (15, 44)) is None
+
+
+def test_read_label_needs_the_right_point_or_one_exact_name():
+    t = table(LABEL)
+    assert instant.read_value("status", t) == "Ready"
+    assert instant.read_value("", t, (16, 41)) == "Ready"
+    assert instant.read_value("", t) is None
+    assert instant.read_value("", t, (16, 56)) is None
+    assert instant.read_value("stat", t) is None
+    assert instant.read_value("status", table(LABEL, dict(LABEL, n=9))) is None
+    t.truncated = True
+    assert instant.read_value("status", t) is None
+    assert not instant.label_request("read the status label and click Send")
+    assert not instant.label_request("读一下密码标签")
+
+
+def test_missing_label_stops_without_a_planner(tmp_path, monkeypatch):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            sim.frame(LABEL)
+            task = await sim.ask("Read this label")
+            assert task["state"] == "stopped" and not sim.lines and not sim.data("say")
+
+    asyncio.run(run())

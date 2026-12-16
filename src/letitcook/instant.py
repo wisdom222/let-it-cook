@@ -36,6 +36,7 @@ from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
+from .redact import retainable
 from .safety.gate import SafetyGate, fast_name_ok, plain_line
 
 REPEAT_WINDOW_S = 15.0
@@ -153,7 +154,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | element
+    kind: str  # open | scroll | press | click | type | repeat | element | read
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -221,6 +222,59 @@ _CHINESE = {
 }
 
 
+def label_request(text: str) -> Intent | None:
+    """Exact read-only requests. An empty label requires an explicit point."""
+    s = _POLITE.sub("", text.strip()).removeprefix("请").strip().rstrip("。.!！?？")
+    m = re.fullmatch(
+        r"read (?:the )?([\w -]{2,50}) label|what does (?:the )?([\w -]{2,50}) label say"
+        r"|(?:读(?:一下)?|朗读)([\w -]{2,50}?)标签|([\w -]{2,50}?)标签写了什么",
+        s,
+        re.I,
+    )
+    if not m:
+        return None
+    name = next(filter(None, m.groups())).strip().casefold()
+    if name in {"this", "that", "这个", "那个", "这里的"}:
+        return Intent("read")
+    if not fast_name_ok(name) or _TASKY.search(name) or re.search("然后|并且|再点", name):
+        return None
+    return Intent("read", text=name)
+
+
+def _visible(el, table):
+    return (
+        el.get("enabled") is not False
+        and 0 <= el["x"] < el["x"] + el["w"] <= table.width
+        and 0 <= el["y"] < el["y"] + el["h"] <= table.height
+        and all(fast_name_ok(name) for name in element_names(el))
+    )
+
+
+def read_value(label, table, point=None):
+    """Read one current static AX value. Neither the name nor value is a command."""
+    if not table or table.truncated or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
+        return None
+
+    def matches(e):
+        if e["role"] != "AXStaticText":
+            return False
+        if not label:
+            return point is not None and e["x"] <= point[0] < e["x"] + e["w"] and e["y"] <= point[1] < e["y"] + e["h"]
+        for key in ("title", "label", "id"):
+            name = re.sub(r"[-_ ]+", " ", e.get(key, "").casefold())
+            if name in {label, label + " label", label + "标签"}:
+                return True
+        return False
+
+    hits = [e for e in table.elements.values() if matches(e)]
+    if len(hits) != 1 or not _visible(hits[0], table):
+        return None
+    value = hits[0].get("value", "")
+    if 0 < len(value) <= 160 and plain_line(value) and fast_name_ok(value) and retainable(value):
+        return value
+    return None
+
+
 def named(text, table, *, typed="") -> Intent | None:
     """One visible button or search field in the target app. No fuzzy aliases."""
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
@@ -262,15 +316,7 @@ def named(text, table, *, typed="") -> Intent | None:
     if len(hits) != 1 or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
         return None
     n, el = hits[0]
-    if (
-        el.get("enabled") is False
-        or not (el.get("title") or el.get("label") or el.get("placeholder"))
-        or not all(fast_name_ok(name) for name in element_names(el))
-        or el["x"] < 0
-        or el["y"] < 0
-        or el["x"] + el["w"] > table.width
-        or el["y"] + el["h"] > table.height
-    ):
+    if not _visible(el, table) or not (el.get("title") or el.get("label") or el.get("placeholder")):
         return None
     line = f"press #{n}"
     if field:

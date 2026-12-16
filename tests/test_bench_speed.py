@@ -8,6 +8,7 @@ import importlib.util
 import os
 import socket
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,6 +147,7 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch, 
         assert 0 < r["endpoint_ms"] <= r["feedback_ms"] <= r["done_ms"], r
     assert search["feedback_ms"] <= search["action_ms"] and search["planner_turns"] == 0
     assert answer["action_ms"] is None and answer["feedback_ms"] <= answer["answer_ms"]
+    assert answer["planner_turns"] == answer["model_frames"] == 0
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
     click = results["click"][0]
     assert (
@@ -183,6 +185,9 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
     monkeypatch.setattr(session, "make_stt", session.make_stt)
     stream, decide = FakeProvider.stream, FakeDecider.decide
+    # A broader question still needs vision. A named AX label can now be read locally.
+    question = replace(bench.SCENARIOS["answer"], transcript="What is the bottom line of the window?")
+    monkeypatch.setitem(bench.SCENARIOS, "answer", question)
     a = args(tmp_path, scenario="answer", busy_screen=True, busy_ms=60, ttft_ms=600)
     r = asyncio.run(bench.main_async(a))["answer"][0]
     assert r["ok"], r

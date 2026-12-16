@@ -1065,8 +1065,10 @@ class Session:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), app=app)
-            if intent is None and user and self.target_app and not self.local and (mode or self.mode) != "guide":
-                intent = instant.named(text, self.current_table())
+            if intent is None and user and self.target_app and not self.local:
+                intent = instant.label_request(text)
+                if not intent and (mode or self.mode) != "guide":
+                    intent = instant.named(text, self.current_table())
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user, point=point)
         if not routine_only:
@@ -1281,13 +1283,23 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Let it Cook needs Screen Recording to act.")
+                reading = intent.kind == "read"
+                if reading and not self.current_table():
+                    await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
+                    frame = self.ring.newest() or frame
                 px = instant.pointer_in_frame(point["x"], point["y"], frame, self.displays) if point else None
-                lines = instant.plan(intent, frame.width, frame.height, px)
+                lines = [] if reading else instant.plan(intent, frame.width, frame.height, px)
                 if intent.table:
                     table = self.current_table()
                     if not table or table.table != intent.table or instant.named(t.title, table) != intent:
                         raise instant.InstantError("The target changed. Please point or ask again.")
-                await b.raw(lines)
+                if reading:
+                    value = instant.read_value(intent.text, self.current_table(), px)
+                    if not value or self.guard_tripped() or self.stopping:
+                        raise instant.InstantError("No unique readable label. Point at one in the shared app.")
+                    await self.emit("say", text=value)
+                else:
+                    await b.raw(lines)
                 if (
                     intent.submit
                     and b.timings
@@ -1314,7 +1326,7 @@ class Session:
                     lines.append(button.text)
                     await b.raw([button.text])
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (

@@ -8,13 +8,13 @@ Run `make bench RUNS=8 SEED=23`. For the baseline, run `python scripts/bench_spe
 
 | Scenario | Baseline p50 / p95 ms | Let it Cook p50 / p95 ms | Planner calls per request, before → after | Successful runs, before → after |
 |---|---:|---:|---:|---:|
-| Type a query and press Search | 3056 / 3237 | 1396 / 1658 | 1 → 0 | 8/8 → 8/8 |
-| Click Search | 2979 / 2982 | 1224 / 1265 | 1 → 0 | 8/8 → 8/8 |
-| Answer a question | 2450 / 2605 | 2460 / 2669 | 1 → 1 | 8/8 → 8/8 |
-| Scroll down | 872 / 888 | 874 / 892 | 0 → 0 | 8/8 → 8/8 |
-| Find in a non-browser fixture | 4044 / 4137 | 4054 / 4141 | 1 → 1 | 8/8 → 8/8 |
+| Type a query and press Search | 3056 / 3237 | 1392 / 1672 | 1 → 0 | 8/8 → 8/8 |
+| Click Search | 2979 / 2982 | 1221 / 1264 | 1 → 0 | 8/8 → 8/8 |
+| Read a named label | 2450 / 2605 | 830 / 872 | 1 → 0 | 8/8 → 8/8 |
+| Scroll down | 872 / 888 | 874 / 891 | 0 → 0 | 8/8 → 8/8 |
+| Find in a non-browser fixture | 4044 / 4137 | 4050 / 4141 | 1 → 1 | 8/8 → 8/8 |
 
-Median completion was 2.19× faster for search and 2.43× faster for the button. The other timings are close to baseline. The two direct paths each reduced model-bound frames from four to one. The safety decision still sees a frame in this setup.
+Median completion was 2.20× faster for search, 2.44× faster for the button and 2.95× faster for reading a visible static label. The other timings are close to baseline. Reading the named label required no model frames. The two controls each reduced model-bound frames from four to one. The safety decision still sees a frame in this setup.
 
 For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
 
@@ -28,4 +28,4 @@ Index construction peaked at about 14 KB of traced Python allocations. Across 10
 
 The development build uses an Apple silicon CPython 3.13.18 runtime. The measured image shrank from 128,216,375 to 92,811,578 bytes, about 28%. Installed app sizes were approximately 323 and 249 MiB on the same volume. Code signing and compression change exact sizes. Speech weights are separate. The bundle excludes third-party test suites, retains license files and checks imports at build time.
 
-Counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,641 here. Runtime source alone went from 68,362 to 48,448 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.
+Counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,774 here. Runtime source alone went from 68,362 to 48,506 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.
