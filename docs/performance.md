@@ -125,6 +125,10 @@ A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 cons
 
 This isolates Python HTTP handling and local connection setup. It excludes TLS, inference, internet latency and screen capture. [The loopback regression](../tests/test_http_client_loops.py) checks connection reuse and blocks server cookies between calls. Once a terminal event is received the stream reader allows at most four trailing lines and a 20 ms timeout to recover a reusable connection. The first text chunk is still delivered immediately. A provider can close a socket or prevent reuse.
 
+### Gemini Live handoff
+
+A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty rotations after one warm-up measured the interval from acknowledgement to sending audio waiting for the new connection. A 100 ms polling loop took 93.2 ms at p50 and 93.6 ms at p95. An event fired on setup completion reduced this to 0.052 ms and 0.112 ms. This isolates local scheduling. Network delay, inference and speech recognition were excluded. Separate tests stop the session during teardown or setup and verify that waiting audio is discarded. The live capture path skips frames received during rotation.
+
 ### Waking a paused planner
 
 Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), the recovery wait now listens for frame delivery even when it has a 100 ms fallback timer for Stop. In 50 paired trials a second synthetic frame was pushed after 1, 3, …, 99 ms on the same Python event loop. From just before `push` to the waiting coroutine receiving that frame, median / nearest-rank p95 were 50.7 / 102.2 ms upstream and 0.115 / 0.764 ms here. Scheduler load can affect either result. The measurement excludes capture, decoding, recognition, planning and input. Ordinary waits without a poll already used notifications. [Tests](../tests/test_frame_wait_budget.py) check both wake-up paths and the deadline.

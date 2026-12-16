@@ -880,6 +880,83 @@ def test_live_ws_closed_includes_redacted_reason():
     assert "AIzaSySecretValue" not in msg
 
 
+@pytest.mark.parametrize("stop", [False, True])
+def test_live_rotation_holds_new_audio_until_setup_and_never_reopens_after_stop(stop):
+    async def run():
+        ready, release = asyncio.Event(), asyncio.Event()
+        first, second = AsyncMock(), AsyncMock()
+        first.__aenter__.return_value.recv.side_effect = [
+            json.dumps({"setupComplete": {}}),
+            json.dumps({"sessionResumptionUpdate": {"newHandle": "h1", "resumable": True}}),
+            json.dumps({"goAway": {"timeLeft": "30s"}}),
+        ]
+        socket = second.__aenter__.return_value
+
+        async def setup():
+            ready.set()
+            await release.wait()
+            return json.dumps({"setupComplete": {}})
+
+        socket.recv.side_effect = setup
+        provider = GeminiLiveProvider(api_key="k")
+        with patch("letitcook.providers.gemini_live.connect", side_effect=[first, second]):
+            async with provider.open_session() as session:
+                await session.recv_message()
+                await session.recv_message()
+                rotation = asyncio.create_task(session._rotate())
+                await ready.wait()
+                send = asyncio.create_task(session.send_audio(b"12"))
+                await asyncio.sleep(0)
+                pending = not send.done() and socket.send.await_count == 1
+                assert not await session.send_frame(FRAME_1280)
+                assert session.state.frames_sent == 0
+                if stop:
+                    await session.close()
+                release.set()
+                rotated, sent = await asyncio.gather(rotation, send, return_exceptions=True)
+                assert pending, "audio was sent before setupComplete"
+                if stop:
+                    assert rotated is False and isinstance(sent, ProviderError)
+                    assert session._ws is None and socket.send.await_count == 1
+                    assert session.state.audio_bytes_sent == 0
+                else:
+                    assert rotated is True and sent is None
+                    assert socket.send.await_count == 2 and session.state.audio_bytes_sent == 2
+                    assert "audio" in json.loads(socket.send.await_args.args[0])["realtimeInput"]
+                    assert await session.send_frame(FRAME_1440)
+                    assert session.state.frames_sent == 1 and socket.send.await_count == 3
+            assert first.__aexit__.await_count == second.__aexit__.await_count == 1
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_live_stop_during_rotation_prevents_redial():
+    async def run():
+        closing, finish = asyncio.Event(), asyncio.Event()
+        cm = AsyncMock()
+        cm.__aenter__.return_value.recv.return_value = json.dumps({"setupComplete": {}})
+
+        async def leave(*_):
+            closing.set()
+            await finish.wait()
+
+        cm.__aexit__.side_effect = leave
+        with patch("letitcook.providers.gemini_live.connect", return_value=cm) as dial:
+            async with GeminiLiveProvider(api_key="k").open_session() as session:
+                rotation = asyncio.create_task(session._rotate())
+                await closing.wait()
+                send = asyncio.create_task(session.send_audio(b"12"))
+                await asyncio.sleep(0)
+                await session.close()
+                with pytest.raises(ProviderError):
+                    await send
+                finish.set()
+                assert not await rotation and dial.call_count == 1
+                assert session.state.audio_bytes_sent == 0
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 def test_live_failed_goaway_rotation_closes_socket_and_raises():
     first, second = AsyncMock(), AsyncMock()
     first.__aenter__.return_value.recv.side_effect = [
