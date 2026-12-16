@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import first_choice, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
@@ -94,27 +94,39 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
-        async for ev in sse_json(
+        payload = self.payload(messages, images, max_tokens)
+        async for text in self._chunks(payload, tools):
+            self.timing.mark_token()
+            yield text
+        self.timing.mark_done()
+
+    async def _chunks(self, payload, tools):
+        async for delta, _ in self._deltas(payload):
+            if text := delta.get("content"):
+                yield text
+
+    async def _deltas(self, payload):
+        async for event in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=payload,
             timing=self.timing,
             base_url=self.base_url,
         ):
-            if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
-                if text:
-                    self.timing.mark_token()
-                    yield text
-            usage = ev.get("usage")
-            if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
-        self.timing.mark_done()
+            if "error" in event:
+                err = event["error"]
+                msg = err.get("message", "") if isinstance(err, dict) else err
+                raise ProviderError(f"{self.vendor} error: {redact_provider_text(str(msg), (self._key,))[:200]}")
+            self.timing.tokens(event.get("usage"), "prompt_tokens", "completion_tokens")
+            choice = first_choice(event.get("choices", []), self.vendor)
+            if choice is None:
+                continue
+            delta, finish = choice.get("delta", {}), choice.get("finish_reason")
+            if not isinstance(delta, dict) or not isinstance(delta.get("content"), (str, type(None))):
+                raise ProviderError(f"Invalid {self.vendor} delta")
+            if finish in ("length", "content_filter", "error"):
+                raise ProviderError(f"{self.vendor} reply was incomplete")
+            yield delta, finish
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

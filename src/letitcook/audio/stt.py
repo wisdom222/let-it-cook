@@ -120,15 +120,47 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 KEYLESS_VENDORS = {"openai-compatible"}
 
 
-class OpenAITranscription:
+class _RemoteTranscription:
+    def __init__(self, api_key, base_url):
+        self._key = api_key
+        self.base_url = base_url
+        self.last_ms = 0.0
+
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
+    async def _post(self, path, **kwargs):
+        t0 = time.perf_counter()
+        resp = await client(self.base_url).post(f"{self.base_url}/{path}", timeout=30.0, **kwargs)
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        if not resp.is_success:
+            reason = _safe_error_text(resp.content, 200, extra=(self._key,))
+            raise RuntimeError(f"STT HTTP {resp.status_code}: {reason}")
+        data = resp.json()
+        if not isinstance(data, dict) or "error" in data:
+            raise RuntimeError("Invalid transcription response")
+        return data
+
+    async def _upload(self, path, pcm, rate, **kwargs):
+        data = await self._post(
+            path,
+            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
+            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            **kwargs,
+        )
+        if not isinstance(data.get("text"), str):
+            raise RuntimeError("Invalid transcript")
+        return data["text"].strip()
+
+
+class OpenAITranscription(_RemoteTranscription):
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
-        self._key = api_key
-        self.base_url = base_url
+        super().__init__(api_key, base_url)
         self.language = normalize_language(language)
-        self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
     def form(self) -> dict[str, str]:
@@ -144,42 +176,24 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
-        t0 = time.perf_counter()
-        data = self.form()
-        self.last_request = data
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
-            data=data,
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
-            timeout=httpx.Timeout(30.0),
-        )
-        self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        self.last_request = self.form()
+        return await self._upload("audio/transcriptions", pcm, rate, data=self.last_request)
 
 
-class GeminiTranscription:
+class GeminiTranscription(_RemoteTranscription):
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
-        self._key = api_key
-        self.base_url = base_url
+        super().__init__(api_key, base_url)
         self.language = normalize_language(language)
-        self.last_ms = 0.0
 
     @property
     def prompt(self) -> str:
         if not self.language:
             return self._PROMPT
         return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
-
-    @property
-    def key_missing(self) -> bool:
-        return not self._key
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
@@ -197,22 +211,16 @@ class GeminiTranscription:
             ],
             "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
         }
-        t0 = time.perf_counter()
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/models/{self.model}:generateContent",
+        from ..providers.gemini import visible_parts
+
+        data = await self._post(
+            f"models/{self.model}:generateContent",
             headers={"x-goog-api-key": self._key, "content-type": "application/json"},
             json=payload,
-            timeout=httpx.Timeout(30.0),
         )
-        self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        parts = [
-            part.get("text", "")
-            for cand in resp.json().get("candidates", [])
-            for part in cand.get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
-        ]
+        parts = [part.get("text") for part in visible_parts(data)]
+        if not all(isinstance(text, str) for text in parts):
+            raise RuntimeError("Invalid Gemini transcript")
         return "".join(parts).strip()
 
 
@@ -345,20 +353,14 @@ def pcm_seconds(pcm: bytes, rate: int) -> float:
     return len(pcm) / (2 * rate) if rate > 0 else 0.0
 
 
-class DeepSeekTranscription:
+class DeepSeekTranscription(_RemoteTranscription):
     """The endpoint has no model field and detects the language itself."""
 
     MAX_SECONDS = 120.0  # DeepSeek's per-request audio cap
 
     def __init__(self, api_key: str | None, base_url: str):
+        super().__init__(api_key, base_url)
         self.name = "deepseek:asr"
-        self._key = api_key
-        self.base_url = base_url
-        self.last_ms = 0.0
-
-    @property
-    def key_missing(self) -> bool:
-        return not self._key
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
@@ -367,17 +369,7 @@ class DeepSeekTranscription:
         # error after leaving the Mac. (Push to talk can run past 2 minutes.)
         if (seconds := pcm_seconds(pcm, rate)) > self.MAX_SECONDS:
             raise AudioTooLong("DeepSeek", seconds, self.MAX_SECONDS)
-        t0 = time.perf_counter()
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/v1/tools/asr",
-            headers={"authorization": f"Bearer {self._key}"},
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
-            timeout=httpx.Timeout(30.0),
-        )
-        self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return await self._upload("v1/tools/asr", pcm, rate)
 
 
 class FakeSTT:

@@ -53,7 +53,7 @@ async def aclose_all() -> None:
         await _clients.pop(key)[1].aclose()
 
 
-def _safe_error_text(body: bytes, limit: int = 400) -> str:
+def _safe_error_text(body: bytes, limit: int = 400, *, extra=()) -> str:
     """Error message only, with credentials scrubbed. Drops account ids and
     other echoed fields; keeps the error code when the body has one."""
     text = body.decode("utf-8", "replace")
@@ -74,7 +74,26 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     except (ValueError, AttributeError):
         pass
     # Scrub before cutting, so a key is never left half-visible at the limit.
-    return redact_provider_text(text)[:limit]
+    return redact_provider_text(text, extra)[:limit]
+
+
+def first_choice(items, vendor: str) -> dict | None:
+    """Only one plan can drive a turn. Some servers omit every index."""
+    if not isinstance(items, list):
+        raise ProviderError(f"Invalid {vendor} alternatives")
+    indexed = False
+    first = None
+    for item in items:
+        if not isinstance(item, dict):
+            raise ProviderError(f"Invalid {vendor} alternative")
+        if "index" in item:
+            indexed = True
+            index = item["index"]
+            if type(index) is not int or index < 0:
+                raise ProviderError(f"Invalid {vendor} alternative index")
+            if index == 0 and first is None:
+                first = item
+    return first if indexed or not items else items[0]
 
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
@@ -106,7 +125,13 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            keys = [
+                v.removeprefix("Bearer ")
+                for k, v in headers.items()
+                if k.lower() in ("authorization", "x-api-key", "x-goog-api-key")
+            ]
+            detail = _safe_error_text(body, extra=keys)
+            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}")
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:

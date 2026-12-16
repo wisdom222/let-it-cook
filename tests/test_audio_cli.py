@@ -295,7 +295,21 @@ def test_gemini_stt_mocked(monkeypatch):
         seen["key"] = req.headers.get("x-goog-api-key")
         body = json.loads(req.content)
         seen["mime"] = body["contents"][0]["parts"][0]["inline_data"]["mime_type"]
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "open settings"}]}}]})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"index": 1, "content": {"parts": [{"text": "do something else"}]}},
+                    {
+                        "index": 0,
+                        "finishReason": "STOP",
+                        "content": {
+                            "parts": [{"text": "private", "thought": True}, {"text": "open "}, {"text": "settings"}]
+                        },
+                    },
+                ]
+            },
+        )
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -309,6 +323,31 @@ def test_gemini_stt_mocked(monkeypatch):
     assert seen["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
     assert seen["key"] == "test-key"
     assert seen["mime"] == "audio/wav"
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {"content": {"parts": [{"text": "click"}]}, "finishReason": "MAX_TOKENS"},
+        {"content": {"parts": [{"text": "click"}]}, "finishReason": "SAFETY"},
+        {"content": {"parts": [{"text": "click"}, {"functionCall": {}}]}},
+        {"content": {"parts": [{"text": 2}]}},
+        {"content": {"parts": [{"text": "click"}, None]}},
+    ],
+)
+def test_gemini_stt_never_submits_a_partial_transcript(monkeypatch, candidate):
+    import httpx
+    from letitcook.audio import stt
+
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"candidates": [candidate]}))
+        async with httpx.AsyncClient(transport=transport) as c:
+            monkeypatch.setattr(stt, "client", lambda _: c)
+            rec = stt.GeminiTranscription("demo", "stub", "https://example.invalid")
+            with pytest.raises(RuntimeError):
+                await rec.transcribe(tone(0.1), RATE)
+
+    asyncio.run(run())
 
 
 def _stt_capture(monkeypatch, spec, env=None):

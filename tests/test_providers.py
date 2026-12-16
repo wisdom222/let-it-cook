@@ -501,3 +501,48 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize("spec", ["ollama:vision", "deepseek:deepseek-flash", "openrouter:demo", "vercel:demo"])
+def test_chat_completions_never_mix_plans_or_emit_unsolicited_calls(mock, monkeypatch, spec):
+    def choice(index, text):
+        return {"index": index, "delta": {"content": text}}
+
+    cfg = cfg_with(monkeypatch, DEEPSEEK_API_KEY="stub", OPENROUTER_API_KEY="stub", AI_GATEWAY_API_KEY="stub")
+    p = get_provider(spec, cfg)
+    tool = {"index": 0, "function": {"name": "type", "arguments": '{"text":"not requested"}'}}
+    mock(
+        lambda _: sse(
+            [
+                {"choices": [choice(1, "other")], "usage": {"prompt_tokens": 17}},
+                {"choices": [choice(1, "other"), choice(0, "click 3 "), choice(0, "duplicate")]},
+                {"choices": [{"delta": {"content": "4\n"}}, {"delta": {"content": "press return\n"}}]},
+                {"choices": [{"delta": {"tool_calls": [tool]}}]},
+                {"choices": [], "usage": {"completion_tokens": 5}},
+            ]
+        )
+    )
+    assert collect(p) == ["click 3 ", "4\n"]
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (17, 5)
+    assert p.timing.first_token_at < p.timing.done_at
+
+
+@pytest.mark.parametrize(
+    "choices", [None, "oops", [1], [{"index": False}], [{"delta": 0}], [{"delta": {"content": []}}]]
+)
+def test_chat_completions_malformed_payload_is_not_a_command(mock, choices):
+    mock(lambda _: sse([{"choices": choices}]))
+    with pytest.raises(ProviderError):
+        collect(get_provider("ollama:vision"))
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_stream_does_not_reveal_unconfigured_key(mock, status):
+    from letitcook.providers.openai_compatible import OpenAICompatibleProvider
+
+    p = OpenAICompatibleProvider("demo", "opaque-private-credential", "https://example.invalid")
+    error = {"error": {"message": f"invalid {p._key}"}}
+    mock(lambda _: sse([error]) if status == 200 else httpx.Response(status, json=error))
+    with pytest.raises(ProviderError) as exc:
+        collect(p)
+    assert "invalid" in str(exc.value) and p._key not in str(exc.value)

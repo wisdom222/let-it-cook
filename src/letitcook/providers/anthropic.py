@@ -72,10 +72,9 @@ class AnthropicProvider:
                     self.timing.mark_token()
                     yield text
             elif kind == "message_start":
-                usage = ev.get("message", {}).get("usage", {})
-                self.timing.input_tokens = usage.get("input_tokens")
+                self.timing.tokens(ev.get("message", {}).get("usage"))
             elif kind == "message_delta":
-                self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+                self.timing.tokens(ev.get("usage"))
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":

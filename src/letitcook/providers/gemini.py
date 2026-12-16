@@ -6,7 +6,7 @@ import re
 from typing import AsyncIterator, Sequence
 
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import first_choice, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
@@ -71,6 +71,22 @@ def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
     return payload["generationConfig"].pop("thinkingConfig", None) is not None
 
 
+def visible_parts(event: dict):
+    """One answer shared by speech, text and computer use."""
+    candidate = first_choice(event.get("candidates", []), "Gemini")
+    if candidate is None:
+        return
+    if candidate.get("finishReason") not in (None, "STOP"):
+        raise ProviderError("Incomplete Gemini answer")
+    content = candidate.get("content", {})
+    parts = content.get("parts", []) if isinstance(content, dict) else None
+    if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+        raise ProviderError("Invalid Gemini content")
+    for part in parts:
+        if not part.get("thought"):
+            yield part
+
+
 class GeminiProvider:
     supports_images = True
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
@@ -100,27 +116,9 @@ class GeminiProvider:
                 detail = err.get("message") if "tools" not in payload else None
                 message = str(status) + (f": {detail}" if detail else "")
                 raise ProviderError("Gemini error: " + redact_provider_text(message, (self._key,))[:240])
-            usage = event.get("usageMetadata")
-            if isinstance(usage, dict):
-                if usage.get("promptTokenCount") is not None:
-                    self.timing.input_tokens = usage["promptTokenCount"]
-                if usage.get("candidatesTokenCount") is not None:
-                    self.timing.output_tokens = usage["candidatesTokenCount"]
-            # Alternatives are independent answers, never more steps of the same plan.
-            candidates = event.get("candidates", [])
-            if not isinstance(candidates, list) or not all(isinstance(c, dict) for c in candidates):
-                raise ProviderError("Invalid Gemini candidates")
-            for i, candidate in enumerate(candidates):
-                if candidate.get("index", i) != 0:
-                    continue
-                content = candidate.get("content", {})
-                parts = content.get("parts", []) if isinstance(content, dict) else None
-                if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
-                    raise ProviderError("Invalid Gemini content")
-                for part in parts:
-                    if not part.get("thought"):
-                        yield part
-                break
+            self.timing.tokens(event.get("usageMetadata"), "promptTokenCount", "candidatesTokenCount")
+            for part in visible_parts(event):
+                yield part
 
     async def _chunks(self, parts, images):
         async for part in parts:

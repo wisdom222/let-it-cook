@@ -17,7 +17,6 @@ from __future__ import annotations
 import importlib
 
 from ..config import Config, split_spec
-from ..providers import instantiate
 from .base import Answer, Decider, Question
 
 __all__ = ["get_decider", "Answer", "Decider", "Question", "DECIDERS"]
@@ -47,4 +46,4 @@ def get_decider(spec: str, config: Config | None = None) -> Decider:
         module = importlib.import_module(f"{__name__}.{mod_name}")
     except ModuleNotFoundError as exc:
         raise ValueError(f"decider {kind!r} is not available in this build ({exc.name})") from exc
-    return instantiate(module, "Decider", rest, config)
+    return module.create(rest, config)

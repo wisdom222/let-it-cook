@@ -92,6 +92,14 @@ class StreamTiming:
     input_tokens: int | None = None
     output_tokens: int | None = None
 
+    def tokens(self, usage, prompt="input_tokens", completion="output_tokens") -> None:
+        """Partial usage updates may arrive on separate events."""
+        if isinstance(usage, dict):
+            if type(n := usage.get(prompt)) is int and n >= 0:
+                self.input_tokens = n
+            if type(n := usage.get(completion)) is int and n >= 0:
+                self.output_tokens = n
+
     def mark_headers(self) -> None:
         if self.headers_at is None:
             self.headers_at = time.monotonic()

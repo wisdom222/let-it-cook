@@ -205,21 +205,78 @@ def test_vercel_errors_never_carry_the_key(offline, server, monkeypatch, caplog)
 
 
 def test_tool_call_lines_follow_the_declared_argument_order():
+    def spec(name, **props):
+        return [ToolSpec(name, "", {"properties": {k: {"type": kind} for k, kind in props.items()}})]
+
     assert tool_call_line("click", '{"y": 2, "x": 1}', [CLICK]) == "click 1 2"
-    assert tool_call_line("type", '{"text": "hi \\"you\\""}') == 'type "hi \\"you\\""'
-    assert tool_call_line("scroll", '{"x": 1.0, "y": 2, "dx": 0, "dy": -3}') == "scroll 1 2 0 -3"
-    assert tool_call_line("act", '{"line": "press cmd+t"}') == "press cmd+t"
-    assert tool_call_line("done", "not json") == "done"
+    assert tool_call_line("type", '{"text": "hi \\"you\\""}', spec("type", text="string")) == 'type "hi \\"you\\""'
+    scroll = spec("scroll", x="integer", y="integer", dx="integer", dy="integer")
+    assert tool_call_line("scroll", '{"x": 1.0, "y": 2, "dx": 0, "dy": -3}', scroll) == "scroll 1 2 0 -3"
+    assert tool_call_line("act", '{"line": "press cmd+t"}', spec("act", line="string")) == "press cmd+t"
+    assert tool_call_line("done", "{}", spec("done")) == "done"
+    with pytest.raises(ProviderError):
+        tool_call_line("done", "not json", spec("done"))
+    with pytest.raises(ProviderError):
+        tool_call_line("act", '{"line": "press cmd+t\\npress return"}', spec("act", line="string"))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "[]",
+        '{"x": 1}',
+        '{"line":"press return"}',
+        '{"x": 1.5, "y": 2}',
+        '{"x": false, "y": 2}',
+        '{"x": 1, "x": 2, "y": 2}',
+        '{"x": 1, "y": 2, "z":3}',
+        '{"x": NaN, "y": 2}',
+        '{"x":"1","y":2}',
+    ],
+)
+def test_vercel_click_rejects_ambiguous_arguments(bad):
+    with pytest.raises(ProviderError):
+        tool_call_line("click", bad, [CLICK])
+
+
+@pytest.mark.parametrize("defect", ["unknown", "partial", "fragment", "index", "arguments", "not a list"])
+def test_vercel_drops_the_entire_malformed_batch(monkeypatch, server, defect):
+    call = {"index": 0, "function": {"name": "click", "arguments": '{"x": 1, "y": 2}'}}
+    calls = [call, {**call, "index": 1}]
+    finish = "tool_calls"
+    if defect == "partial":
+        finish = "length"
+    elif defect == "unknown":
+        calls[1]["function"] = {"name": "done", "arguments": "{}"}
+    elif defect == "index":
+        calls[1]["index"] = True
+    elif defect == "fragment":
+        calls[1] = []
+    elif defect == "not a list":
+        calls = {}
+    else:
+        calls[1]["function"] = {"name": "click", "arguments": "private"}
+    event = {"choices": [{"delta": {"tool_calls": calls}, "finish_reason": finish}]}
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(event)
+    provider = get_provider("vercel:a/b", vercel_cfg(monkeypatch, server))
+
+    async def first():
+        return await anext(provider.stream([], tools=[CLICK]))
+
+    with pytest.raises(ProviderError) as exc:
+        asyncio.run(first())
+    assert "private" not in str(exc.value)
+    assert provider.timing.first_token_at is None
 
 
 def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monkeypatch, tmp_path, capsys):
     """Done check: `let-it-cook run --provider vercel:<model>` plans in dry run
-    through the fake gateway (tool call turn, then a text turn)."""
+    through the fake gateway. The planner requests text only. Ignore extra calls."""
     from test_voice_local import _fake_capture
 
     turns = iter(
         [
-            tool_call_events(args='{"x": 40, "y": 50}'),
+            ({"choices": [{"delta": {"content": "click 40 50\n"}}]}, *tool_call_events(args='{"x": 90, "y": 90}')[1:]),
             ({"choices": [{"delta": {"content": 'done "clicked Apply"\n'}}]},),
         ]
     )
@@ -247,6 +304,7 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     assert code == 0, out
     assert "dry-run" in out and "cmd 1.1  click 40 50" in out and "would post: mouse_move(40.5,50.5)" in out
     assert "result: done after 2 turn(s)" in out and "clicked Apply" in out
+    assert "click 90 90" not in out and "tools" not in server.requests[0]["body"]
     assert len(server.requests) == 2 and KEY not in out
     assert offline == []
 
