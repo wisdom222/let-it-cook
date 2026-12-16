@@ -764,21 +764,23 @@ class Session:
                     raise ValueError("routines unavailable")
                 self.routines = routines.catalog(d)
             case "memory.set":
+                previous = self.memory
                 if "text" in d:
                     text = d["text"]
                     if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS or len(d) != 1:
                         raise ValueError("invalid memory")
                     self.memory = text.strip()
                 elif self.owner:
-                    snapshot = Recall(d)
-                    if isinstance(self.memory, Recall) and self.memory.preferences != snapshot.preferences:
-                        self._history.clear()
-                    self.memory = snapshot
+                    self.memory = Recall(d)
                 else:
                     raise ValueError("memory snapshots require the built-in brain")
-                if not self.memory:
+                if not self.memory or (
+                    isinstance(previous, Recall)
+                    and isinstance(self.memory, Recall)
+                    and previous.preferences != self.memory.preferences
+                ):
                     self._history.clear()
-                    self._skip_history = self.current is not None  # a late result cannot undo a clear
+                    self._skip_history = self.current is not None  # a late result cannot undo a clear or correction
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":

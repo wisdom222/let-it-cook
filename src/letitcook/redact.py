@@ -14,7 +14,7 @@ import re
 import unicodedata
 
 _PRIVATE = re.compile(
-    r"\b(?:otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer "
+    r"\b(?:otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer\b"
     r"|do not remember|don['’]t remember|never remember|不要记住|不要記住|别记住|別記住"
     r"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞"
     r"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|sk-proj-|github_pat_|ghp_"
@@ -31,7 +31,7 @@ def retainable(text, *, guide_answer=False, secrets=None):
     # A Guide answer can describe where to type, but is never a dictation request.
     if not guide_answer and _DICTATION.search(normalized):
         return False
-    if _PRIVATE.search(normalized) or _BIDI.search(normalized):
+    if _PRIVATE.search(" ".join(normalized.split())) or _BIDI.search(normalized):
         return False
     return _scrub(normalized, secret_values() if secrets is None else secrets) == normalized
 

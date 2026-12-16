@@ -48,6 +48,15 @@ def test_emoji_and_private_records_are_independent():
     assert memory.select("再来一次", []) == ("", [])
 
 
+@pytest.mark.parametrize("text", ["My API    key", "Do   not remember Notes", "My verification   code"])
+def test_spacing_cannot_turn_a_private_request_into_personal_memory(text):
+    from letitcook.redact import retainable
+
+    assert not retainable(text)
+    assert not retainable(text.replace("  ", "\t"))
+    assert Recall(dict(preferences=[text], tasks=[])).preferences == []
+
+
 def test_private_turns_and_external_requests_cannot_enter_structured_recall():
     from types import SimpleNamespace
 
@@ -230,16 +239,18 @@ def test_index_checks_secrets_once_per_snapshot_and_never_reuses_them(monkeypatc
     assert len(checks) == 2
 
 
-def test_clearing_while_a_reply_is_in_flight_also_forgets_the_late_result(monkeypatch):
+@pytest.mark.parametrize("clear", [True, False])
+def test_clearing_or_correcting_while_a_reply_is_in_flight_forgets_the_late_result(monkeypatch, clear):
     monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: FakeProvider(script='done "ok"\n'))
 
     async def run():
         async with client() as (ws, session):
-            await send(ws, "memory.set", preferences=[], tasks=[])
+            await send(ws, "memory.set", preferences=["Reply in English"], tasks=[])
             await send(ws, "input.text.append", text="Explain calendar reminders")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(ws, "memory.set", text="")
-            await send(ws, "memory.set", preferences=[], tasks=[])
+            if clear:
+                await send(ws, "memory.set", text="")
+            await send(ws, "memory.set", preferences=[] if clear else ["以后用中文回答"], tasks=[])
             await ack(ws, c)
             await until(ws, "task.updated", state="done")
             assert session.history == []

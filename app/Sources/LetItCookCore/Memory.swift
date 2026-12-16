@@ -11,6 +11,8 @@ public final class MemoryStore {
         public var at: Date
         public var scope: String?
         public var id: String { "\(scope ?? "")|\(at.timeIntervalSince1970)|\(text)" }
+        public func expires(preference: Bool) -> Date { at.addingTimeInterval((preference ? 365 : 7) * 86400) }
+
         public init(text: String, at: Date, scope: String? = nil) {
             self.scope = scope
             self.text = text
@@ -57,8 +59,11 @@ public final class MemoryStore {
     public func load() -> Contents {
         guard let d = PrivateRecords.read(url, limit: 65_536),
               var saved = try? JSONDecoder.memory.decode(Contents.self, from: d), saved.version == 1 else { return Contents() }
-        saved.tasks = Array(saved.tasks.prefix(Self.maxTasks))
-        saved.preferences = Array(saved.preferences.prefix(Self.maxPreferences))
+        // Only canonical, validated text enters the store, including after a
+        // restart with a file written by an older version.
+        func valid(_ e: Entry) -> Bool { Self.clean(e.text) == e.text }
+        saved.tasks = saved.tasks.prefix(Self.maxTasks).filter(valid)
+        saved.preferences = saved.preferences.prefix(Self.maxPreferences).filter(valid)
         return saved
     }
 
@@ -66,20 +71,29 @@ public final class MemoryStore {
     /// known, single-valued preference in the same sharing scope.
     public func record(task: String, scope: String? = nil, at now: Date = Date()) throws {
         guard let t = Self.clean(task) else { return }
-        var next = contents
-        let p = Self.statedPreference(in: t).flatMap(Self.clean)
-        if let p {
-            let slot = Self.slot(p)
-            next.preferences.removeAll {
-                $0.scope == scope && ($0.text.caseInsensitiveCompare(p) == .orderedSame || slot != nil && Self.slot($0.text) == slot)
-            }
-            next.preferences.insert(Entry(text: p, at: now, scope: scope), at: 0)
-            next.preferences = Array(next.preferences.prefix(Self.maxPreferences))
-        } else {
-            next.tasks.removeAll { $0.scope == scope && $0.text.caseInsensitiveCompare(t) == .orderedSame }
-            next.tasks.insert(Entry(text: t, at: now, scope: scope), at: 0)
-            next.tasks = Array(next.tasks.prefix(Self.maxTasks))
+        if let preference = Self.statedPreference(in: t) {
+            guard task.unicodeScalars.count <= Self.maxEntryChars else { return }
+            return try addPreference(preference, scope: scope, at: now)
         }
+        var next = contents
+        next.tasks.removeAll { $0.scope == scope && $0.text.caseInsensitiveCompare(t) == .orderedSame }
+        next.tasks.insert(Entry(text: t, at: now, scope: scope), at: 0)
+        next.tasks = Array(next.tasks.prefix(Self.maxTasks))
+        try save(next)
+    }
+
+    /// Direct edits never start a task, require a connection or silently truncate.
+    public func addPreference(_ text: String, scope: String? = nil, at now: Date = Date()) throws {
+        guard text.unicodeScalars.count <= Self.maxEntryChars, let p = Self.clean(text) else {
+            throw MemoryError.invalidPreference
+        }
+        let slot = Self.slot(p)
+        var next = contents
+        next.preferences.removeAll {
+            $0.scope == scope && ($0.text.caseInsensitiveCompare(p) == .orderedSame || slot != nil && Self.slot($0.text) == slot)
+        }
+        next.preferences.insert(Entry(text: p, at: now, scope: scope), at: 0)
+        next.preferences = Array(next.preferences.prefix(Self.maxPreferences))
         try save(next)
     }
 
@@ -122,18 +136,19 @@ public final class MemoryStore {
     public func snapshot(scope: String? = nil, at now: Date = Date()) -> Snapshot {
         var remaining = Self.maxContextChars
         var expires = [Int]()
-        func take(_ entries: [Entry], days: Double) -> [String] {
+        func take(_ entries: [Entry], preference: Bool) -> [String] {
             entries.compactMap { e in
-                let end = e.at.addingTimeInterval(days * 86400)
-                guard e.scope == scope, e.at <= now && now < end, let line = Self.clean(e.text),
-                      line.unicodeScalars.count <= remaining else { return nil }
-                remaining -= line.unicodeScalars.count
+                let end = e.expires(preference: preference)
+                guard e.scope == scope, e.at <= now && now < end else { return nil }
+                let length = e.text.unicodeScalars.count
+                guard length <= remaining else { return nil }
+                remaining -= length
                 expires.append(Int(end.timeIntervalSince1970))
-                return line
+                return e.text
             }
         }
-        let preferences = take(contents.preferences, days: 365)
-        let tasks = take(contents.tasks, days: 7)
+        let preferences = take(contents.preferences, preference: true)
+        let tasks = take(contents.tasks, preference: false)
         return Snapshot(preferences: preferences, tasks: tasks, expires: expires)
     }
 
@@ -151,24 +166,35 @@ public final class MemoryStore {
         return prefixes.contains(where: lower.hasPrefix) || slot(t) != nil ? t : nil
     }
 
+    private static let privateTerms = try? NSRegularExpression(pattern:
+        #"\b(type|paste|dictate|otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer\b"#
+        + #"|do not remember|don['’]t remember|never remember|不要记住|不要記住|别记住|別記住"#
+        + #"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|输入|粘贴|听写"#
+        + #"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞|輸入|貼上|聽寫"#
+        + #"|sk-proj-|github_pat_|ghp_|(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#)
+
     /// Suppress the whole request before truncation. Removing just the key
     /// could leave a misleading preference, or the rest of a dictated secret.
     public static func isPrivate(_ text: String) -> Bool {
         let lower = text.precomposedStringWithCompatibilityMapping.lowercased()
-        if ["password", "passcode", "passphrase", "api key", "api-key", "api_key", "apikey", "secret", "token", "bearer ", "verification code",
-            "密码", "验证码", "口令", "密钥", "令牌", "银行卡", "身份证", "私钥", "助记词", "输入", "粘贴", "听写",
-            "密碼", "驗證碼", "金鑰", "密鑰", "權杖", "銀行卡", "身分證", "私鑰", "助記詞", "輸入", "貼上", "聽寫",
-            "do not remember", "don't remember", "don’t remember", "never remember", "不要记住", "不要記住", "别记住", "別記住",
-            "sk-proj-", "github_pat_", "ghp_"].contains(where: lower.contains) { return true }
-        if lower.range(of: #"\b(type|paste|dictate|otp|pin)\b|(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#, options: .regularExpression) != nil { return true }
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let privateTerms, privateTerms.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) == nil else { return true }
         return lower.split(whereSeparator: \.isWhitespace).contains { looksSecret(String($0)) }
     }
 
     static func clean(_ text: String) -> String? {
         guard !isPrivate(text) else { return nil }
         let t = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !t.isEmpty, !t.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.properties.isBidiControl }) else { return nil }
-        return t.prefixScalars(maxEntryChars)
+        // Match the local service's printable-text check, preserving joined emoji.
+        guard !t.isEmpty, t.unicodeScalars.allSatisfy({ scalar in
+            switch scalar.properties.generalCategory {
+            case .format: return scalar.value == 0x200D
+            case .control, .privateUse, .unassigned, .surrogate: return false
+            default: return true
+            }
+        }) else { return nil }
+        let line = t.prefixScalars(maxEntryChars)
+        return line == t || !isPrivate(line) ? line : nil
     }
 
     static func looksSecret(_ w: String) -> Bool {
@@ -181,7 +207,7 @@ public final class MemoryStore {
     }
 }
 
-public enum MemoryError: Error, Equatable { case folderNotPrivate, writeFailed }
+public enum MemoryError: Error, Equatable { case folderNotPrivate, writeFailed, invalidPreference }
 
 /// Shared by personal memory and task history. Only accept regular, owner-only
 /// files. Publish a private temporary file atomically, even on the first save.

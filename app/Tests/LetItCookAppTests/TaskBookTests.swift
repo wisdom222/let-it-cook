@@ -7,6 +7,31 @@ private func step(_ id: String, _ line: String) -> Step {
     Step(id: id, line: line, text: line, status: .done)
 }
 
+@MainActor @Test func addingPreferencesLocallyNeverStartsATaskOrFallsBackToScreen() throws {
+    let suite = "io.github.wisdom222.let-it-cook.preference-test.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let state = AppState(store: defaults, memory: MemoryStore(directory: dir))
+    let before = state.tasks
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Jo", scope: nil) }
+    state.companion.memoryEnabled = true
+    state.captureMode = .app
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Jo", scope: nil) }
+    state.privateApp = "Mail"
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Jo", scope: "Notes") }
+    try state.addPreference("Call me Jo", scope: state.memoryScope)
+    state.captureMode = .screen
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Jo", scope: "Mail") }
+    try state.addPreference("离线查看日历", scope: state.memoryScope)
+    #expect(state.memory.snapshot().preferences == ["离线查看日历"])
+    #expect(state.memory.snapshot(scope: "Mail").preferences == ["Call me Jo"])
+    #expect(state.session == nil && state.tasks == before && state.memory.contents.tasks.isEmpty)
+}
+
 @Test func aRestartedBrainStartsANewRecordForTheSameTaskID() {
     var tasks: [TaskRecord] = []
     let first = Date(timeIntervalSince1970: 1000)

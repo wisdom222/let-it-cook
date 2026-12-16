@@ -1272,6 +1272,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    var memoryScope: String? { captureMode == .app ? sharedApp : nil }
+
+    func addPreference(_ text: String, scope: String?) throws {
+        guard companion.memoryEnabled, scope == memoryScope, captureMode == .screen || scope != nil else {
+            throw MemoryError.invalidPreference
+        }
+        try memory.addPreference(text, scope: scope)
+        sendMemory()
+        objectWillChange.send()
+    }
+
     func clearMemory(_ entry: MemoryStore.Entry? = nil) {
         do {
             if let entry { try memory.forget(entry) } else { try memory.clear() }

@@ -437,10 +437,15 @@ struct SettingsView: View {
 
     var memoryContents: MemoryStore.Contents { state.memory.contents }
 
-    func memoryRow(_ entry: MemoryStore.Entry, _ kind: String) -> some View {
-        LabeledContent("\(kind) · \(entry.scope ?? "Screen")") {
-            Text(entry.text).font(T.callout).lineLimit(2).textSelection(.enabled)
-                .help("Saved \(entry.at.formatted(date: .abbreviated, time: .shortened))")
+    func memoryRow(_ entry: MemoryStore.Entry, preference: Bool) -> some View {
+        let end = entry.expires(preference: preference)
+        let date = end.formatted(date: .abbreviated, time: .omitted)
+        return LabeledContent("\(preference ? "Preference" : "Task") · \(entry.scope ?? "Screen")") {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(entry.text).font(T.callout).foregroundStyle(P.ink).lineLimit(2).textSelection(.enabled)
+                    .help("\(entry.text)\nSaved \(entry.at.formatted(date: .abbreviated, time: .shortened))")
+                Text(end <= Date() ? "Expired \(date)" : "Expires \(date)").font(T.caption).foregroundStyle(P.ink3)
+            }
             Button {
                 state.clearMemory(entry)
             } label: { Image(systemName: "trash") }
@@ -461,16 +466,23 @@ struct SettingsView: View {
                 .disabled(state.current != nil || state.live || state.listening)
             Text("Private mode compares completed runs from the last 30 days. Review the steps and text before each repeat. Turning this off removes saved plans.")
                 .font(T.callout).foregroundStyle(P.ink2)
+            if state.companion.memoryEnabled {
+                if state.captureMode == .app && state.memoryScope == nil {
+                    Text("Choose an app in Private mode to add a preference.").font(T.callout)
+                } else {
+                    PreferenceField(state: state, scope: state.memoryScope).id(state.memoryScope)
+                }
+            }
             if memoryContents.isEmpty {
                 Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
             } else {
-                ForEach(memoryContents.preferences) { entry in memoryRow(entry, "Preference") }
-                ForEach(memoryContents.tasks) { entry in memoryRow(entry, "Task") }
+                ForEach(memoryContents.preferences) { entry in memoryRow(entry, preference: true) }
+                ForEach(memoryContents.tasks) { entry in memoryRow(entry, preference: false) }
             }
             Button("Clear memory") {
                 state.clearMemory()
             }
-            .disabled(memoryContents.isEmpty)
+            .disabled(memoryContents.isEmpty && !FileManager.default.fileExists(atPath: state.memory.url.path))
         }
     }
 
@@ -541,6 +553,36 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct PreferenceField: View {
+    let state: AppState
+    let scope: String?
+    @ViewState private var text = ""
+    @ViewState private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("New preference for \(scope ?? "Screen")").font(T.body)
+            HStack {
+                TextField("Preference", text: $text, prompt: Text("For example, “Reply in English”"))
+                    .labelsHidden().textFieldStyle(.roundedBorder)
+                    .onChange(of: text) { error = nil }
+                Button("Save") {
+                    do {
+                        try state.addPreference(text, scope: scope)
+                        text = ""
+                    } catch MemoryError.invalidPreference {
+                        error = "Use up to 200 characters. Leave out private details and dictation."
+                    } catch {
+                        self.error = "Could not save. Check the permissions of ~/.letitcook."
+                    }
+                }
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let error { Text(error).font(T.callout).foregroundStyle(.red) }
         }
     }
 }

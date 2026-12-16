@@ -238,6 +238,52 @@ import Testing
 }
 
 extension CompanionTests {
+    @Test func diskReloadAndWritesFilterBeforeMakingSnapshots() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let store = MemoryStore(directory: dir)
+        try store.record(task: "Call me Lin")
+        try store.record(task: "Call me " + String(repeating: "y", count: 210))
+        try store.record(task: "Show the API     key")
+        try store.record(task: "Do    not\tremember this")
+        #expect(store.snapshot().preferences == ["Call me Lin"])
+        #expect(store.snapshot().tasks.isEmpty)
+        // Simulate a file produced by an older version.
+        var saved = store.contents
+        saved.preferences.append(.init(text: "My password", at: Date()))
+        saved.tasks = ["Open Calendar", "Call me  twice", "请输入", "API    key", String(repeating: "t", count: 201)]
+            .map { .init(text: $0, at: Date()) }
+        try PrivateRecords.write(JSONEncoder.memory.encode(saved), to: store.url)
+        let reopened = MemoryStore(directory: dir)
+        #expect(reopened.contents.preferences.map(\.text) == ["Call me Lin"])
+        #expect(reopened.snapshot().preferences == ["Call me Lin"])
+        #expect(reopened.snapshot().tasks == ["Open Calendar"])
+        try reopened.clear()
+        #expect(!FileManager.default.fileExists(atPath: store.url.path))
+    }
+
+    @Test func explicitPreferencesNeverTruncateOrCreateTasks() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let store = MemoryStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try store.addPreference("  Morning  calendar on weekdays  ", at: now)
+        try store.addPreference("Reply in English", scope: "Mail", at: now)
+        try store.addPreference("請用中文回答", scope: "Mail", at: now)
+        try store.addPreference("Call me 👩‍💻", scope: "Notes", at: now)
+        for text in ["", "  ", "password", "API key", "请不要记住", "請貼上", "hide\u{200B}this", "\u{E000}", String(repeating: "张", count: 201)] {
+            #expect(throws: MemoryError.invalidPreference) { try store.addPreference(text, scope: "Mail") }
+        }
+        let reopened = MemoryStore(directory: dir)
+        #expect(reopened.contents.tasks.isEmpty)
+        #expect(reopened.snapshot(at: now).preferences == ["Morning calendar on weekdays"])
+        #expect(reopened.snapshot(scope: "Mail", at: now).preferences == ["請用中文回答"])
+        #expect(reopened.snapshot(scope: "Notes", at: now).preferences == ["Call me 👩‍💻"])
+        let first = try #require(reopened.contents.preferences.first { $0.scope == "Mail" })
+        #expect(reopened.snapshot(scope: "Mail", at: first.expires(preference: true)).isEmpty)
+        #expect(reopened.snapshot(scope: "Mail", at: first.expires(preference: false)).preferences.count == 1)
+    }
+
     @Test func preferencesReplaceOnlyTheirOwnSlotAndSharingScope() throws {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }

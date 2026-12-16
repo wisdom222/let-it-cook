@@ -92,6 +92,20 @@ Across all queries, raw memory text averaged 16.2 bytes compared with 289 bytes 
 
 A warm index refresh peaked at 7,260 bytes of traced Python allocations on a run with an isolated environment. Each refresh reads the configured secret values once for filtering and discards them after the batch. System proxy settings and environment size can affect refresh cost. These figures exclude startup, disk, wire transfer, model calls, speech and the process's overall memory footprint.
 
+### Preparing the scoped snapshot on macOS
+
+A separate Swift 6.4.4 release-mode test compared the memory store at commit 57a205f with validation on write and reload. Each store held the same 12 preferences and 12 tasks in one scope. Half the entries were in Chinese. The test alternated the order of the two implementations inside one process, discarded ten warm-up pairs per case and compared sorted JSON before and after the writes. The initial 1,293 bytes and the two subsequent snapshots matched exactly. Synthetic data and temporary private directories were used throughout.
+
+| Operation | Pairs | Earlier p50 / p95 µs | Revised p50 / p95 µs |
+|---|---:|---:|---:|
+| Select by scope, expiry and budget | 1,000 | 2,278 / 3,505 | 2.7 / 4.9 |
+| Select and encode sorted JSON | 500 | 3,093 / 6,080 | 20 / 58 |
+| Reopen and read from disk | 200 | 218 / 531 | 579 / 1,201 |
+| Update a task on disk and encode | 200 | 4,416 / 6,802 | 685 / 1,430 |
+| Update a preference on disk and encode | 200 | 2,913 / 4,172 | 375 / 727 |
+
+Opening the file now costs about 0.36 ms more at the median because the Mac checks stored text at load time. Later writes validate the new text. Preparing each snapshot no longer repeats those checks across 24 records. The local service separately checks the received text. These figures cover only the Swift store, excluding transport, service work and model calls. Filesystem and CPU load affect the timings.
+
 ## Size
 
 The Apple silicon image uses CPython 3.13.18. Sizes exclude speech weights. Signing and compression affect the final size.
