@@ -1,0 +1,8 @@
+{
+  "about": "Models that passed the Let it Cook benchmark (item 395). let-it-cook models marks them 'tested with Let it Cook'. Add an id only after it passes the benchmark.",
+  "updated": "2026-12-15",
+  "models": {
+    "openrouter": [],
+    "vercel": []
+  }
+}

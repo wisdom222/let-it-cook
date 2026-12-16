@@ -1,0 +1,62 @@
+# Let it Cook
+
+A macOS voice-controlled computer-use agent.
+
+Point at something on your Mac, hold the talk shortcut and say what you want. Let it Cook can explain the screen, highlight a control or carry out a task. You can follow each step in the menu bar and stop with **Esc twice**.
+
+## Try it on your Mac
+
+Use macOS 14 or later, Swift 6 (Xcode or Command Line Tools) and [uv](https://docs.astral.sh/uv/) or Python 3.11+. Python 3.12 or 3.13 includes support for downloadable speech models.
+
+```sh
+git clone https://github.com/wisdom222/let-it-cook.git
+cd let-it-cook
+make install
+make open
+```
+
+The build puts `Let it Cook.app` in `app/build/`, creates a Python environment in `.venv/` and records its location in `~/Library/Application Support/Let it Cook/brain.json`. Keep the checkout in place. A developer build uses an ad-hoc signature. Rebuilding can reset macOS permissions.
+
+1. Pick **Demo** for a scripted dry run without a model account. Review what the app will share before connecting. macOS controls access to the screen, Accessibility and the microphone separately.
+2. For real tasks, choose a model in **Settings → Models**. Options include a local Ollama vision model, a signed-in Codex CLI and API providers. API use can cost money. The app stores keys in macOS Keychain.
+3. For speech, choose a transcription service or download a model in **Settings → Voice**. For Chinese, try Whisper Small or Whisper Turbo and select Chinese. Local transcription keeps push-to-talk audio on the Mac. A remote planner can still receive the transcript and screen context.
+4. In **Settings → Privacy**, choose **Private mode** to share just one app. The default capture setting covers the display. Use a test window for your first task.
+
+## Use it
+
+| Shortcut or control | What happens |
+|---|---|
+| Hold ⌃Space | Speak, then release to submit. The default moves to ⌃⇧Space if macOS uses ⌃Space for input sources. |
+| ⇧⌘Space | Open the command box. With selection preview enabled, review the selected text before asking about it. |
+| Esc | Clear drawings. Press twice to stop the current task. |
+| `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
+| History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
+
+Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For text entry with a Chinese command, delimit the words to type, for example “在搜索框输入‘天气’，然后点击搜索按钮。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
+
+**Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
+
+## What is remembered
+
+- **Memory** is off on first launch. When enabled, the built-in service can send relevant recent requests and stated preferences to your chosen planner. Review or delete entries in **Settings → Privacy**.
+- **Repeated steps** is a separate opt-in. History can suggest a sequence you completed successfully at least twice in the same app and mode. Review the actual steps and confirm each attempt. If a required control changes, the run stops.
+- **History** stores local task titles, notes and timing separately. Input actions omit their text. Treat titles, workflow labels and notes as sensitive. Clearing history and clearing personal memory are separate actions.
+- **Selection questions** use a read-only path. Web search sends the query you approve. Neither path adds material to personal memory or turns an answer into a computer action.
+
+See [Privacy and safety](SECURITY.md), [architecture and research notes](docs/design.md), [measurements](docs/performance.md) and the [wire protocol](protocol/README.md).
+
+## Build and test
+
+```sh
+make venv            # development dependencies
+make check           # repository checks, Python and Swift tests
+make bench           # synthetic speech tasks and local memory retrieval
+make dmg             # build and verify an Apple silicon disk image
+make upstream-review # compare the reviewed upstream revision with main
+```
+
+The disk image bundles Python. Speech weights are downloaded separately when selected. A local image is ad-hoc signed unless release credentials are configured. It has no Apple notarization by default. See [Contributing](CONTRIBUTING.md) for build details.
+
+## License
+
+[MIT](LICENSE). This project includes software from [Freefall](https://github.com/walidboulanouar/freefall), copyright © 2026 Freefall contributors. The original copyright and permission notice are retained in the source and app bundle.

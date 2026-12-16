@@ -1,0 +1,31 @@
+# Performance and footprint
+
+Measured on an Apple M5 Mac, Darwin 25.6.0, Python 3.12.14. Baseline [Freefall 9f629e4](https://github.com/walidboulanouar/freefall/tree/9f629e494186bab87a19731037c3d03981a15d91). The comparisons below describe a development snapshot of Let it Cook 0.1.0. The suites use synthetic data and no real accounts.
+
+## From speech to completion
+
+Run `make bench RUNS=8 SEED=23`. For the baseline, run `python scripts/bench_speed.py --label upstream --runs 8 --seed 23` from that revision with its `src` on `PYTHONPATH`. Both runs use the same recorded speech fixtures, voice endpoint detector, simulated Mac application, 300 ms transcription delay, 1,200 ms planner first-token delay, 400 ms safety decision and 15% jitter. The simulation exercises the actual session, planner dispatch, safety checks and acknowledgements. It cannot measure live speech recognition quality, cloud model accuracy or real app responsiveness.
+
+| Scenario | Baseline p50 / p95 ms | Let it Cook p50 / p95 ms | Planner calls per request, before → after | Successful runs, before → after |
+|---|---:|---:|---:|---:|
+| Type a query and press Search | 3056 / 3237 | 1396 / 1658 | 1 → 0 | 8/8 → 8/8 |
+| Click Search | 2979 / 2982 | 1224 / 1265 | 1 → 0 | 8/8 → 8/8 |
+| Answer a question | 2450 / 2605 | 2460 / 2669 | 1 → 1 | 8/8 → 8/8 |
+| Scroll down | 872 / 888 | 874 / 892 | 0 → 0 | 8/8 → 8/8 |
+| Find in a non-browser fixture | 4044 / 4137 | 4054 / 4141 | 1 → 1 | 8/8 → 8/8 |
+
+Median completion was 2.19× faster for search and 2.43× faster for the button. The other timings are close to baseline. The two direct paths each reduced model-bound frames from four to one. The safety decision still sees a frame in this setup.
+
+For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
+
+## Local recall
+
+`make bench-memory` builds a bilingual index with six preferences and six tasks. Nineteen synthetic questions have 12 expected hits and seven expected misses. The sample returned all 12, with zero additional records. Across all questions, raw memory text averaged 20.2 bytes compared to 289 bytes when sending the whole sample. That comparison excludes prompt framing, prior conversation and the rest of the request. The saving in total model tokens depends on the task.
+
+Index construction peaked at about 14 KB of traced Python allocations. Across 10,000 lookups, p50 was 4.0 µs and p95 was 4.6 µs. Only in-memory selection is timed. Neither the process footprint nor file I/O, wire transfer, model calls or speech is included. These cases are small regression examples. Additional languages, paraphrases and ambiguous continuations need broader evaluation.
+
+## Size
+
+The development build uses an Apple silicon CPython 3.13.18 runtime. The measured image shrank from 128,216,375 to 92,811,578 bytes, about 28%. Installed app sizes were approximately 323 and 249 MiB on the same volume. Code signing and compression change exact sizes. Speech weights are separate. The bundle excludes third-party test suites, retains license files and checks imports at build time.
+
+Counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,641 here. Runtime source alone went from 68,362 to 48,448 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.

@@ -1,0 +1,56 @@
+# Design notes
+
+## The Mac owns the interaction
+
+The [Swift app](../app/Sources/LetItCookApp) owns onboarding, consent, shortcuts, Keychain and history. [LetItCookClient](../app/Sources/LetItCookClient) handles ScreenCaptureKit, Accessibility, audio, overlays and input. [LetItCookCore](../app/Sources/LetItCookCore) holds the wire types, geometry, command parser and local policies. The [Python service](../src/letitcook) handles speech recognition, planning, step checks and model adapters. Bundled sessions authenticate both ends before sharing data.
+
+A spoken request goes through a short sequence.
+
+1. At push-to-talk, bind the pointer to an eligible window and display. Recheck the target on release. A point belongs to one utterance. The visual marker can switch sides near edges and accounts for displays with negative origins.
+2. Convert speech to text. [Direct commands](../src/letitcook/instant.py) handle exact, constrained requests. Named controls must be visible, enabled and unambiguous. A two-step search waits for a new accessibility table with the exact typed value before pressing Search. A changed value, stale target or uncertain result stops submission.
+3. For broader requests, prepare a limited context for the configured planner. Route actions through the same [safety checks](../src/letitcook/safety/gate.py) and client permissions. Confirmations remain interactive. Never infer acceptance from a model answer or an image of the confirmation button.
+4. Show feedback near the point. System speech provides spoken ranges. For streamed audio, the amount played drives an estimate of caption progress. Break text on grapheme boundaries and page it to fit. Stop and interruption clear old captions.
+
+Selection questions and source lookup have their own paths. A selection requires deliberate preview and submission. Only a plain answer is displayed, even when the text resembles a command. Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
+
+## Personal memory and agent experience
+
+The two features have separate controls. Both start off.
+
+| Question | Personal memory | Reusable procedure |
+|---|---|---|
+| What is the evidence? | The user started a request or stated a preference. | Independent successful tasks in the same app and mode, with the same semantic steps. |
+| What is stored? | Short text, sharing scope and time. | Request, target, control labels and roles, actions and a reference to the word used for a search. |
+| How is it retrieved? | First filter by scope and age, then match the current request. | Check recent evidence in History and resolve each control against the live app. |
+| What invalidates it? | A correction to a known preference, expiry, removal or a scope change. | A failed run, changed sequence, missing target, ambiguous control, stale evidence or disabling suggestions. |
+| What can it authorize? | Nothing. Retrieved text is untrusted context. | A reviewed, confirmed attempt. Each step still goes through normal checks. |
+
+**Retain.** [MemoryStore](../app/Sources/LetItCookCore/Memory.swift) accepts user-started requests outside the first-run exercise. It separates stated preferences from ordinary requests. A new name, language or appearance preference replaces the prior value in the same scope. Private mode uses the chosen app's name as the storage scope. The running capture also checks process identity. Different profiles inside one app share the same named scope. For stricter separation, leave memory off.
+
+**Recall.** On the Mac, discard out-of-scope, future and expired entries from the snapshot. Preferences are eligible for 365 days and recent tasks for seven days. Each collection holds at most 12 records of 200 Unicode scalars each. A snapshot has a combined 1,500-scalar limit. The [local index](../src/letitcook/server/recall.py) uses words and overlapping Chinese character pairs. It ranks matches by topic, type and recency. At most three stored entries and two relevant earlier user turns reach the normal planner. A language preference can apply across topics. A name requires a name-related question. There is no vector database, embedding service or extra model call. Lexical matching can miss paraphrases and can misread words with multiple meanings.
+
+**Learn from outcomes.** A verified sequence is a compact description of what worked. [Recording](../src/letitcook/tasks/routines.py) extracts steps from observed actions. [History](../app/Sources/LetItCookApp/HistoryView.swift) looks for at least two matching successes in 30 days. It displays the target, count, controls and resolved text. Replays do not add supporting evidence. No hidden model reasoning is collected. This version learns from tasks the user requests through the app. It does not record unrelated desktop activity.
+
+**Reuse.** The user can try the steps in Dry-run or confirm them in the original acting mode. The service consumes the reviewed plan once. [Strict replay](../src/letitcook/server/routines.py) stops on a mismatch. It cannot silently improvise the next step. Erasing saved history removes the supporting records. Turning off suggestions forgets candidate plans.
+
+## Research and licenses
+
+The Mac and Python implementation incorporates MIT-licensed [Freefall](https://github.com/walidboulanouar/freefall/tree/9f629e494186bab87a19731037c3d03981a15d91). See [LICENSE](../LICENSE). The following projects informed design choices. No source, assets or runtime services from these five projects are bundled.
+
+| Reference and snapshot | What informed the design |
+|---|---|
+| [MacScreenCompanion](https://github.com/pradyut-das/MacScreenCompanion/tree/f33d1b8c5e036945365c61e310d10d985f5afdb9), MIT | A small indicator follows the user's intended point. Keep screen coordinates tied to a single request. |
+| [Samuel](https://github.com/sambuild04/screen-voice-agent/tree/895a18e01c6133dd9eef1f8525da9fb200d58542), MIT | Short, readable captions reveal speech as it plays. Keep the completed answer available for reading. |
+| [Thuki](https://github.com/quiet-node/thuki/tree/f3577592ea832bd46b4ae69a15661dcedce6faaf), Apache 2.0 | Preview a selection at the cursor. Separate asking about it from sending a search query. Show clickable source links beside the answer. |
+| [Screenpipe](https://github.com/screenpipe/screenpipe/tree/6b8ed40d3a106ab21e449560e02d3ab6fe1fed40), Screenpipe Commercial License | The general design question was how to verify repeated work. Let it Cook derives suggestions from its own task acknowledgements and review UI. |
+| [Hindsight](https://github.com/hindsightai/hindsight), MIT, Vectorize AI, Inc. | Distinguish observed events, personal facts and reusable conclusions. Prepare small summaries from evidence and give retrieval a budget. The reviewed main ZIP contains no Git metadata, so its exact revision is unknown. |
+
+### Hindsight
+
+The [retain](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs/developer/retain.md), [recall](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs/developer/retrieval.md) and [reflect](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs/developer/reflect.mdx) split gives each operation a different cost budget. A memory bank sets a boundary. Observations consolidate related evidence. A [mental model](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs/developer/mental-models.mdx) can put a frequently requested synthesis on the write path, with freshness checked before reuse.
+
+That architecture supports semantic, keyword, graph and temporal retrieval with result fusion. Running a database and model-based extraction, ranking and reflection would add substantial work for a menu-bar app holding a few records. The Mac uses separate scopes, small indexes and explicit evidence checks. If paraphrase failures justify a larger approach, first test it against bilingual examples, false recalls, memory use, cold startup and p95 latency. Measure on the target Mac. Server documentation and local microbenchmarks measure different operations.
+
+### Screenpipe
+
+The reviewed [license, section 5](https://github.com/screenpipe/screenpipe/blob/6b8ed40d3a106ab21e449560e02d3ab6fe1fed40/LICENSE.md) restricts integration, distribution, hosting and use of the licensed work to build competing products without a commercial license. There is no Screenpipe integration. Its [privacy description](https://github.com/screenpipe/screenpipe/blob/6b8ed40d3a106ab21e449560e02d3ab6fe1fed40/README.md#privacy-and-security) describes local storage of captured frames, audio, transcripts and the search index by default. Cloud AI, transcription, sync, exports, integrations and managed team storage have distinct external paths. The reviewed version describes PostHog analytics on by default and Sentry diagnostics with telemetry. Let it Cook has no dependency on these services. Its own data flows are listed in [SECURITY.md](../SECURITY.md).

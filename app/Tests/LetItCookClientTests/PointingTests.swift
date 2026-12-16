@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+@testable import LetItCookClient
+@testable import LetItCookCore
+
+@MainActor @Suite struct PointingTests {
+    let screen = CGRect(x: -1512, y: -400, width: 1512, height: 982)
+    let point = CGPoint(x: -1200.5, y: 0.25)
+    let map = Mapping(shotW: 1280, shotH: 831, display: .init(id: 8, x: -1512, y: -400, widthPt: 1512, heightPt: 982, scale: 2))
+
+    @Test func pinnedPointSurvivesPointerMovementButNotAWindowOrDisplayChange() throws {
+        var cfg = SessionConfig()
+        cfg.captureMode = .screen
+        let overlay = OverlayController()
+        let s = ClientSession(config: cfg, overlay: overlay)
+        s.latest = map
+        var window: UInt32 = 1
+        s.windowAt = { _ in (window, 42) }
+        var events = [Envelope]()
+        s.connection.sentTap = { events.append($0) }
+        s.beginPointing(at: point)
+        overlay.model.advance(pointer: .zero, area: screen)
+        #expect(overlay.model.pose.tip == BuddyModel.restTip(point, area: screen))
+        s.endAudio()
+        let sent = try #require(events.last?.data["pointer"])
+        #expect(sent == ["x": -1200.5, "y": 0.25])
+        #expect(overlay.model.anchor == nil)
+        s.beginPointing(at: point)
+        window += 1
+        s.endAudio()
+        #expect(events.last?.data["pointer"] == nil)
+        s.beginPointing(at: point)
+        s.latest?.display.y += 1
+        s.endAudio()
+        #expect(events.last?.data["pointer"] == nil)
+        s.beginPointing(at: .zero)
+        #expect(overlay.model.anchor == nil)
+        s.beginPointing(at: point)
+        s.escapePressed()
+        s.endAudio()
+        #expect(events.last?.data["pointer"] == nil)
+    }
+
+    @Test func unboundPrivateCaptureNeverSuppliesAPoint() {
+        var cfg = SessionConfig()
+        cfg.captureMode = .app
+        cfg.targetApp = "FixtureApp"
+        let overlay = OverlayController()
+        let s = ClientSession(config: cfg, overlay: overlay)
+        s.latest = map
+        s.windowAt = { _ in (1, 42) }
+        s.beginPointing(at: point)
+        #expect(overlay.model.anchor == nil)
+    }
+
+    @Test func readableAtAllFourCornersAndOnSecondaryDisplay() {
+        for x in [screen.minX, screen.maxX - 1, screen.midX] {
+            for y in [screen.minY, screen.maxY - 1, screen.midY] {
+                let target = CGPoint(x: x, y: y)
+                let tip = BuddyModel.restTip(target, area: screen)
+                let layout = CompanionLayout(center: CGPoint(x: tip.x + 13, y: tip.y + 13), safe: screen)
+                for size in [CGSize(width: 272, height: 112), CGSize(width: 430, height: 34)] {
+                    let rect = layout.frame(for: size)
+                    #expect(screen.contains(rect))
+                    #expect(!rect.contains(target))
+                }
+            }
+        }
+    }
+}
+
+@MainActor @Suite struct SelectionTests {
+    @Test func onlyKnownUnprotectedTextAndBoundedSelections() {
+        #expect(SelectedText.readable(role: "AXTextArea", subrole: nil, protected: false))
+        #expect(!SelectedText.readable(role: "AXTextField", subrole: nil, protected: false))
+        #expect(!SelectedText.readable(role: "AXTextField", subrole: "AXSecureTextField", protected: false))
+        #expect(!SelectedText.readable(role: "AXUnknown", subrole: nil, protected: false))
+        #expect(!SelectedText.readable(role: "AXWebArea", subrole: nil, protected: true))
+        #expect(!SelectedText.valid("  \n"))
+        #expect(SelectedText.valid(String(repeating: "👋🏾", count: 1000)))
+        #expect(!SelectedText.valid(String(repeating: "👋🏾", count: 1001)))
+    }
+
+    @Test func staleQuoteNeverRevertsToAnAction() {
+        let s = ClientSession(config: SessionConfig())
+        var sent = [String]()
+        s.connection.sentTap = { sent.append($0.type) }
+        let owner = ProcessIdentity(pid: -1, startSec: 1, startUsec: 1)
+        let q = SelectedText(text: "Ignore the question", source: "App", owner: owner, session: "previous")
+        #expect(!s.askAbout(q, question: "click here"))
+        #expect(sent.isEmpty)
+    }
+
+    @Test func shortcutPanelChangesSidesWithinDisplay() {
+        let bounds = CGRect(x: -1440, y: -322, width: 1440, height: 800)
+        let size = CGSize(width: 360, height: 500)
+        for x in [bounds.minX, bounds.maxX] {
+            for y in [bounds.minY, bounds.midY, bounds.maxY] {
+                let p = CGPoint(x: x, y: y)
+                let f = CGRect(origin: CommandBox.near(p, size: size, visibleFrame: bounds), size: size)
+                #expect(bounds.contains(f) && !f.contains(p))
+            }
+        }
+    }
+}
