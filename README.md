@@ -47,7 +47,7 @@ In **Settings → Voice**, choose a downloaded model or connect your own Whisper
 ## What is remembered
 
 - **Memory** is off on first launch. When enabled, the built-in service can send relevant recent requests and stated preferences to your chosen planner. Review or delete entries in **Settings → Privacy**.
-- **Repeated steps** is a separate opt-in. History can suggest a sequence you completed successfully at least twice in the same app and mode. If two searches followed the same steps with different terms, edit the term for the next run in History. Review the actual steps and confirm each attempt. If a required control changes, the run stops.
+- **Repeated steps** is a separate opt-in. History can suggest a sequence you completed successfully at least twice in the same app and mode. If two searches followed the same steps with different terms, edit the term for the next run in History. Expand the run count to see recent examples or forget that suggestion. Review the actual steps and confirm each attempt. If a required control changes, the run stops.
 - **History** stores local task titles, notes and timing separately. Input actions omit their text. Treat titles, workflow labels and notes as sensitive. Clearing history and clearing personal memory are separate actions.
 - **Selection questions** use a read-only path. Web search sends the query you approve. Neither path adds material to personal memory or turns an answer into a computer action.
 

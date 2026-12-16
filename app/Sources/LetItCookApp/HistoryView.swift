@@ -104,7 +104,10 @@ struct HistoryView: View {
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
                 }
                 if state.suggestRoutines, let plan = t.routine {
-                    RoutineReview(state: state, task: t, original: plan).id(t.id)
+                    RoutineReview(state: state, task: t, original: plan) { source in
+                        if !filtered.contains(where: { $0.id == source.id }) { query = "" }
+                        selection = source.id
+                    }.id(t.id)
                 }
                 legend
                 VStack(spacing: 0) {
@@ -224,6 +227,8 @@ private struct RoutineReview: View {
     @ObservedObject var state: AppState
     let task: TaskRecord
     let original: RoutinePlan
+    let openSource: (TaskRecord) -> Void
+    @ViewState private var forgetting: Set<String>?
     @ViewState private var edited: String?
     @ViewState private var confirming: TaskBook.Review?
 
@@ -239,8 +244,36 @@ private struct RoutineReview: View {
         let plan = edited == nil ? original : evidence.search?.replacing(edited ?? "", in: original)
         if evidence.count >= 2 {
             VStack(alignment: .leading, spacing: 7) {
-                Label("Repeated \(evidence.count) times in \(original.target)", systemImage: "repeat")
-                    .font(T.headline).foregroundStyle(P.ink)
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Same steps in \(task.mode.capitalized) over the last 30 days. Replays don’t count.")
+                        ForEach(evidence.sources.filter { $0.id != task.id }.prefix(3)) { source in
+                            Button {
+                                openSource(source)
+                            } label: {
+                                HStack {
+                                    Text(source.title).lineLimit(1)
+                                    Spacer()
+                                    Text(source.started.formatted(date: .abbreviated, time: .shortened))
+                                    Image(systemName: "chevron.right")
+                                }
+                            }.buttonStyle(.link).accessibilityHint("Open this run in History")
+                        }
+                        Button("Forget these steps…", role: .destructive) { forgetting = evidence.ids }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .confirmationDialog("Forget these steps in \(original.target)?",
+                                                isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+                                                titleVisibility: .visible, presenting: forgetting) { sources in
+                                Button("Forget steps", role: .destructive) { state.forgetSteps(task, sources: sources) }
+                                Button("Cancel", role: .cancel) {}
+                            } message: { _ in
+                                Text("Keeps your task history and personal memory. Two new successful runs can suggest these steps again.")
+                            }
+                    }.padding(.leading, 14)
+                } label: {
+                    Label("Learned from \(evidence.count) runs in \(original.target)", systemImage: "repeat")
+                        .font(T.headline).foregroundStyle(P.ink)
+                }.font(T.callout)
                 if let search = evidence.search {
                     LabeledContent("Search term") {
                         TextField("Search term", text: Binding(get: { edited ?? search.term }, set: { edited = $0 }))

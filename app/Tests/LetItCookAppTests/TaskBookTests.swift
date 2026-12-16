@@ -127,6 +127,30 @@ private func step(_ id: String, _ line: String) -> Step {
         #expect(history.allSatisfy { $0.routine == nil && $0.routineTarget == nil })
     }
 
+    @Test func forgetOnlyTheDisplayedEvidenceAndRequireNewRuns() throws {
+        let a = try task("a"), other = try task("other", target: "Notes"), drive = try task("drive", mode: "drive")
+        var b = try task("b")
+        b.routine?.request = "search for Maple"
+        b.title = "search for Maple"
+        var history = [b, other, drive, a]
+        let evidence = TaskBook.evidence(for: a, in: history, now: now)
+        #expect(evidence.sources.map(\.id) == ["b", "a"])
+        #expect(evidence.ids == ["a", "b"])
+        let reviewed = TaskBook.Review(plan: try #require(a.routine), mode: .background, session: "one")
+        #expect(reviewed.valid(a, in: history, mode: .background, session: "one", now: now))
+        TaskBook.forgetPlans(&history, ids: evidence.ids)
+        let saved = try JSONEncoder().encode(history)
+        history = try JSONDecoder().decode([TaskRecord].self, from: saved)
+        #expect(history.map(\.title) == [b.title, other.title, drive.title, a.title])
+        #expect(history.filter { $0.routine != nil }.map(\.id) == ["other", "drive"])
+        #expect(!reviewed.valid(a, in: history, mode: .background, session: "one", now: now))
+        let fresh = try task("fresh")
+        history.insert(fresh, at: 0)
+        #expect(TaskBook.evidence(for: fresh, in: history, now: now).count == 1)
+        history.insert(try task("next"), at: 0)
+        #expect(TaskBook.evidence(for: fresh, in: history, now: now).ids == ["fresh", "next"])
+    }
+
     @Test func differentTermsSupportOnlyTheReviewedSearch() throws {
         let a = try task("first")
         var b = try task("second")

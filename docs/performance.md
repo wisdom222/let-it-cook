@@ -67,6 +67,16 @@ A warm index refresh peaked at 7,260 bytes of traced Python allocations on a run
 
 ## Size
 
-The development build uses an Apple silicon CPython 3.13.18 runtime. The measured image shrank from 128,216,375 to 92,811,578 bytes, about 28%. Installed app sizes were approximately 323 and 249 MiB on the same volume. Code signing and compression change exact sizes. Speech weights are separate. The bundle excludes third-party test suites, retains license files and checks imports at build time.
+The Apple silicon image uses CPython 3.13.18. Sizes exclude speech weights. Signing and compression affect the final size.
+
+| Build | DMG bytes | Installed app, approximate |
+|---|---:|---:|
+| Freefall, reviewed revision | 128,216,375 | 323 MiB |
+| Let it Cook, initial build | 92,811,578 | 249 MiB |
+| [Selective cache build](https://github.com/wisdom222/let-it-cook/commit/42b23e8f9b3a8027481043f8daaf0667163b5614) | 76,200,649 | 195 MiB |
+
+The last image is about 41% smaller than the baseline. On this pinned wheel the Python extension embeds ONNX Runtime. Packaging removes the unused standalone C library and offline conversion tools, keeps license notices and caches only app and startup modules. A read-only mount test runs CPU inference on a tiny matrix, encodes two image formats and checks the five-step Demo without an external Python.
+
+An isolated comparison used identical application sources in two copies of the first runtime with the original and reduced cache policies. Across 20 alternating launches per case, median subprocess startup and server imports took 89.3 and 89.7 ms. Adding voice imports gave 127.6 ms for both. A separate server test with JPEG encoding and an offline HTTP client took 104.1 and 109.1 ms. These runs measure warm filesystem caches and exclude the Mac GUI, model weights and network latency.
 
 For the [initial source build](https://github.com/wisdom222/let-it-cook/commit/4b4812854b040ca816132d6d9084a636334b0eee), counting physical lines of Swift, Python, Rust and shell code across the tree, including tests and scripts, gave 122,378 upstream and 93,774 here. Runtime source alone went from 68,362 to 48,506 lines. Most savings came from removing other platforms. Counting just `app/Sources` and `src`, the baseline was 48,505 lines. Keep the Mac code itself small as features evolve.

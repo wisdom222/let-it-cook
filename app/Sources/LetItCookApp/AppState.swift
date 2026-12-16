@@ -110,12 +110,20 @@ enum TaskBook {
         }
     }
 
+    /// Derived from History on demand. No separate profile survives a removed run.
+    struct Evidence {
+        var sources = [TaskRecord]()
+        var search: Search?
+        var count: Int { sources.count }
+        var ids: Set<String> { Set(sources.map(\.id)) }
+    }
+
     /// Only consecutive, independently completed runs with the same controls
     /// are evidence. A later failure or changed sequence breaks the streak.
-    static func evidence(for task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> (count: Int, search: Search?) {
-        guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run else { return (0, nil) }
+    static func evidence(for task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> Evidence {
+        guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run else { return Evidence() }
         let query = Search(task.title).flatMap { $0.fits(plan) ? $0 : nil }
-        var runs = Set<String>(), varies = false, found = false
+        var runs = Set<String>(), result = Evidence(), found = false
         for candidate in tasks where candidate.mode == task.mode {
             guard (candidate.routineTarget ?? candidate.routine?.target) == plan.target else { continue }
             let other = query.flatMap { _ in Search(candidate.title) }
@@ -125,11 +133,12 @@ enum TaskBook {
                   let ended = candidate.ended, (0...30 * 86400.0).contains(now.timeIntervalSince(ended)),
                   candidate.steps.allSatisfy({ $0.ok }) else { break }
             guard runs.insert(id).inserted else { continue }
+            result.sources.append(candidate)
             if id == run {
                 found = candidate.id == task.id && candidate.routine == plan
-            } else if let other, let query, other.term.lowercased() != query.term.lowercased() { varies = true }
+            } else if let other, let query, other.term.lowercased() != query.term.lowercased() { result.search = query }
         }
-        return found ? (runs.count, varies ? query : nil) : (0, nil)
+        return found ? result : Evidence()
     }
 
     /// The confirmation is tied to the exact preview, mode and live connection.
@@ -173,10 +182,13 @@ enum TaskBook {
         return plan
     }
 
-    static func forgetPlans(_ tasks: inout [TaskRecord]) {
-        for i in tasks.indices {
+    static func forgetPlans(_ tasks: inout [TaskRecord], ids: Set<String>? = nil) {
+        for i in tasks.indices where ids?.contains(tasks[i].id) ?? true {
+            // Keep the app boundary for a single dismissal. Older runs must
+            // not immediately bring back a suggestion the user just removed.
+            let target = tasks[i].routineTarget ?? tasks[i].routine?.target
+            tasks[i].routineTarget = ids == nil ? nil : target
             tasks[i].routine = nil
-            tasks[i].routineTarget = nil
         }
     }
 
@@ -434,7 +446,9 @@ final class AppState: ObservableObject {
             defaults.set(suggestRoutines, forKey: "suggestRoutines")
             if !suggestRoutines {
                 TaskBook.forgetPlans(&tasks)
-                HistoryStore.save(tasks, session: brainSession)
+                if !HistoryStore.save(tasks, session: brainSession) {
+                    showProblem("Suggestions are off, but the saved steps could not be removed. Check History permissions.")
+                }
             }
             captureChanged(captureMode == .app && suggestRoutines != oldValue)
         }
@@ -1287,6 +1301,20 @@ final class AppState: ObservableObject {
         }
         HistoryStore.save(tasks, session: brainSession)
         demoProgress(t)
+    }
+
+    func forgetSteps(_ task: TaskRecord, sources: Set<String>) {
+        guard suggestRoutines, sources.count >= 2, TaskBook.evidence(for: task, in: tasks).ids == sources else {
+            showProblem("The matching runs changed. Review the suggestion again.")
+            return
+        }
+        var updated = tasks
+        TaskBook.forgetPlans(&updated, ids: sources)
+        guard HistoryStore.save(updated, session: brainSession) else {
+            showProblem("Could not forget these steps. Check History permissions.")
+            return
+        }
+        tasks = updated
     }
 
     func clearHistory() {
