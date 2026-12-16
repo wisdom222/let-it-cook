@@ -38,6 +38,19 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Asking about memory by voice
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --memory --auto` and repeat without `--auto`. This set synthesizes 160 clips with the same four voices and two rates. It tests recognition and the direct question parser. It never opens a user's records or calls a planner.
+
+| Language and recognition | Correct category | Wrong category | Lookups on other utterances | Warm recognition p50 / p95 ms |
+|---|---:|---:|---:|---:|
+| Mandarin, auto | 40/40 | 0 | 0/40 | 37.5 / 55.1 |
+| English, auto | 38/40 | 0 | 0/40 | 35.9 / 53.5 |
+| Mandarin, language hint | 40/40 | 0 | 0/40 | 39.0 / 70.9 |
+| English, language hint | 38/40 | 0 | 0/40 | 42.2 / 65.3 |
+
+The clips ask for a name, a reply language, an appearance preference or a frequent workflow. Distractors include negations, compounds, statements and questions about other people. Both settings missed the same two English clips. One decoded “light” as “like” and one ended in “this a” instead of “this app”. The parser avoids guessing which record to display. Unmatched requests can follow the normal planner path. Speech recognition could drop a negation in other recordings. A zero count here is limited to these synthetic clips.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

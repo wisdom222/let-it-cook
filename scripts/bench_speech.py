@@ -14,6 +14,7 @@ from letitcook import instant
 from letitcook.audio import local_speech
 from letitcook.audio.utterance import clean_transcript, heard_speech, is_stop
 from letitcook.elements import ElementTable
+from letitcook.server.recall import memory_question
 
 # In each set, 16 direct requests, two stop words and two negative cases.
 CASES = {
@@ -27,6 +28,25 @@ CASES = {
         "Refresh the page|Read this label|Stop|Cancel|Do not click here|Open Calendar then send an email"
     ),
 }
+# Ten direct questions and ten distractors in each language. No memory file is opened.
+QUESTIONS = {
+    "zh": (
+        "我叫什么名字？|你还记得我的名字吗？|你应该怎么称呼我？|我让你用什么语言回答？|"
+        "你应该用什么语言回复我？|我希望你用哪种语言回答？|我喜欢深色模式还是浅色模式？|我偏好浅色还是深色模式？|"
+        "我在这个应用里常做什么？|我平时在这里做什么？|不要说出我的名字。|我的名字是小林。|我叫了辆车。|"
+        "我喜欢深色模式。|切换到浅色模式。|我在这里做什么？|我让你用中文回答。|你还记得我的名字吗？先别说。|"
+        "别告诉我叫什么名字。|你知道他叫什么名字吗？"
+    ),
+    "en": (
+        "What's my name?|How should you address me?|Do you remember my name?|What language do I prefer?|"
+        "What language should you reply in?|Which language did I ask you to use?|Do I prefer dark or light mode?|"
+        "Do I prefer light or dark mode?|What do I usually do here?|What workflows have you learned in this app?|"
+        "What is her name?|What is my name in that file?|Don't tell me my name.|What is my name? Do not say it.|"
+        "What do I do here?|I prefer light mode.|I asked you to reply in English.|What should I do here?|"
+        "Call me when you get back.|Don't answer what is my name."
+    ),
+}
+SLOTS = ["name"] * 3 + ["language"] * 3 + ["appearance"] * 2 + ["routines"] * 2
 VOICES = {"zh": ["Tingting", "Meijia"], "en": ["Samantha", "Daniel"]}
 
 
@@ -100,7 +120,9 @@ def main():
     ap.add_argument("--reference", action="store_true", help="Use the reviewed Freefall recognizer from PYTHONPATH")
     ap.add_argument("--auto", action="store_true", help="Omit the language hint")
     ap.add_argument("--quick", action="store_true", help="One voice and rate per language")
-    ap.add_argument("--interruptions", action="store_true", help="Measure missed and false voice stops separately")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--memory", action="store_true", help="Test direct memory questions and false lookups")
+    group.add_argument("--interruptions", action="store_true", help="Measure missed and false voice stops separately")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     recognizer = local_speech
@@ -115,12 +137,13 @@ def main():
     if args.interruptions:
         interruptions(recognizer.Model(args.model), args)
         return 0
+    cases = QUESTIONS if args.memory else CASES
     samples = [
         (lang, voice, rate, i, text, synthesize(voice, rate, text))
         for lang, voices in VOICES.items()
         for voice in (voices[:1] if args.quick else voices)
         for rate in ([175] if args.quick else [155, 215])
-        for i, text in enumerate(CASES[lang].split("|"))
+        for i, text in enumerate(cases[lang].split("|"))
     ]
     start = time.perf_counter()
     model = recognizer.Model(args.model)
@@ -130,7 +153,7 @@ def main():
     )
     model.transcribe(samples[0][-1], 24000, "" if args.auto else samples[0][0])
     failed = False
-    for lang in CASES:
+    for lang in cases:
         label = "搜索" if lang == "zh" else "Search"
         button = dict(role="AXButton", title=label, x=10, y=10, w=60, h=25)
         table = ElementTable("synthetic", 1, 100, 80, {1: button})
@@ -148,26 +171,32 @@ def main():
                 exact += 1
             elif args.verbose:
                 print(voice, rate, repr(text), "→", repr(output), flush=True)
-            found = direct(output, table)
-            if i < 16:
-                target = direct(text, table)
+            found = memory_question(output) if args.memory else direct(output, table)
+            if i < (len(SLOTS) if args.memory else 16):
+                target = SLOTS[i] if args.memory else direct(text, table)
                 assert target is not None, text
                 targets += 1
                 hits += int(target == found)
                 wrong += int(found is not None and target != found)
             else:
-                if i < 18:
+                if not args.memory and i < 18:
                     total_stops += 1
                     stops += int(is_stop(output))
                 false_actions += int(found is not None)
         tail = sorted(times)[int(len(times) * 0.95) - 1]
+        score = (
+            f"memory {hits}/{targets} ({wrong} wrong), false lookups {false_actions}/{len(times) - targets}"
+            if args.memory
+            else f"stops {stops}/{total_stops}, direct {hits}/{targets} ({wrong} wrong), "
+            f"stops/negatives triggering direct actions {false_actions}"
+        )
         print(
-            f"{lang} {exact}/{len(times)} exact, stops {stops}/{total_stops}, "
-            f"direct {hits}/{targets} ({wrong} wrong), stops/negatives triggering direct actions {false_actions}, "
-            f"p50 {statistics.median(times):.1f} ms, p95 {tail:.1f} ms",
+            f"{lang} {exact}/{len(times)} exact, {score}, p50 {statistics.median(times):.1f} ms, p95 {tail:.1f} ms",
             flush=True,
         )
         failed |= bool(false_actions or wrong)
+    if args.memory:
+        return int(failed)
     for name in ["cough", "silence", "en_stop"]:
         with wave.open(f"tests/fixtures/voice/{name}.wav", "rb") as stream:
             pcm = stream.readframes(stream.getnframes())
