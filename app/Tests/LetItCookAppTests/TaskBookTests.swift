@@ -113,18 +113,78 @@ private func step(_ id: String, _ line: String) -> Step {
     @Test func independentEvidenceWithFailureAndExpiry() throws {
         let a = try task("a"), b = try task("b")
         let other = try task("c", target: "Other"), drive = try task("d", mode: "drive")
-        #expect(TaskBook.repetitions(of: a, in: [a, a, other, drive], now: now) == 1)
-        #expect(TaskBook.repetitions(of: a, in: [a, other, drive, b], now: now) == 2)
+        #expect(TaskBook.evidence(for: a, in: [a, a, other, drive], now: now).count == 1)
+        #expect(TaskBook.evidence(for: a, in: [a, other, drive, b], now: now).count == 2)
         var changed = try task("e")
         changed.routine?.steps[0].label = "Find"
-        #expect(TaskBook.repetitions(of: a, in: [changed, a, b], now: now) == 0)
+        #expect(TaskBook.evidence(for: a, in: [changed, a, b], now: now).count == 0)
         changed.routine = nil
         changed.state = "stopped"
-        #expect(TaskBook.repetitions(of: a, in: [a, changed, b], now: now) == 1)
-        #expect(TaskBook.repetitions(of: a, in: [a, b], now: now.addingTimeInterval(31 * 86400)) == 0)
+        #expect(TaskBook.evidence(for: a, in: [a, changed, b], now: now).count == 1)
+        #expect(TaskBook.evidence(for: a, in: [a, b], now: now.addingTimeInterval(31 * 86400)).count == 0)
         var history = [a, b]
         TaskBook.forgetPlans(&history)
         #expect(history.allSatisfy { $0.routine == nil && $0.routineTarget == nil })
+    }
+
+    @Test func differentTermsSupportOnlyTheReviewedSearch() throws {
+        let a = try task("first")
+        var b = try task("second")
+        b.routine?.request = "Search for Maple."
+        b.title = "Search for Maple."
+        let evidence = TaskBook.evidence(for: b, in: [b, a], now: now)
+        #expect(evidence.count == 2)
+        let query = try #require(evidence.search)
+        let original = try #require(b.routine)
+        let edited = try #require(query.replacing("Peach", in: original))
+        #expect(edited.request == "search for Peach")
+        #expect(edited.steps == original.steps)
+        #expect(TaskBook.stepText(edited.steps[0], in: edited.request) == "Type “Peach” in “Search”")
+        for invalid in ["", "x", "Peach.", "Two words", "Hi\nGo", "piñata", "token", "验证码", "abc123", String(repeating: "字", count: 41)] {
+            #expect(query.replacing(invalid, in: original) == nil)
+        }
+        let approved = TaskBook.Review(plan: edited, mode: .dryRun, session: "one")
+        #expect(approved.valid(b, in: [b, a], mode: .dryRun, session: "one", now: now))
+        #expect(!approved.valid(b, in: [b, a], mode: .background, session: "one", now: now))
+        #expect(!approved.valid(b, in: [b, a], mode: .dryRun, session: "two", now: now))
+        #expect(!approved.valid(b, in: [], mode: .dryRun, session: "one", now: now))
+        #expect(!approved.valid(b, in: [a, b], mode: .dryRun, session: "one", now: now.addingTimeInterval(31 * 86400)))
+        var impostor = b
+        impostor.id = "another record"
+        #expect(!approved.valid(b, in: [impostor, a], mode: .dryRun, session: "one", now: now))
+        impostor = a
+        impostor.run = b.run
+        #expect(TaskBook.evidence(for: b, in: [b, impostor], now: now).count == 1)
+        #expect(TaskBook.evidence(for: b, in: [b, impostor], now: now).search == nil)
+        let same = try task("same")
+        #expect(TaskBook.evidence(for: a, in: [same, a], now: now).search == nil)
+        var failed = try task("failed")
+        failed.title = "search for Birch"
+        failed.state = "stopped"
+        failed.routine = nil
+        #expect(TaskBook.evidence(for: b, in: [b, failed, a], now: now).count == 1)
+        b.routine?.steps[1].label = "Send"
+        #expect(TaskBook.evidence(for: b, in: [b, a], now: now).search == nil)
+    }
+
+    @Test func compactChineseSearchHasTheSameReviewAndReplayTerm() throws {
+        func request(_ id: String, _ text: String) throws -> TaskRecord {
+            var record = try task(id)
+            record.title = text
+            record.routine?.request = text
+            record.routine?.steps[0].word = 2
+            record.routine?.steps[0].label = "搜索"
+            record.routine?.steps[1].label = "搜索"
+            return record
+        }
+        let a = try request("a", "搜索天气。"), b = try request("b", "搜索 日历")
+        let evidence = TaskBook.evidence(for: a, in: [a, b], now: now)
+        let plan = try #require(a.routine)
+        let edited = try #require(evidence.search?.replacing("食谱", in: plan))
+        #expect(edited.request == "搜索食谱")
+        #expect(TaskBook.stepText(edited.steps[0], in: edited.request) == "Type “食谱” in “搜索”")
+        let other = try request("c", "search for Maple")
+        #expect(TaskBook.evidence(for: a, in: [a, other], now: now).count == 1)
     }
 
     @Test func reviewRequiresUserOriginAndShowsTheActualTerm() throws {

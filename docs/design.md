@@ -37,7 +37,9 @@ The two features have separate controls. Both start off.
 
 **Learn from outcomes.** A verified sequence is a compact description of what worked. [Recording](../src/letitcook/tasks/routines.py) extracts steps from observed actions. [History](../app/Sources/LetItCookApp/HistoryView.swift) looks for at least two matching successes in 30 days. It displays the target, count, controls and resolved text. Replays do not add supporting evidence. No hidden model reasoning is collected. This version learns from tasks the user requests through the app. It does not record unrelated desktop activity.
 
-**Reuse.** The user can try the steps in Dry-run or confirm them in the original acting mode. The service consumes the reviewed plan once. [Strict replay](../src/letitcook/server/routines.py) stops on a mismatch. It cannot silently improvise the next step. Erasing saved history removes the supporting records. Turning off suggestions forgets candidate plans.
+**Variable terms.** Compare “search for Maple” and “search for Peach”. If both ran successfully in the same target and mode, using the exact same named search field and Search button in that order, History can offer an editable term. “搜索天气” and “搜索日历” work the same way. A single repeated term provides evidence only for the fixed sequence. The editable part accepts 2–40 English letters or 2–40 Han characters. The preview and the live command resolve the same word. No coordinates, arbitrary scripts or additional steps are learned.
+
+**Reuse.** The user can try the steps in Dry-run or confirm them in the original acting mode. Confirmation is bound to the plan, session and mode. The service consumes the reviewed plan once. For a two-control search it checks both controls before typing, then checks the fresh field value before submitting. [Strict replay](../src/letitcook/server/routines.py) stops on a mismatch. It cannot silently improvise the next step. Erasing saved history removes the supporting records. Turning off suggestions forgets candidate plans.
 
 ## Research and licenses
 

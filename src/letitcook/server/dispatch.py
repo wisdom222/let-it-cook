@@ -505,6 +505,8 @@ class SessionBrain(Brain):
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
         if error or timing.extra.get("verdict") == "deny":
+            if self.recording is not None and cmd.verb in MUTATING:
+                self.recording.eligible = False  # even if a later planner turn recovers
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True

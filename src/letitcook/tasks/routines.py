@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..commands import MUTATING, Command, command_element, element_dialog, element_name, parse_line, quote
 from ..decide.local import readings
 from ..elements import ACTIONABLE, ElementTable
-from ..redact import redact
+from ..redact import redact, retainable
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
 MAX_STEPS = 40
+_QUERY = re.compile(r"((?ai:search for )|搜索 ?|搜尋 ?)([a-zA-Z]{2,40}|[一-鿿]{2,40})[.。!！]?")
 
 
 def _public_line(value: Any, limit: int) -> bool:
@@ -27,11 +29,18 @@ def _public_line(value: Any, limit: int) -> bool:
 def _search_field(el: dict) -> bool:
     # Unknown focus, a dialog, or a credential-like alias rules out recording
     # the whole task, including its request. Check again against the live field.
-    return SafetyGate.fast_field(el) and (el["role"] == "AXSearchField" or "search" in element_name(el).casefold())
+    name = element_name(el).casefold()
+    return SafetyGate.fast_field(el) and (el["role"] == "AXSearchField" or "search" in name or name in {"搜索", "搜尋"})
 
 
 def _word(request: str, index: int | None) -> str:
+    # The Mac shows the same term in its review. A recognized query may
+    # reference only that term, even when it repeats a word in the prefix.
     words = request.split()
+    if query := _QUERY.fullmatch(request):
+        words = [*query[1].split(), query[2]]
+        if index != len(words):
+            raise ValueError("invalid search term position")
     if type(index) is not int or not 1 <= index <= len(words):
         raise ValueError("invalid routine word")
     word = words[index - 1]
@@ -44,6 +53,7 @@ def _valid_goal(request: str, target: str) -> bool:
     return (
         _public_line(request, 512)
         and _public_line(target, 256)
+        and retainable(request)
         and not any(SENSITIVE_FIELD.search(r) for r in readings(request))
     )
 
@@ -90,12 +100,15 @@ class Step:
         if self.action == "plan" or table.truncated:
             return None
         matches = [
-            (n, el) for n, el in table.elements.items() if el["role"] == self.role and element_name(el) == self.label
+            (n, el)
+            for n, el in table.elements.items()
+            if (el["role"] == self.role or self.action == "type" and el["role"] in {"AXTextField", "AXSearchField"})
+            and element_name(el) == self.label
         ]
         if len(matches) != 1:
             return None
         n, el = matches[0]
-        if el.get("enabled") is False or element_dialog(el):
+        if el["role"] != self.role or el.get("enabled") is False or element_dialog(el):
             return None
         line = f"{self.action} #{n}"
         if self.action == "type":
@@ -151,8 +164,10 @@ class Recording:
                 if not el or not _search_field(el):
                     self.eligible = False
                     return
-                word = self.request.split().index(cmd.args["text"]) + 1
-                _word(self.request, word)
+                query = _QUERY.fullmatch(self.request)
+                word = len(query[1].split()) + 1 if query else self.request.split().index(cmd.args["text"]) + 1
+                if _word(self.request, word) != cmd.args["text"]:
+                    raise ValueError("the field value was not the requested term")
             except ValueError:
                 self.eligible = False
                 return

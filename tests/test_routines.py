@@ -435,3 +435,61 @@ def test_reviewed_plan_never_uses_planner_on_changed_controls(tmp_path, monkeypa
             assert result["state"] == "stopped" and not client.lines and not client.session.routines
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("term,label", [("Peach", "Search"), ("食谱", "搜索")])
+def test_reviewed_search_uses_only_this_runs_term_and_current_controls(tmp_path, monkeypatch, term, label):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            plan = search().candidate("done").payload()
+            plan["request"] = "search for " + term if label == "Search" else "搜索" + term
+            plan["steps"][0]["word"] = 3 if label == "Search" else 2
+            for step in plan["steps"]:
+                step["label"] = label
+            field, button = dict(FIELD, placeholder=label), dict(BUTTON, title=label)
+            await client.register(plan)
+            client.frame(field, button)
+            client.after = lambda sim: sim.frame(dict(field, value=term, n=4), dict(button, n=5))
+            result = await client.ask(routine_only=True)
+            assert result["state"] == "done" and result["origin"] == "model"
+            assert client.lines == [f'type #1 "{term}"', "press #5"]
+            assert not client.session.routines and not client.session.history
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "elements",
+    [
+        [FIELD],
+        [FIELD, BUTTON, dict(FIELD, role="AXSearchField", n=9)],
+        [FIELD, BUTTON, dict(BUTTON, n=8)],
+        [FIELD, dict(BUTTON, title="Find")],
+        [FIELD, dict(BUTTON, help="Send money")],
+        [FIELD, dict(BUTTON, x=105)],
+    ],
+)
+def test_reviewed_search_checks_both_controls_before_typing(tmp_path, monkeypatch, elements):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            client.frame(*elements)
+            assert (await client.ask(routine_only=True))["state"] == "stopped"
+            assert not client.lines and not client.session.routines
+
+    asyncio.run(run())
+
+
+def test_recovering_after_a_failed_action_is_not_a_clean_example(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.reply = {"ok": False, "error": "stale_target"}
+            client.after = lambda sim: sim.frame(dict(FIELD, n=7), dict(BUTTON, n=8))
+            planner = FakeProvider(script=["press #2", 'type #7 "Maple"\npress #8\ndone "found"'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            done = await client.ask("search for Maple")
+            assert done["state"] == "done" and len(planner.calls) >= 2, (done, client.lines)
+            assert client.lines[0] == "press #2" and 'type #7 "Maple"' in client.lines and "press #8" in client.lines
+            assert "routine" not in done
+
+    asyncio.run(run())

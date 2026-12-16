@@ -12,6 +12,6 @@ The Mac app connects to `ws://127.0.0.1:8785/v1/session` by default. The [JSON S
 
 ## Reviewed workflows
 
-A client negotiates `routines` during session creation. A successful user-started planner task in Private mode may return a `routine` in its final `task.updated`. The app accepts 2–12 semantic steps with role and label, including a one-based word reference for a search term. It discards candidates that require replanning.
+A client negotiates `routines` during session creation. A successful user-started planner task in Private mode may return a `routine` in its final `task.updated`. The app accepts 2–12 semantic steps with role and label, including a one-based word reference for a search term. It discards candidates that require replanning. For a single-term search, `search for Maple.` uses word 3 and `搜索天气。` or `搜尋 天氣` uses word 2. The search prefix is separate from the term even without a space. The terminal period or exclamation mark is excluded. Replacing a term changes only the confirmed request. A stored step never carries a separate text payload.
 
 `routines.set` replaces the session's catalog without starting a task. After review the app sends a single plan and an exact `input.text.append` with `routine_only`. The service consumes the authorization before acting. A missing plan, changed control, refusal or uncertain acknowledgement stops the attempt. Normal safety and client checks still apply. The Mac's reviewed action never hands an unresolved step to a model.

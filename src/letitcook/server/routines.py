@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
+from ..instant import visible_control
 from ..tasks.routines import Routine
 from .dispatch import recoverable
 
@@ -80,11 +81,21 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
             return None
         if strict:
             el = cmd.args["element"]
-            if step.action == "type" and el.get("value"):
+            if not visible_control(el, table) or (step.action == "type" and el.get("value")):
                 return None
+            # For a two-control search, check the submit button before typing,
+            # then resolve it again on the fresh frame with the verified value.
+            if index == 1 and len(routine.steps) == 2 and step.action == "type" and routine.steps[1].action == "press":
+                button = routine.steps[1].resolve(table, routine.request)
+                if not button or not visible_control(button.args["element"], table):
+                    return None
             if index > 1 and not brain.cfg.dry_run and routine.steps[index - 2].action == "type":
                 prior = routine.steps[index - 2].resolve(table, routine.request)
-                if not prior or prior.args["element"].get("value") != prior.args["text"]:
+                if (
+                    not prior
+                    or not visible_control(prior.args["element"], table)
+                    or prior.args["element"].get("value") != prior.args["text"]
+                ):
                     return None
         brain.table = table
         now = brain.clock.now()

@@ -8,7 +8,6 @@ struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
-    @ViewState var reviewing: String?
     @ViewState var clearing = false
 
     var filtered: [TaskRecord] {
@@ -57,7 +56,6 @@ struct HistoryView: View {
                         Button("Clear history", role: .destructive) {
                             state.clearHistory()
                             selection = nil
-                            reviewing = nil
                         }
                     } message: {
                         Text("Removes saved runs and suggestions. Current work and personal memory are kept.")
@@ -105,8 +103,8 @@ struct HistoryView: View {
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
                 }
-                if state.suggestRoutines, let plan = t.routine, TaskBook.repetitions(of: t, in: state.tasks) >= 2 {
-                    review(t, plan)
+                if state.suggestRoutines, let plan = t.routine {
+                    RoutineReview(state: state, task: t, original: plan).id(t.id)
                 }
                 legend
                 VStack(spacing: 0) {
@@ -116,7 +114,7 @@ struct HistoryView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Button("Replay in Dry-run") {
+                    Button("Dry-run original request") {
                         state.mode = .dryRun
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton()).disabled(!t.canReplay)
@@ -131,41 +129,6 @@ struct HistoryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(P.surface)
-    }
-
-    private func review(_ t: TaskRecord, _ plan: RoutinePlan) -> some View {
-        let count = TaskBook.repetitions(of: t, in: state.tasks)
-        let ready = state.status == .connected && state.session?.supportsRoutines == true && state.sharedApp == plan.target
-            && state.current == nil && state.disclosureAccepted && !state.live && !state.listening
-            && (state.mode.rawValue == t.mode || state.mode == .dryRun)
-        let action = state.mode == .dryRun ? "Try in Dry-run" : "Run these steps"
-        return VStack(alignment: .leading, spacing: 7) {
-            Label("Repeated \(count) times in \(plan.target)", systemImage: "repeat")
-                .font(T.headline).foregroundStyle(P.ink)
-            ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
-                Text("\(index + 1). \(TaskBook.stepText(step, in: plan.request) ?? "Unknown step")")
-                    .font(T.body).foregroundStyle(P.ink2)
-            }
-            if ready {
-                Button(action + "…") { reviewing = t.id }
-                    .confirmationDialog("Run “\(plan.request)” in \(plan.target)?", isPresented: Binding(get: { reviewing == t.id }, set: { if !$0 { reviewing = nil } }), titleVisibility: .visible) {
-                        Button(action) {
-                            guard state.suggestRoutines, state.current == nil, !state.live, !state.listening,
-                                  state.disclosureAccepted, state.sharedApp == plan.target, state.status == .connected,
-                                  state.mode.rawValue == t.mode || state.mode == .dryRun,
-                                  TaskBook.repetitions(of: t, in: state.tasks) >= 2 else { return }
-                            state.session?.runReviewed(plan)
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("The run stops if a control has changed. Each step goes through the safety checks.")
-                    }
-            } else {
-                Text("Connect to \(plan.target) in Private mode using \(t.mode) or Dry-run to repeat these steps.").font(T.callout)
-            }
-        }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.canopySoft))
     }
 
     func meta(_ t: TaskRecord, waited: Double) -> String {
@@ -253,6 +216,65 @@ struct Hatch: View {
                 ctx.stroke(p, with: .color(P.hold), lineWidth: 1.6)
                 x += 4
             }
+        }
+    }
+}
+
+private struct RoutineReview: View {
+    @ObservedObject var state: AppState
+    let task: TaskRecord
+    let original: RoutinePlan
+    @ViewState private var edited: String?
+    @ViewState private var confirming: TaskBook.Review?
+
+    private var ready: Bool {
+        state.suggestRoutines && state.status == .connected && state.session?.supportsRoutines == true && state.sharedApp == original.target
+            && state.session?.config.mode == state.mode && state.current == nil && state.disclosureAccepted
+            && !state.live && !state.listening && (state.mode.rawValue == task.mode || state.mode == .dryRun)
+    }
+
+    var body: some View {
+        let evidence = TaskBook.evidence(for: task, in: state.tasks)
+        let action = state.mode == .dryRun ? "Try in Dry-run" : "Run these steps"
+        let plan = edited == nil ? original : evidence.search?.replacing(edited ?? "", in: original)
+        if evidence.count >= 2 {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Repeated \(evidence.count) times in \(original.target)", systemImage: "repeat")
+                    .font(T.headline).foregroundStyle(P.ink)
+                if let search = evidence.search {
+                    LabeledContent("Search term") {
+                        TextField("Search term", text: Binding(get: { edited ?? search.term }, set: { edited = $0 }))
+                            .textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel("Search term for this run")
+                    }
+                }
+                if let plan {
+                    ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
+                        Text("\(index + 1). \(TaskBook.stepText(step, in: plan.request) ?? "Unknown step")")
+                            .font(T.body).foregroundStyle(P.ink2)
+                    }
+                    if ready, let session = state.brainSession {
+                        Button(action + "…") { confirming = .init(plan: plan, mode: state.mode, session: session) }
+                            .confirmationDialog("Run “\(plan.request)” in \(plan.target)?",
+                                                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                                                titleVisibility: .visible, presenting: confirming) { approved in
+                                Button(action) {
+                                    guard ready, approved.plan == plan,
+                                          approved.valid(task, in: state.tasks, mode: state.mode, session: state.brainSession) else { return }
+                                    state.session?.runReviewed(approved.plan)
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: { _ in
+                                Text("The run stops if a control changes. Each step goes through the safety checks.")
+                            }
+                    } else {
+                        Text("Connect to \(plan.target) in Private mode using \(task.mode.capitalized) or Dry-run to repeat these steps.").font(T.callout)
+                    }
+                } else {
+                    Text("Use one non-sensitive term of 2–40 Latin letters or Chinese characters.").font(T.callout)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.canopySoft))
         }
     }
 }

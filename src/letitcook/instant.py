@@ -241,7 +241,7 @@ def label_request(text: str) -> Intent | None:
     return Intent("read", text=name)
 
 
-def _visible(el, table):
+def visible_control(el, table):
     return (
         el.get("enabled") is not False
         and 0 <= el["x"] < el["x"] + el["w"] <= table.width
@@ -267,7 +267,7 @@ def read_value(label, table, point=None):
         return False
 
     hits = [e for e in table.elements.values() if matches(e)]
-    if len(hits) != 1 or not _visible(hits[0], table):
+    if len(hits) != 1 or not visible_control(hits[0], table):
         return None
     value = hits[0].get("value", "")
     if 0 < len(value) <= 160 and plain_line(value) and fast_name_ok(value) and retainable(value):
@@ -316,7 +316,7 @@ def named(text, table, *, typed="") -> Intent | None:
     if len(hits) != 1 or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
         return None
     n, el = hits[0]
-    if not _visible(el, table) or not (el.get("title") or el.get("label") or el.get("placeholder")):
+    if not visible_control(el, table) or not (el.get("title") or el.get("label") or el.get("placeholder")):
         return None
     line = f"press #{n}"
     if field:

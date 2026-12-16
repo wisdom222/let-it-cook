@@ -140,3 +140,34 @@ def test_even_an_element_type_tagged_as_dictation_cannot_enter_history():
     cmd.args["dictation_id"] = "fixture"
     rec.acknowledge(cmd)
     assert rec.candidate("done") is None
+
+
+@pytest.mark.parametrize(
+    "request_text,term,word,label",
+    [
+        ("Search for Maple.", "Maple", 3, "Search"),
+        ("search for search", "search", 3, "Search"),
+        ("搜索天气。", "天气", 2, "搜索"),
+        ("搜索 日历", "日历", 2, "搜索"),
+        ("搜尋食譜！", "食譜", 2, "搜尋"),
+    ],
+)
+def test_only_the_user_supplied_term_is_bound(request_text, term, word, label):
+    field, button = dict(FIELD, placeholder=label), dict(BUTTON, title=label)
+    rec = Recording(request_text, "FixtureApp")
+    rec.acknowledge(command(f'type #1 "{term}"', field))
+    rec.acknowledge(command("press #2", button))
+    doc = rec.candidate("done").payload()
+    assert doc["steps"][0]["word"] == word and "text" not in doc["steps"][0]
+    plan = Routine.read(doc)
+    assert plan.steps[0].resolve(table(field, button), plan.request).args["text"] == term
+    doc["steps"][0]["word"] = 1
+    with pytest.raises(ValueError):
+        Routine.read(doc)
+
+
+def test_different_english_or_chinese_input_does_not_become_a_parameter():
+    for request_text in ["Search for Maple.", "搜索日历。"]:
+        rec = Recording(request_text, "FixtureApp")
+        rec.acknowledge(command('type #1 "search"', FIELD))
+        assert rec.candidate("done") is None

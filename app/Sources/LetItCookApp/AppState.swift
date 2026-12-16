@@ -77,19 +77,75 @@ enum TaskBook {
         tasks = retainingHistory(tasks, session: session)
     }
 
+    /// The only variable we infer is one search term. The model cannot add
+    /// placeholders. The UI and service validate the replacement independently.
+    struct Search {
+        let prefix: String
+        let term: String
+        var word: Int { prefix == "search for" ? 3 : 2 }
+
+        init?(_ request: String) {
+            guard request.utf8.count <= 140,
+                  let match = request.wholeMatch(of: #/((?i:search for )|搜索 ?|搜尋 ?)([a-zA-Z]{2,40}|[一-鿿]{2,40})[.。!！]?/#)
+            else { return nil }
+            prefix = match.1.lowercased().trimmingCharacters(in: .whitespaces)
+            term = String(match.2)
+        }
+
+        func fits(_ plan: RoutinePlan) -> Bool {
+            guard plan.steps.count == 2 else { return false }
+            let field = plan.steps[0], button = plan.steps[1]
+            return field.action == "type" && field.word == word && (field.role == "AXSearchField" || field.role == "AXTextField")
+                && button.action == "press" && button.role == "AXButton" && button.word == nil
+                && field.label == button.label && ["Search", "搜索", "搜尋"].contains(field.label ?? "")
+        }
+
+        func replacing(_ term: String, in plan: RoutinePlan) -> RoutinePlan? {
+            guard term.utf8.count <= 120, fits(plan) else { return nil }
+            let request = prefix + (word == 3 ? " " : "") + term
+            guard let valid = Search(request), valid.term == term, !MemoryStore.isPrivate(request) else { return nil }
+            var result = plan
+            result.request = request
+            return result
+        }
+    }
+
     /// Only consecutive, independently completed runs with the same controls
     /// are evidence. A later failure or changed sequence breaks the streak.
-    static func repetitions(of task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> Int {
-        guard let plan = task.routine, task.landed, task.title == plan.request else { return 0 }
-        var runs = Set<String>()
-        for candidate in tasks where candidate.title == task.title && candidate.mode == task.mode {
+    static func evidence(for task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> (count: Int, search: Search?) {
+        guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run else { return (0, nil) }
+        let query = Search(task.title).flatMap { $0.fits(plan) ? $0 : nil }
+        var runs = Set<String>(), varies = false, found = false
+        for candidate in tasks where candidate.mode == task.mode {
             guard (candidate.routineTarget ?? candidate.routine?.target) == plan.target else { continue }
-            guard let run = candidate.run, candidate.landed, candidate.routine == plan,
+            let other = query.flatMap { _ in Search(candidate.title) }
+            guard candidate.title == task.title || (other != nil && other?.prefix == query?.prefix) else { continue }
+            guard let id = candidate.run, candidate.landed, candidate.routine?.request == candidate.title,
+                  candidate.routine?.target == plan.target, candidate.routine?.steps == plan.steps,
                   let ended = candidate.ended, (0...30 * 86400.0).contains(now.timeIntervalSince(ended)),
                   candidate.steps.allSatisfy({ $0.ok }) else { break }
-            runs.insert(run)
+            guard runs.insert(id).inserted else { continue }
+            if id == run {
+                found = candidate.id == task.id && candidate.routine == plan
+            } else if let other, let query, other.term.lowercased() != query.term.lowercased() { varies = true }
         }
-        return task.run.map { runs.contains($0) } == true ? runs.count : 0
+        return found ? (runs.count, varies ? query : nil) : (0, nil)
+    }
+
+    /// The confirmation is tied to the exact preview, mode and live connection.
+    struct Review: Equatable {
+        let plan: RoutinePlan
+        let mode: InputMode
+        let session: String
+
+        func valid(_ task: TaskRecord, in tasks: [TaskRecord], mode: InputMode, session: String?, now: Date = Date()) -> Bool {
+            guard self.mode == mode, self.session == session, mode == .dryRun || mode.rawValue == task.mode,
+                  let original = task.routine else { return false }
+            let fresh = evidence(for: task, in: tasks, now: now)
+            if plan == original { return fresh.count >= 2 }
+            guard let term = Search(plan.request)?.term else { return false }
+            return fresh.count >= 2 && fresh.search?.replacing(term, in: original) == plan
+        }
     }
 
     static func stepText(_ step: RoutineStep, in request: String) -> String? {
@@ -97,6 +153,10 @@ enum TaskBook {
         switch step.action {
         case "press", "focus": return step.word == nil ? "\(step.action.capitalized) “\(label)”" : nil
         case "type":
+            if let search = Search(request) {
+                guard search.word == step.word else { return nil }
+                return "Type “\(search.term)” in “\(label)”"
+            }
             let words = request.split(whereSeparator: \.isWhitespace)
             guard let i = step.word, i > 0, i <= words.count else { return nil }
             return "Type “\(words[i - 1])” in “\(label)”"
