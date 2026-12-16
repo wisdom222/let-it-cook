@@ -234,9 +234,9 @@
       "type": "object", "required": ["request_id", "slot"], "additionalProperties": false,
       "properties": {
         "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "slot": {"type": "string", "enum": ["name", "language", "appearance"]}
+        "slot": {"type": "string", "enum": ["name", "language", "appearance", "routines"]}
       },
-      "examples": [{"request_id": "evt_1", "slot": "name"}, {"request_id": "evt_2", "slot": "language"}, {"request_id": "evt_3", "slot": "appearance"}]
+      "examples": [{"request_id": "evt_1", "slot": "name"}, {"request_id": "evt_2", "slot": "language"}, {"request_id": "evt_3", "slot": "appearance"}, {"request_id": "evt_4", "slot": "routines"}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",

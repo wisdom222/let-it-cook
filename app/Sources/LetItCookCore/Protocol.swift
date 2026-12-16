@@ -478,11 +478,11 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (brain -> client)
 
-public enum PreferenceSlot: String, Codable, Sendable { case name, language, appearance }
+public enum MemoryTopic: String, Codable, Sendable { case name, language, appearance, routines }
 
 public struct MemoryLookup: Codable, Equatable, Sendable {
     public var request_id: String
-    public var slot: PreferenceSlot
+    public var slot: MemoryTopic
 }
 
 public struct SessionCreated: Codable, Equatable, Sendable {

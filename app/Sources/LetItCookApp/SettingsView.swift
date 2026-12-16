@@ -464,7 +464,7 @@ struct SettingsView: View {
             }
             Toggle("Suggest repeated steps in History", isOn: $state.suggestRoutines)
                 .disabled(state.current != nil || state.live || state.listening)
-            Text("Private mode compares completed runs from the last 30 days. Review the steps and text before each repeat. Turning this off removes saved plans.")
+            Text("In Private mode, ask “What do I usually do here?” to check the last 30 days. Review each repeat in History. Turning this off removes saved plans.")
                 .font(T.callout).foregroundStyle(P.ink2)
             if state.companion.memoryEnabled {
                 if state.captureMode == .app && state.memoryScope == nil {

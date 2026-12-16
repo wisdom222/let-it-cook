@@ -116,8 +116,17 @@ _ASK_APPEARANCE = re.compile(
 )
 
 
-def preference_question(text):
-    """Recognize only a complete request to read one stated preference."""
+_HERE = r"(?:[这這][个個][应應]用[里裡中]?|[这這][里裡])"
+_OFTEN = r"(?:平[时時]|通常|[经經]常|常)"
+_ASK_ROUTINES = re.compile(
+    r"what do i (?:usually|often) do (?:here|in this app)"
+    r"|what (?:steps|workflows|routines) (?:do i repeat|have you learned) (?:here|in this app)"
+    rf"|我(?:在{_HERE}{_OFTEN}|{_OFTEN}在{_HERE})做什[么麼]|我在{_HERE}有哪些常用流程"
+)
+
+
+def memory_question(text):
+    """Recognize a complete request for one read-only memory card."""
     if not isinstance(text, str) or len(text) > 128:
         return None
     q = " ".join(text.lower().split()).replace("’", "'").rstrip(".!。！?？")
@@ -127,6 +136,8 @@ def preference_question(text):
         return "language"
     if _ASK_APPEARANCE.fullmatch(q):
         return "appearance"
+    if _ASK_ROUTINES.fullmatch(q):
+        return "routines"
     return None
 
 

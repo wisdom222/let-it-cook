@@ -86,12 +86,16 @@ enum TaskBook {
         let term: String
         var word: Int { prefix == "search for" ? 3 : 2 }
 
+        private static let pattern = try! NSRegularExpression(
+            pattern: #"\A((?i:search for )|搜索 ?|搜尋 ?)([a-zA-Z]{2,40}|[一-鿿]{2,40})[.。!！]?\z"#)
+
         init?(_ request: String) {
             guard request.utf8.count <= 140,
-                  let match = request.wholeMatch(of: #/((?i:search for )|搜索 ?|搜尋 ?)([a-zA-Z]{2,40}|[一-鿿]{2,40})[.。!！]?/#)
-            else { return nil }
-            prefix = match.1.lowercased().trimmingCharacters(in: .whitespaces)
-            term = String(match.2)
+                  let m = Self.pattern.firstMatch(in: request, range: NSRange(request.startIndex..., in: request)),
+                  let p = Range(m.range(at: 1), in: request), let t = Range(m.range(at: 2), in: request) else { return nil }
+            prefix = request[p].lowercased().trimmingCharacters(in: .whitespaces)
+            guard ["search for", "搜索", "搜尋"].contains(prefix) else { return nil }
+            term = String(request[t])
         }
 
         func fits(_ plan: RoutinePlan) -> Bool {
@@ -120,19 +124,32 @@ enum TaskBook {
         var ids: Set<String> { Set(sources.map(\.id)) }
     }
 
+    static let evidenceAge: TimeInterval = 30 * 86400
+
+    /// A reactivated task keeps its list position. Use completion time, with
+    /// unfinished attempts first so they cannot be skipped over.
+    private static func recent(_ tasks: [TaskRecord], _ target: String, _ mode: String) -> [TaskRecord] {
+        tasks.filter { $0.mode == mode && ($0.routineTarget ?? $0.routine?.target) == target }
+            .sorted { ($0.ended ?? .distantFuture) > ($1.ended ?? .distantFuture) }
+    }
+
+    static func evidence(for task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> Evidence {
+        guard let plan = task.routine else { return Evidence() }
+        return streak(for: task, in: recent(tasks, plan.target, task.mode), now: now)
+    }
+
     /// Only consecutive, independently completed runs with the same controls
     /// are evidence. A later failure or changed sequence breaks the streak.
-    static func evidence(for task: TaskRecord, in tasks: [TaskRecord], now: Date = Date()) -> Evidence {
+    private static func streak(for task: TaskRecord, in tasks: [TaskRecord], now: Date) -> Evidence {
         guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run else { return Evidence() }
         let query = Search(task.title).flatMap { $0.fits(plan) ? $0 : nil }
         var runs = Set<String>(), result = Evidence(), found = false
-        for candidate in tasks where candidate.mode == task.mode {
-            guard (candidate.routineTarget ?? candidate.routine?.target) == plan.target else { continue }
-            let other = query.flatMap { _ in Search(candidate.title) }
+        for candidate in tasks {
+            let other = candidate.title == task.title ? query : query.flatMap { _ in Search(candidate.title) }
             guard candidate.title == task.title || (other != nil && other?.prefix == query?.prefix) else { continue }
             guard let id = candidate.run, candidate.landed, candidate.routine?.request == candidate.title,
                   candidate.routine?.target == plan.target, candidate.routine?.steps == plan.steps,
-                  let ended = candidate.ended, (0...30 * 86400.0).contains(now.timeIntervalSince(ended)),
+                  let ended = candidate.ended, (0..<evidenceAge).contains(now.timeIntervalSince(ended)),
                   candidate.steps.allSatisfy({ $0.ok }) else { break }
             guard runs.insert(id).inserted else { continue }
             result.sources.append(candidate)
@@ -141,6 +158,34 @@ enum TaskBook {
             } else if let other, let query, other.term.lowercased() != query.term.lowercased() { result.search = query }
         }
         return found ? result : Evidence()
+    }
+
+    /// A read-only answer about this app. Use the same evidence as History.
+    /// Include failures and withdrawals in the groups so they can veto older runs.
+    static func frequentSteps(in tasks: [TaskRecord], target: String, mode: InputMode, now: Date)
+        -> (text: String, until: Date)? {
+        guard mode == .background || mode == .drive else { return nil }
+        let scoped = recent(tasks, target, mode.rawValue)
+        let groups = Dictionary(grouping: scoped) { Search($0.title)?.prefix ?? $0.title }
+        var best = Evidence()
+        var rank = (0, Date.distantPast, "")
+        for group in groups.values where group.count > 1 {
+            guard let task = group.first, let date = task.ended, task.routine?.target == target else { continue }
+            let proof = streak(for: task, in: group, now: now)
+            let score = (proof.count, date, task.id)
+            if proof.count >= 2, score > rank { best = proof; rank = score }
+        }
+        guard let task = best.sources.first, let plan = task.routine, let end = task.ended,
+              let oldest = best.sources.last?.ended, (2...12).contains(plan.steps.count) else { return nil }
+        var actions = [String]()
+        for step in plan.steps {
+            guard let label = step.label, !MemoryStore.isPrivate(label),
+                  let text = stepText(step, in: plan.request, includeValue: false) else { return nil }
+            actions.append(text)
+        }
+        let preview = actions.prefix(3).joined(separator: " → ") + (actions.count > 3 ? " → …" : "")
+        let last = end.formatted(date: .abbreviated, time: .shortened)
+        return ("\(best.count) matching runs · Last \(last)\n\(preview)", oldest.addingTimeInterval(evidenceAge))
     }
 
     /// The confirmation is tied to the exact preview, mode and live connection.
@@ -159,18 +204,21 @@ enum TaskBook {
         }
     }
 
-    static func stepText(_ step: RoutineStep, in request: String) -> String? {
+    static func stepText(_ step: RoutineStep, in request: String, includeValue: Bool = true) -> String? {
         guard let label = step.label, !label.isEmpty, step.role?.hasPrefix("AX") == true else { return nil }
         switch step.action {
         case "press", "focus": return step.word == nil ? "\(step.action.capitalized) “\(label)”" : nil
         case "type":
+            let value: String
             if let search = Search(request) {
                 guard search.word == step.word else { return nil }
-                return "Type “\(search.term)” in “\(label)”"
+                value = search.term
+            } else {
+                let words = request.split(whereSeparator: \.isWhitespace)
+                guard let i = step.word, i > 0, i <= words.count else { return nil }
+                value = String(words[i - 1])
             }
-            let words = request.split(whereSeparator: \.isWhitespace)
-            guard let i = step.word, i > 0, i <= words.count else { return nil }
-            return "Type “\(words[i - 1])” in “\(label)”"
+            return includeValue ? "Type “\(value)” in “\(label)”" : "Type in “\(label)”"
         default: return nil
         }
     }
@@ -423,7 +471,7 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
-    enum AnswerKind { case reply, quote, problem, preference }
+    enum AnswerKind { case reply, quote, problem, memory }
     @Published private(set) var answer: String?
     @Published private(set) var answerKind = AnswerKind.reply
     @Published private(set) var answerNote: String?
@@ -513,7 +561,7 @@ final class AppState: ObservableObject {
     var session: ClientSession? {
         didSet {
             guard session !== oldValue else { return }
-            discardPreference()
+            discardMemoryCard()
             discardQuote()
             if listening { abortMicrophone() }
             _ = audioTake?.drain()
@@ -696,7 +744,7 @@ final class AppState: ObservableObject {
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed else { return }
-        discardPreference()
+        discardMemoryCard()
         if session != nil { connect() }
     }
 
@@ -946,7 +994,7 @@ final class AppState: ObservableObject {
         }
         s.events.stopMicrophone = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
-            self.discardPreference()
+            self.discardMemoryCard()
             self.abortMicrophone()
         }
         s.events.connected = { [weak self, weak s] created in
@@ -978,7 +1026,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.discardQuote()
-            self.discardPreference()
+            self.discardMemoryCard()
             self.status = .unreachable(why)
             self.failPending(why)
             self.abortMicrophone()
@@ -1002,7 +1050,7 @@ final class AppState: ObservableObject {
         s.events.memoryLookup = { [weak self, weak s] slot in
             guard let self, let s, self.session === s, self.status == .connected, s.config.ownerToken != nil,
                   self.forcedMode == nil, !self.live, !self.listening, self.quote == nil, self.overlay.model.confirm == nil else { return }
-            self.showPreference(slot, in: s)
+            self.showMemoryCard(slot, in: s)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self, weak s] t in
@@ -1046,7 +1094,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        discardPreference()
+        discardMemoryCard()
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
@@ -1114,7 +1162,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        discardPreference()
+        discardMemoryCard()
         discardQuote()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         if session == nil { abortMicrophone() }
@@ -1127,7 +1175,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
-        discardPreference()
+        discardMemoryCard()
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1174,7 +1222,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening(pointing: Bool = false) {
         guard !listening, !live else { return }
-        discardPreference()
+        discardMemoryCard()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         guard let session, status == .connected else {
@@ -1230,28 +1278,47 @@ final class AppState: ObservableObject {
         answerNote = nil
     }
 
-    func discardPreference() {
+    func discardMemoryCard() {
         session?.cancelMemoryLookup()
-        if answerKind == .preference { dismissAnswer() }
+        if answerKind == .memory { dismissAnswer() }
     }
 
-    private func showPreference(_ slot: PreferenceSlot, in s: ClientSession) {
+    private func showMemoryCard(_ slot: MemoryTopic, in s: ClientSession) {
         overlay.model.set(state: .done, text: "See memory in Let it Cook")
         let now = Date()
         var duration = 30.0
-        if !companion.memoryEnabled {
-            showAnswer("Memory is off. You can turn it on in Settings.", kind: .preference)
+        let text: String
+        var note: String?
+        if slot == .routines && !suggestRoutines {
+            text = "Repeated steps are off. You can enable suggestions in Settings → Privacy."
+        } else if slot != .routines && !companion.memoryEnabled {
+            text = "Memory is off. You can turn it on in Settings."
         } else if !matchesMemoryScope(s) {
-            showAnswer("Connect to the app you want to check first.", kind: .preference)
+            text = "Connect to the app you want to check first."
         } else if s.config.capture.includeOwnWindows {
-            showAnswer("Memory is hidden while sharing Let it Cook’s windows.", kind: .preference)
+            text = "Memory is hidden while sharing Let it Cook’s windows."
+        } else if slot == .routines {
+            let mode = s.config.mode
+            if let target = memoryScope, mode == .background || mode == .drive {
+                if let summary = TaskBook.frequentSteps(in: tasks, target: target, mode: mode, now: now) {
+                    text = summary.text
+                    note = "History · \(target) · \(mode.rawValue.capitalized) · 30 days"
+                    duration = min(duration, summary.until.timeIntervalSince(now))
+                } else {
+                    text = "No repeated steps in \(target) with two matching successes in the last 30 days."
+                }
+            } else {
+                text = "Open History to check repeated steps by app and mode."
+            }
         } else if let entry = memory.preference(slot, scope: memoryScope, at: now) {
-            showAnswer(entry.text, kind: .preference)
-            answerNote = "Saved \(entry.at.formatted(date: .abbreviated, time: .shortened)) · \(entry.scope ?? "Screen")"
+            text = entry.text
+            note = "Saved \(entry.at.formatted(date: .abbreviated, time: .shortened)) · \(entry.scope ?? "Screen")"
             duration = min(duration, entry.expires(preference: true).timeIntervalSince(now))
         } else {
-            showAnswer("No current preference saved for this question in \(memoryScope ?? "Screen").", kind: .preference)
+            text = "No current preference saved for this question in \(memoryScope ?? "Screen")."
         }
+        showAnswer(text, kind: .memory)
+        answerNote = note
         let expiry = DispatchWorkItem { [weak self] in self?.dismissAnswer() }
         answerExpiry = expiry
         DispatchQueue.main.asyncAfter(wallDeadline: .now() + duration, execute: expiry)
@@ -1294,7 +1361,7 @@ final class AppState: ObservableObject {
     }
 
     func copyAnswer() {
-        guard let answer, answerKind != .preference else { return }
+        guard let answer, answerKind != .memory else { return }
         answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
     }
 
@@ -1346,7 +1413,7 @@ final class AppState: ObservableObject {
     }
 
     func sendMemory() {
-        discardPreference()
+        discardMemoryCard()
         guard status == .connected, let session, session.config.ownerToken != nil else { return }
         if companion.memoryEnabled && forcedMode == nil && matchesMemoryScope(session) {
             session.setMemory(memory.snapshot(scope: session.config.targetApp))
@@ -1382,6 +1449,7 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        discardMemoryCard()
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         if suggestRoutines, forcedMode == nil, session?.supportsRoutines == true,
            let i = tasks.firstIndex(where: { $0.run == TaskBook.run(session: brainSession, task: t.task_id) }) {
@@ -1408,10 +1476,12 @@ final class AppState: ObservableObject {
             showProblem("Could not forget these steps. Check History permissions.")
             return
         }
+        discardMemoryCard()
         tasks = updated
     }
 
     func clearHistory() {
+        discardMemoryCard()
         let pending = TaskBook.pending(tasks, session: brainSession)
         guard history.save(pending, session: brainSession) else {
             showProblem("Could not clear local history. Check its permissions.")

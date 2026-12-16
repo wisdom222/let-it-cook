@@ -135,6 +135,58 @@ private func step(_ id: String, _ line: String) -> Step {
                           mode: mode, routine: plan, routineTarget: target)
     }
 
+    @Test func readOnlySummaryRechecksTheSameHistoryAsReplay() throws {
+        let a = try task("first")
+        var b = try task("second")
+        b.title = "search for Maple"
+        b.routine?.request = b.title
+        b.ended = now.addingTimeInterval(-10)
+        func summary(_ rows: [TaskRecord]) -> String? {
+            TaskBook.frequentSteps(in: rows, target: "FixtureApp", mode: .background, now: now)?.text
+        }
+        let rows = [b, a]
+        let answer = try #require(TaskBook.frequentSteps(in: rows, target: "FixtureApp", mode: .background, now: now))
+        #expect(answer.text.contains("2 matching runs") && answer.text.contains("Press “Search”"))
+        #expect(!answer.text.contains("Jev") && !answer.text.contains("Maple"))
+        #expect(answer.until == b.ended?.addingTimeInterval(30 * 86400))
+        #expect(TaskBook.frequentSteps(in: rows, target: "FixtureApp", mode: .background, now: answer.until) == nil)
+        #expect(TaskBook.frequentSteps(in: rows, target: "FixtureApp", mode: .drive, now: now) == nil)
+        #expect(TaskBook.frequentSteps(in: rows, target: "Other", mode: .background, now: now) == nil)
+        #expect(summary([a, a]) == nil)
+        var old = try task("old")
+        old.ended = now.addingTimeInterval(-5)  // Later than b, earlier in History's creation order.
+        old.routine = nil
+        old.state = "stopped"
+        #expect(summary(rows + [old]) == nil)
+        #expect(TaskBook.evidence(for: a, in: rows + [old], now: now).count == 1)
+        old.ended = nil
+        old.state = "active"
+        #expect(summary(rows + [old]) == nil)
+        var forgotten = rows
+        TaskBook.forgetPlans(&forgotten, ids: [a.id, b.id])
+        #expect(summary(forgotten) == nil)
+    }
+
+    @Test func mostFrequentStepsUseRecencyOnlyToBreakATie() throws {
+        let latest = try [task("a"), task("b")]
+        var older = try ["c", "d", "e"].map { id in
+            var t = try task(id)
+            t.title = "look up weather"
+            t.ended = now.addingTimeInterval(-1)
+            t.routine?.request = t.title
+            t.routine?.steps[1].label = "Lookup"
+            return t
+        }
+        func summary() -> String? {
+            TaskBook.frequentSteps(in: older + latest, target: "FixtureApp", mode: .background, now: now)?.text
+        }
+        #expect(summary()?.contains("Press “Lookup”") == true)
+        older.removeLast()
+        #expect(summary()?.contains("Press “Search”") == true)
+        older.append(older[0])
+        #expect(summary()?.contains("Press “Search”") == true)
+    }
+
     @Test func reactivationCannotReuseThePreviousPlanWithoutFreshEvidence() throws {
         var tasks = try [task("a"), task("b")]
         let title = tasks[0].title

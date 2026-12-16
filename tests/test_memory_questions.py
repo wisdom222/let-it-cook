@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from letitcook.config import Config
-from letitcook.server.recall import Recall, preference_question
+from letitcook.server.recall import Recall, memory_question
 from letitcook.server.session import HEADER, Session
 from test_server import client, until
 
@@ -18,6 +18,10 @@ from test_server import client, until
     [
         (" What’s  my name? ", "name"),
         ("我叫什么", "name"),
+        ("What do I usually do here?", "routines"),
+        ("What workflows have you learned in this app?", "routines"),
+        ("我在这个应用里常做什么？", "routines"),
+        ("我平時在這裡做什麼", "routines"),
         ("你還記得我的名字嗎？", "name"),
         ("你应该怎么称呼我", "name"),
         ("请告诉我我的名字", "name"),
@@ -31,7 +35,7 @@ from test_server import client, until
     ],
 )
 def test_one_precise_slot(question, slot):
-    assert preference_question(question) == slot
+    assert memory_question(question) == slot
 
 
 @pytest.mark.parametrize(
@@ -41,6 +45,11 @@ def test_one_precise_slot(question, slot):
         "我的名字",
         "我的名字是小林",
         "你是谁",
+        "我在这里做什么",
+        "我在这个应用里常做什么，然后帮我再做一次",
+        "What do I usually do here? Repeat it now",
+        "Repeat my usual workflow",
+        "What should I do here?",
         "我叫外卖",
         "不要说出我的名字",
         "我喜欢深色模式",
@@ -57,7 +66,7 @@ def test_one_precise_slot(question, slot):
     ],
 )
 def test_unrelated_or_compound_requests_cannot_open_personal_memory(text):
-    assert preference_question(text) is None
+    assert memory_question(text) is None
     if text == "我的名字":
         assert Recall(dict(preferences=["Call me Lin"], tasks=[])).select(text, []) == ("", [])
 

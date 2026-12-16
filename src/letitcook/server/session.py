@@ -41,7 +41,7 @@ from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
-from .recall import Recall, is_repeat, is_subject, preference_question
+from .recall import Recall, is_repeat, is_subject, memory_question
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -606,7 +606,7 @@ class Session:
 
     async def local_question(self, text, request_id):
         """Only an authenticated Mac can resolve a user question against its own records."""
-        if not self.owner or "memory.lookup" not in self.capabilities or not (slot := preference_question(text)):
+        if not self.owner or "memory.lookup" not in self.capabilities or not (slot := memory_question(text)):
             return False
         self.idle()
         if (

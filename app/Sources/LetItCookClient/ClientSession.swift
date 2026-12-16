@@ -93,7 +93,7 @@ public struct SessionEvents {
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
     public var selectionAnswer: (String) -> Void = { _ in }
-    public var memoryLookup: ((PreferenceSlot) -> Void)?
+    public var memoryLookup: ((MemoryTopic) -> Void)?
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)

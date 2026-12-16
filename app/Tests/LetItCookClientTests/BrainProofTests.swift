@@ -159,7 +159,7 @@ import Testing
     func directMemoryNeedsANewRequestFromTheVerifiedOwner(owner: Bool) throws {
         let (s, sent) = session(owner: owner)
         defer { s.close() }
-        var answers: [PreferenceSlot] = []
+        var answers: [MemoryTopic] = []
         #expect(!s.capabilities.contains("memory.lookup"))
         s.events.memoryLookup = { answers.append($0) }
         #expect(s.capabilities.contains("memory.lookup") == owner)

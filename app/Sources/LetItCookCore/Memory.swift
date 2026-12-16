@@ -120,20 +120,20 @@ public final class MemoryStore {
         #"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"#
         + #"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$"#
 
-    private static let slots: [(PreferenceSlot, NSRegularExpression)] = [
+    private static let slots: [(MemoryTopic, NSRegularExpression)] = [
         (.name, try! NSRegularExpression(pattern: nameStatement)),
         (.language, try! NSRegularExpression(pattern: replyLanguage)),
         (.appearance, try! NSRegularExpression(pattern: #"^(i prefer (dark|light) mode|我更?喜[欢歡][深浅淺]色模式)$"#)),
     ]
 
-    static func slot(_ preference: String) -> PreferenceSlot? {
+    static func slot(_ preference: String) -> MemoryTopic? {
         let t = preference.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
         let range = NSRange(t.startIndex..., in: t)
         return slots.first { $0.1.firstMatch(in: t, range: range) != nil }?.0
     }
 
     /// Read the original entry, independent of the planner's smaller prompt budget.
-    public func preference(_ slot: PreferenceSlot, scope: String?, at now: Date = Date()) -> Entry? {
+    public func preference(_ slot: MemoryTopic, scope: String?, at now: Date = Date()) -> Entry? {
         contents.preferences.first { $0.current(in: scope, at: now, preference: true) && Self.slot($0.text) == slot }
     }
 

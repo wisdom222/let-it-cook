@@ -44,7 +44,7 @@ import LetItCookCore
     #expect(state.answer?.contains("No current") == true)
     try state.addPreference("请叫我林", scope: "Mail")
     session.events.memoryLookup?(.name)
-    #expect(state.answerKind == .preference && state.answer == "请叫我林")
+    #expect(state.answerKind == .memory && state.answer == "请叫我林")
     let note = try #require(state.answerNote)
     #expect(note.contains("Mail") && note.contains("Saved"))
     #expect(!state.overlay.model.labelText.contains("林"))
@@ -77,6 +77,22 @@ import LetItCookCore
     state.clearMemory()
     #expect(state.answer == nil && state.answerNote == nil)
     state.showAnswer("New reply")
-    state.discardPreference()
+    state.discardMemoryCard()
     #expect(state.answer == "New reply")
+
+    state.session = nil
+    state.companion.memoryEnabled = false
+    state.suggestRoutines = true
+    state.tasks = try ["a", "b"].map {
+        var item = try WorkflowTests().task($0, target: "Mail")
+        item.ended = Date()
+        return item
+    }
+    let history = attach()
+    history.events.memoryLookup?(.routines)
+    #expect(state.answer?.contains("2 matching runs") == true && state.answer?.contains("Jev") == false)
+    #expect(state.answerNote?.contains("Mail") == true)
+    #expect(state.memory.contents.isEmpty && !state.companion.memoryEnabled)
+    state.discardMemoryCard()
+    #expect(state.answer == nil && state.answerNote == nil)
 }

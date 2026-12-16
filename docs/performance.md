@@ -207,6 +207,18 @@ A release build of the Swift client connected over a fresh, authenticated loopba
 
 Each value is the median of three trials of 1,000 sequential requests after 30 warm-ups per trial. The first request immediately after sending the snapshot took 2.9–4.3 ms. These figures exclude connection setup, microphone input, recognition and view rendering. They measure the narrow local question path and say nothing about planner latency. The lookup scans the existing preference array, retaining no second index of personal values.
 
+### Answering a question about repeated steps
+
+A release-mode Swift probe constructed 200 synthetic tasks in one app and mode, then called `TaskBook.frequentSteps` 500 times for each pattern. It verified the 200-run count, omission of query values, abstention for unique requests and invalidation by a later failure on an older task. Measurements cover grouping, checking evidence and producing the text in memory. They exclude UI drawing and transport.
+
+| History | p50 µs | p95 µs |
+|---|---:|---:|
+| Alternating two English search terms | 212 | 467 |
+| Distinct unrelated requests | 91 | 105 |
+| 200 different Chinese search terms | 323 | 931 |
+
+The initial prototype compiled a new pattern at each match and took about 32 ms at the median on the alternating set. Sharing a compiled expression also avoids keeping a second cache keyed by personal titles. The prototype comparison is internal to this feature. Freefall has no equivalent measurement in this test.
+
 ### Saving workflow evidence
 
 A Swift release-mode harness updated a single step time in synthetic History records and wrote to an owner-only temporary folder. It compared the full-array encoder from 7a95af3 with reuse of unchanged encoded rows. Each trial also submitted a separate update to the background writer and waited for it to finish before checking the decoded records for equality. Results show the median of three warm medians with alternating order, excluding the first three pairs of each run. The queue column measures only the return to the UI thread.

@@ -346,7 +346,7 @@ struct PopoverView: View {
     }
 
     func answerCard(_ text: String) -> some View {
-        let memory = state.answerKind == .preference
+        let memory = state.answerKind == .memory
         let body = Text(verbatim: text).font(T.body).foregroundStyle(P.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
         return VStack(alignment: .leading, spacing: 8) {
