@@ -135,10 +135,20 @@ public final class MicrophonePermission: ObservableObject {
     }
 }
 
+public protocol MicrophoneStreaming: AnyObject {
+    var onChunk: ((Data) -> Void)? { get set }
+    var onLevel: ((Double) -> Void)? { get set }
+    var deviceID: UInt32? { get set }
+    func start() throws
+    func stop()
+}
+
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
-public final class MicStreamer {
+public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
+    private let tapLock = NSLock()
+    private var tapID: UUID?
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -161,14 +171,17 @@ public final class MicStreamer {
         }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         guard Self.usable(fmt), let converter = PCMConverter(from: fmt) else { throw CocoaError(.featureUnsupported) }
-        self.converter = converter
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        let id = beginTap(converter)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
+            self?.accept(buf, from: id)
+        }
         do {
             try engine.start()
         } catch {
             // Left in place, this tap makes the next start install a second
             // one on bus 0, and AVAudioEngine raises an uncaught exception.
             input.removeTap(onBus: 0)
+            _ = finishTap()
             throw error
         }
         running = true
@@ -188,7 +201,31 @@ public final class MicStreamer {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
-        if let tail = chunker.flush() { onChunk?(tail) }
+        if let tail = finishTap() { onChunk?(tail) }
+    }
+
+    // A callback can arrive after removeTap. Keep each converter, buffer
+    // and final partial packet confined to the tap that produced them.
+    func beginTap(_ converter: PCMConverter) -> UUID {
+        tapLock.withLock {
+            let id = UUID()
+            tapID = id
+            self.converter = converter
+            chunker = PCMChunker()
+            return id
+        }
+    }
+
+    func accept(_ buffer: AVAudioPCMBuffer, from id: UUID) {
+        tapLock.withLock { if tapID == id { handle(buffer) } }
+    }
+
+    func finishTap() -> Data? {
+        tapLock.withLock {
+            tapID = nil
+            converter = nil
+            return chunker.flush()
+        }
     }
 
     /// Public so tests can feed generated buffers without a microphone.

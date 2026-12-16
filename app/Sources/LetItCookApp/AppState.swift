@@ -511,8 +511,18 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
-    var session: ClientSession? { didSet { if session !== oldValue { discardQuote() } } }
-    let mic = MicStreamer()
+    var session: ClientSession? {
+        didSet {
+            guard session !== oldValue else { return }
+            discardQuote()
+            if listening { abortMicrophone() }
+            _ = audioTake?.drain()
+        }
+    }
+    let mic: any MicrophoneStreaming
+    var audioTake: MicrophoneTake?
+    var audioTimer: Timer?
+    var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -520,7 +530,9 @@ final class AppState: ObservableObject {
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
-         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
+         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
+         mic: any MicrophoneStreaming = MicStreamer()) {
+        self.mic = mic
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
@@ -931,6 +943,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return false }
             return self.listening || self.live
         }
+        s.events.stopMicrophone = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.abortMicrophone()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -962,11 +978,12 @@ final class AppState: ObservableObject {
             self.discardQuote()
             self.status = .unreachable(why)
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
+            self.abortMicrophone()
             if lost { self.recover(after: why) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            if l.on && self.live { _ = self.audioTake?.drain() }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
@@ -1087,6 +1104,7 @@ final class AppState: ObservableObject {
     func stop() {
         discardQuote()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if session == nil { abortMicrophone() }
         session?.userStop()
     }
 
@@ -1112,38 +1130,37 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
-        mic.deviceID = chosenMicrophone
-        do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
-            return
-        }
+        if listening { stopListening(cancel: true) }
+        guard openMicrophone() else { return }
         live = true
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
-        overlay.model.set(state: .listening)
     }
 
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
         liveDetail = nil
-        mic.stop()
+        closeMicrophone()
         if notify { session?.stopLive() }
-        overlay.model.setMicLevel(0)
-        overlay.model.set(state: .idle)
+        if overlay.model.confirm == nil, overlay.model.state != .error || overlay.model.labelText == Self.noAudioWarning {
+            overlay.model.set(state: .idle)
+        }
+    }
+
+    private func abortMicrophone() {
+        if live { endLive(notify: false) }
+        if listening {
+            listening = false
+            closeMicrophone()
+            if overlay.model.state == .listening { overlay.model.set(state: .idle) }
+        }
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening(pointing: Bool = false) {
-        session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard !listening, !live else { return }
+        session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         guard let session, status == .connected else {
             if status != .connecting { connect() }
@@ -1156,29 +1173,20 @@ final class AppState: ObservableObject {
         }
         session.resumeInput()
         if pointing { session.beginPointing() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
-        mic.deviceID = chosenMicrophone
-        do {
-            try mic.start()
-            listening = true
-            overlay.model.set(state: .listening)
-        } catch {
-            session.stopSpeaking()
-            overlay.model.showError("Microphone unavailable")
-        }
+        listening = openMicrophone()
     }
 
-    func stopListening() {
+    func stopListening(cancel: Bool = false) {
         guard listening, !live else { return }
-        mic.stop()
+        let complete = closeMicrophone(submit: !cancel)
         listening = false
-        session?.endAudio()
-        overlay.model.set(state: .thinking)
+        if complete {
+            session?.endAudio()
+            if overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
+        } else {
+            session?.cancelAudio()
+            if !cancel && overlay.model.confirm == nil { overlay.model.showError(Self.talkMicStopped) }
+        }
     }
 
     // MARK: - Companion: microphone, answer, memory

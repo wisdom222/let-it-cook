@@ -41,6 +41,27 @@ import Testing
         #expect(events.last?.data["pointer"] == nil)
     }
 
+    @Test(arguments: [false, true])
+    func cancellingAnUtteranceDropsItsPointAndNeverEndsIt(_ supported: Bool) {
+        var cfg = SessionConfig()
+        cfg.captureEnabled = false
+        let s = ClientSession(config: cfg, overlay: OverlayController())
+        defer { s.close() }
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0,
+                          data: ["session": "s", "audio_cancel": .bool(supported)]))
+        s.latest = map
+        s.windowAt = { _ in (1, 42) }
+        var events = [Envelope]()
+        s.connection.sentTap = { events.append($0) }
+        s.beginPointing(at: point)
+        #expect(s.overlay?.model.anchor == point)
+        s.cancelAudio()
+        #expect(s.overlay?.model.anchor == nil)
+        #expect(events.map(\.type) == [supported ? EventType.inputAudioCancel : EventType.inputNack])
+        s.endAudio()
+        #expect(events.last?.data["pointer"] == nil)
+    }
+
     @Test func unboundPrivateCaptureNeverSuppliesAPoint() {
         var cfg = SessionConfig()
         cfg.captureMode = .app

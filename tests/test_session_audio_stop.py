@@ -66,3 +66,41 @@ def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch,
             await session.close()
 
     asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_cancel_audio_discards_only_the_unfinished_recording(monkeypatch):
+    async def run():
+        heard = []
+        cancelled = []
+        sent = []
+
+        async def send(raw):
+            sent.append(json.loads(raw)["type"])
+
+        async def listen(pcm, early, pointer):
+            heard.append((pcm, early, pointer))
+
+        session = Session(Config(provider="fake", decider="fake", stt="fake"), ws=SimpleNamespace(send=send))
+        monkeypatch.setattr(session, "listen", listen)
+        monkeypatch.setattr(session, "feed_early", lambda _: None)
+        try:
+            session.job = asyncio.create_task(asyncio.Event().wait())
+            await session.receive(HEADER.pack(2, 0.1, 1) + b"\x11\x22" * 960)
+            session.early = SimpleNamespace(cancel=lambda: cancelled.append(True))
+            cancel = json.dumps({"type": "input.audio.cancel", "data": {}})
+            await session.receive(cancel)
+            assert cancelled == [True] and session.early is None
+            assert not session.audio and not sent and not heard
+            session.audio_overflow = True
+            await session.receive(cancel)
+            assert not session.audio_overflow
+            fresh = b"\x23\x45" * 960
+            await session.receive(HEADER.pack(2, 0.4, 2) + fresh)
+            await session.receive(json.dumps({"type": "input.audio.end", "data": {}}))
+            await session.transcription
+            assert heard == [(fresh, None, None)]
+            assert not session.job.done()
+        finally:
+            await session.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))

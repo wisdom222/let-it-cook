@@ -47,6 +47,26 @@ import Testing
         #expect(!quiet.isEmpty && quiet.allSatisfy { $0 == 0 })
     }
 
+    @Test func retiredTapCannotFeedTheNextRecording() throws {
+        let mic = MicStreamer()
+        let fmt = try format(24_000, 1)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 1600))
+        buffer.frameLength = 1600
+        buffer.floatChannelData?[0].update(repeating: 0.25, count: 1600)
+        var packets = 0
+        mic.onChunk = { _ in packets += 1 }
+        let first = mic.beginTap(try #require(PCMConverter(from: fmt)))
+        mic.accept(buffer, from: first)
+        #expect(packets == 1)
+        #expect(mic.finishTap() != nil)
+        let second = mic.beginTap(try #require(PCMConverter(from: fmt)))
+        mic.accept(buffer, from: first)
+        #expect(packets == 1)
+        mic.accept(buffer, from: second)
+        #expect(packets == 2)
+        #expect(mic.finishTap() != nil)
+    }
+
     @Test func theTapUsesTheInputHardwareFormat() throws {
         let hardware = try format(48_000, 1)
         let node = try format(44_100, 1)  // the output device's rate

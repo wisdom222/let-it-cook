@@ -457,6 +457,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             ptt_disabled=self.cfg.ptt_disabled,
+            audio_cancel=True,
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -732,6 +733,9 @@ class Session:
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
+            case "input.audio.cancel":
+                self.drop_audio()
+                self.audio_overflow = False
             case "input.audio.end":
                 if self.cfg.ptt_disabled:
                     self.drop_audio()

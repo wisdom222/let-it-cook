@@ -67,7 +67,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "selection.ask", "selection.answer", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "selection.ask", "selection.answer", "input.audio.end", "input.audio.cancel", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
@@ -92,7 +92,7 @@
         {"if": {"properties": {"type": {"const": "client.state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ClientState"}}}},
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
-        {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"enum": ["live.stop", "input.audio.cancel"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -126,7 +126,7 @@
       "examples": [{}, {"pointer": {"x": -12.5, "y": 171}}]
     },
     "Empty": {
-      "x-events": ["live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop", "input.audio.cancel"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -400,10 +400,11 @@
         "decider": {"type": ["string", "null"]},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "Speech recognition runs on this Mac. Live is refused."},
+        "audio_cancel": {"type": "boolean", "description": "The service accepts input.audio.cancel to discard an unsubmitted recording."},
         "ptt_disabled": {"type": "boolean", "description": "Push to talk is off. Do not open the microphone for a push-to-talk request."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"letitcook owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
-      "examples": [{"session": "s_1", "brain": "letitcook/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false, "ptt_disabled": true}]
+      "examples": [{"session": "s_1", "brain": "letitcook/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false, "ptt_disabled": true, "audio_cancel": true}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",

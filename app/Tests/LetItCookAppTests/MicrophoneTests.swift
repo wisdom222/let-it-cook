@@ -1,0 +1,175 @@
+import Foundation
+import Testing
+@testable import LetItCookApp
+@testable import LetItCookClient
+import LetItCookCore
+
+@MainActor @Suite struct MicrophoneTests {
+    final class Input: MicrophoneStreaming {
+        var onChunk: ((Data) -> Void)?
+        var onLevel: ((Double) -> Void)?
+        var deviceID: UInt32?
+        var fails = false
+        var now = 1.0
+        var stops = 0
+        var events = [String]()
+        var tail: Data?
+        func start() throws { if fails { throw CocoaError(.featureUnsupported) } }
+        func stop() { stops += 1; if let tail { onChunk?(tail) } }
+        func emit(_ data: Data = Data(repeating: 0, count: 1920)) { onChunk?(data) }
+    }
+
+    let mic = Input()
+    let state: AppState
+    let session: ClientSession
+
+    init() {
+        state = onboardingState(mic: mic)
+        state.audioClock = { [mic] in mic.now }
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+        var config = SessionConfig()
+        config.captureEnabled = false
+        config.inputTap = false
+        session = ClientSession(config: config, overlay: state.overlay)
+        state.session = session
+        state.wire(session)
+        session.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "test", "audio_cancel": true]))
+        session.stateTimer?.invalidate()  // no periodic app or cursor reads during this synthetic test
+        session.connection.sentTap = { [mic] in mic.events.append($0.type) }
+    }
+
+    func tick(_ seconds: Double) {
+        mic.now += seconds
+        state.checkMicrophoneAudio()
+    }
+
+    func drain() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
+    @Test func latePacketsAndAFinalTailAreOrderedBeforeSubmit() async {
+        defer { session.close() }
+        state.startListening()
+        let previous = mic.onChunk
+        mic.tail = Data([0, 0])
+        mic.emit()
+        state.stopListening()
+        #expect(mic.events == ["input.audio.end"] && state.audioSeq == 2)
+        state.startListening()
+        previous?(Data([1, 2]))
+        await drain()
+        #expect(state.audioSeq == 2)
+        mic.emit()
+        await drain()
+        #expect(state.audioSeq == 3)
+        state.stopListening()
+        #expect(state.audioSeq == 4 && mic.stops == 2)
+    }
+
+    @Test func silentPCMCountsAndAnInterruptedRecordingIsDiscardedEvenAfterRecovery() async {
+        defer { session.close() }
+        state.startListening()
+        for _ in 0..<4 { tick(1.8); mic.emit(); await drain() }
+        #expect(state.overlay.model.state == .listening && state.audioSeq == 4)
+        tick(2.1)
+        #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+        mic.emit()
+        await drain()
+        #expect(state.overlay.model.state == .listening)
+        state.stopListening()
+        #expect(mic.events == ["input.audio.cancel"])
+        #expect(state.overlay.model.labelText == AppState.talkMicStopped)
+    }
+
+    @Test(arguments: [false, true])
+    func prolongedStallClosesExactlyOnce(_ live: Bool) {
+        defer { session.close() }
+        if live { state.setLive(true) } else { state.startListening() }
+        tick(1)
+        mic.emit(Data())
+        mic.emit(Data([0]))
+        tick(1)
+        #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+        state.overlay.model.advance(pointer: .zero, now: BuddyModel.now + 5)
+        tick(3)
+        #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+        tick(7)
+        tick(10)
+        state.stopListening()
+        #expect(!state.live && !state.listening && mic.stops == 1 && state.audioTimer == nil)
+        #expect(mic.events == (live ? ["live.start", "live.stop"] : ["input.audio.cancel"]))
+        #expect(state.overlay.model.labelText == (live ? AppState.liveMicStopped : AppState.talkMicStopped))
+    }
+
+    @Test func microphoneStatusNeverAnswersAConfirmation() async {
+        defer { session.close() }
+        state.setLive(true)
+        var replies = 0
+        state.overlay.model.onConfirm = { _, _ in replies += 1 }
+        state.overlay.model.requestConfirm(id: "confirm", summary: "Send", countdown: 30)
+        tick(2.1)
+        mic.emit()
+        await drain()
+        tick(12.1)
+        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": false]))
+        #expect(state.overlay.model.confirm != nil && replies == 0 && !state.live)
+    }
+
+    @Test func liveDropsPacketsFromBeforeTheAcknowledgement() async {
+        defer { session.close() }
+        state.setLive(true)
+        mic.emit()
+        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true]))
+        await drain()
+        #expect(state.audioSeq == 0)
+        mic.emit()
+        await drain()
+        #expect(state.audioSeq == 1)
+        state.endLive(notify: true)
+        #expect(state.audioTake == nil)
+    }
+
+    @Test func switchingToLiveDiscardsTheUnfinishedUtterance() {
+        defer { session.close() }
+        state.startListening()
+        mic.emit()
+        state.setLive(true)
+        #expect(mic.events == ["input.audio.cancel", "live.start"] && state.audioSeq == 0)
+        state.endLive(notify: true)
+    }
+
+    @Test func noPacketAfterAHardTimeoutCanRestartTheClock() {
+        defer { session.close() }
+        state.startListening()
+        mic.now += MicrophoneTake.timeout
+        mic.emit()
+        state.checkMicrophoneAudio()
+        #expect(!state.listening && mic.events == ["input.audio.cancel"])
+    }
+
+    @Test func failedStartAndEscapeLeaveNoRunningTapOrTranscript() {
+        defer { session.close() }
+        mic.fails = true
+        state.startListening()
+        #expect(!state.listening && state.audioTake == nil && state.audioTimer == nil)
+        mic.fails = false
+        state.startListening()
+        mic.emit()
+        session.userStop()
+        state.stopListening()
+        #expect(!state.listening && state.audioTake == nil)
+        #expect(mic.events == ["computer.input.nack"] && state.audioSeq == 0)
+    }
+
+    @Test func switchingSessionsNeverSubmitsAnOldRecording() async {
+        defer { session.close() }
+        state.startListening()
+        let old = mic.onChunk
+        mic.emit()
+        state.session = ClientSession(config: SessionConfig())
+        old?(Data([1, 2]))
+        await drain()
+        state.stopListening()
+        #expect(!state.listening && mic.stops == 1 && state.audioSeq == 0 && mic.events.isEmpty)
+    }
+}

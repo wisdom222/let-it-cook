@@ -7,6 +7,7 @@ public enum EventType {
     public static let selectionAsk = "selection.ask"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
+    public static let inputAudioCancel = "input.audio.cancel"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -485,6 +486,7 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// Local recognition blocks Live. Disabled push to talk leaves Live opt-in.
     public var voice_local: Bool?
     public var ptt_disabled: Bool? = nil
+    public var audio_cancel: Bool? = nil
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil

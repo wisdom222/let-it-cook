@@ -87,6 +87,7 @@ public struct SessionEvents {
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
+    public var stopMicrophone: () -> Void = {}
     public var label: (LabelUpdated) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
@@ -404,6 +405,7 @@ public final class ClientSession {
         }
         brainVerified = true
         supportsRoutines = c.routines == true && capabilities.contains("routines")
+        canCancelAudio = c.audio_cancel == true
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -569,6 +571,19 @@ public final class ClientSession {
         overlay?.model.anchor = nil
     }
 
+    private var canCancelAudio = false
+
+    /// Discard a partial utterance without asking the service to transcribe it.
+    public func cancelAudio() {
+        clearPoint()
+        if canCancelAudio {
+            send(EventType.inputAudioCancel, [String: String]())
+        } else {
+            // Legacy servers clear their recording on a user interruption.
+            send(EventType.inputNack, InputNack(scope: .userInput, cmdIDs: [], released: []))
+        }
+    }
+
     public func endAudio() {
         defer { clearPoint() }
         var data = [String: ClientState.Point]()
@@ -651,6 +666,7 @@ public final class ClientSession {
     }
 
     public func stopLive() {
+        live = nil
         send(EventType.liveStop, [String: String]())
         resetLiveCaption()
     }
@@ -968,8 +984,10 @@ public final class ClientSession {
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { resetLiveCaption() }
-                overlay?.model.set(state: l.on && microphoneOpen() ? .listening : .idle)
-                if let e = l.error { overlay?.model.showError(e) }
+                if let model = overlay?.model, model.confirm == nil {
+                    if let e = l.error { model.showError(e) }
+                    else if l.on || model.state != .error { model.set(state: l.on && microphoneOpen() ? .listening : .idle) }
+                }
                 events.liveState(l)
             }
         case EventType.liveTranscript:
@@ -988,7 +1006,9 @@ public final class ClientSession {
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
-                if a.who == "user", a.active, !busy, microphoneOpen() { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.active, !busy, microphoneOpen(), overlay?.model.confirm == nil {
+                    overlay?.model.set(state: .listening)
+                }
                 events.liveActivity(a)
             }
         case EventType.clockReport:
@@ -1397,7 +1417,7 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
-        if scope == .escape { escapePressed() }
+        if scope == .escape { events.stopMicrophone(); escapePressed() }
         inFlight = nil
         busy = false
         generation = UUID()
