@@ -160,55 +160,6 @@ struct OBTextButton: ButtonStyle {
     }
 }
 
-/// A selectable card: icon, title, one line, and who gets the data. The
-/// selected card has a thick border and a "Selected" tag, not colour alone.
-struct OBChoiceCard: View {
-    let icon: String
-    let title: String
-    let line: String
-    var footnote: String?
-    let selected: Bool
-    var enabled = true
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 10) {
-                    Image(systemName: icon).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(selected ? OB.actionText : OB.ink)
-                        .frame(width: 30, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(selected ? OB.action : OB.surface))
-                        .accessibilityHidden(true)
-                    Text(title).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
-                    Spacer(minLength: 4)
-                    if selected {
-                        Label("Selected", systemImage: "checkmark.circle.fill")
-                            .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText)
-                            .labelStyle(.titleAndIcon)
-                    }
-                }
-                Text(line).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                if let footnote {
-                    Text(footnote).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: 14).fill(selected ? OB.cardOn : OB.card))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? OB.action : OB.line, lineWidth: selected ? 2.5 : 1))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
-            .opacity(enabled ? 1 : 0.6)
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .obControl(title, hint: [line, footnote].compactMap { $0 }.joined(separator: ". "),
-                   value: selected ? "Selected" : "Not selected")
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
 /// A two or three way choice drawn as pills (pure SwiftUI so it renders to PNG).
 struct OBSegments<V: Hashable>: View {
     let label: String

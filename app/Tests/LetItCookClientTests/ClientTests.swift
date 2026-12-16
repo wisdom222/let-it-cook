@@ -170,7 +170,7 @@ import Testing
     /// before anything is posted, in every acting mode.
     @Test(arguments: ["press ctrl+cmd+q", "press cmd+option+escape", "press cmd+shift+q", "press cmd+option+shift+q",
                       "press rightcmd+ctrl+q", "press command+control+Q", "press cmd+opt+esc", "press fn+ctrl+cmd+q",
-                      "press cmd+option+shift+escape"])
+                      "press cmd+option+shift+escape", "press rightctrl+rightwin+q", "press rightwin+rightalt+escape"])
     func sessionChordsAreNeverPosted(text: String) {
         for (mode, appOnly) in [(InputMode.drive, true), (.drive, false), (.background, true)] {
             let (e, poster) = executor(mode)

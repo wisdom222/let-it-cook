@@ -92,6 +92,7 @@ import Testing
     @Test func keys() {
         #expect(Keys.normalize("Ctrl") == "control")
         #expect(Keys.normalize("⌘") == "cmd")
+        #expect(Keys.parseCombo("rightctrl+rightalt+rightwin+t") == ["rightcontrol", "rightoption", "rightcmd", "t"])
         #expect(Keys.normalize("nope") == nil)
         #expect(Keys.parseCombo("+") == nil)
         #expect(Keys.parseCombo("plus") == ["+"])

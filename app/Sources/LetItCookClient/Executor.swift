@@ -188,7 +188,6 @@ public final class Executor {
         if sessionChords.contains(set) { return sessionChordRefused }
         return appOnly && appOnlyChords.contains(set) ? appOnlyChordRefused : nil
     }
-    static func isSessionChord(_ keys: [String]) -> Bool { sessionChords.contains(chordKeys(keys)) }
     /// Keys go only to the shared app: Private Drive and Background.
     var keysStayInApp: Bool { mode == .background || (mode == .drive && targetApp != nil && restrictClicksToTarget) }
     /// cmd or control is down, so typed text would run shortcuts.

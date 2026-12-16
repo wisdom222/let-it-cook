@@ -51,6 +51,25 @@ def test_layout_key_up_uses_original_code():
     assert sent == [((12, True), 0x20000), ((12, False), 0x20000)]
 
 
+def test_mac_and_planner_agree_on_every_key_code_alias_and_modifier():
+    import ast
+    from pathlib import Path
+
+    from letitcook.act.keys import ALIASES
+
+    swift = (Path(__file__).parents[1] / "app/Sources/LetItCookCore/Keys.swift").read_text()
+
+    def literal(name):
+        # These three Swift dictionaries use quoted strings and integer literals.
+        lines = swift.split(f"static let {name}:", 1)[1].split("= [", 1)[1].split("\n    ]", 1)[0]
+        return ast.literal_eval("{" + "\n".join(line.split("//")[0] for line in lines.splitlines()) + "}")
+
+    assert KEY_CODES == literal("codes")
+    assert ALIASES == literal("aliases")
+    assert MODIFIER_FLAGS == literal("modifierFlags")
+    assert set(ALIASES.values()) <= KEY_CODES.keys()
+
+
 def test_parse_combo_plus_and_safety():
     from letitcook.safety.gate import SafetyGate
 

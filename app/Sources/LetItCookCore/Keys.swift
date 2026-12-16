@@ -27,6 +27,7 @@ public enum Keys {
 
     public static let aliases: [String: String] = [
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd",
+        "rightwin": "rightcmd", "rightalt": "rightoption", "rightctrl": "rightcontrol",
         "alt": "option", "opt": "option", "⌥": "option",
         "ctrl": "control", "ctl": "control", "⌃": "control",
         "⇧": "shift",
@@ -55,8 +56,6 @@ public enum Keys {
 
     public static func normalize(_ name: String) -> String? {
         let k = name.trimmingCharacters(in: .whitespaces).lowercased()
-        if k.isEmpty { return nil }
-        if k.count == 1, codes[k] != nil { return k }
         let a = aliases[k] ?? k
         return codes[a] != nil ? a : nil
     }
@@ -64,18 +63,16 @@ public enum Keys {
     /// "cmd+shift+t" -> ["cmd", "shift", "t"]; nil if any key is unknown.
     public static func parseCombo(_ combo: String) -> [String]? {
         let text = combo.trimmingCharacters(in: .whitespaces)
-        if text == "+" { return nil }
         var parts = text.replacingOccurrences(of: " ", with: "").components(separatedBy: "+")
-        if parts.count >= 2, parts.last == "", text.hasSuffix("++") {
+        if text.hasSuffix("++") {
             parts = Array(parts.dropLast(2)) + ["+"]
         }
         var keys: [String] = []
         for p in parts {
-            if p.isEmpty { return nil }
             guard let n = normalize(p) else { return nil }
             keys.append(n)
         }
-        return keys.isEmpty ? nil : keys
+        return keys
     }
 
     public static func flags<S: Sequence>(for keys: S) -> UInt64 where S.Element == String {
