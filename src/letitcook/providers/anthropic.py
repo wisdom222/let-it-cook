@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
 
@@ -80,6 +80,14 @@ class AnthropicProvider:
                 self.timing.tokens(ev.get("message", {}).get("usage"))
             elif kind == "message_delta":
                 self.timing.tokens(ev.get("usage"))
+                delta = ev.get("delta", {})
+                if not isinstance(delta, dict):
+                    raise ProviderError("Invalid Anthropic message delta")
+                reason = delta.get("stop_reason")
+                if reason == "max_tokens":
+                    raise ReplyCut("Anthropic reply was incomplete")
+                if reason not in (None, "end_turn"):
+                    raise ProviderError("Anthropic reply was incomplete")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":

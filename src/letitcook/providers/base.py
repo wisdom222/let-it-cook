@@ -36,6 +36,7 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "ReplyCut",
     "Delta",
 ]
 
@@ -65,6 +66,10 @@ class ProviderError(RuntimeError):
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+
+
+class ReplyCut(ProviderError):
+    """Output token limit. A planner may keep finished lines, never its pending tail."""
 
 
 def unreadable_reply(exc: BaseException) -> bool:

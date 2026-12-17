@@ -10,7 +10,7 @@ from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
 from ._http import first_choice, sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
 # Thinking off on Ollama. /v1/chat/completions reads `reasoning_effort`
@@ -124,7 +124,9 @@ class OpenAICompatibleProvider:
             delta, finish = choice.get("delta", {}), choice.get("finish_reason")
             if not isinstance(delta, dict) or not isinstance(delta.get("content"), (str, type(None))):
                 raise ProviderError(f"Invalid {self.vendor} delta")
-            if finish in ("length", "content_filter", "error"):
+            if finish == "length":
+                raise ReplyCut(f"{self.vendor} reply was incomplete")
+            if finish in ("content_filter", "error"):
                 raise ProviderError(f"{self.vendor} reply was incomplete")
             yield delta, finish
 

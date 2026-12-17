@@ -222,23 +222,14 @@ Parsed = Union[Command, Rejected]
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_ESCAPES = {"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}
+_ESCAPED = re.compile(r"""\\([nt"'\\])""")
 
 
 def _unquote(text: str) -> str:
     s = text.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        s = s[1:-1]
-        out, i = [], 0
-        while i < len(s):
-            ch = s[i]
-            if ch == "\\" and i + 1 < len(s):
-                nxt = s[i + 1]
-                out.append({"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}.get(nxt, "\\" + nxt))
-                i += 2
-                continue
-            out.append(ch)
-            i += 1
-        return "".join(out)
+        return _ESCAPED.sub(lambda m: _ESCAPES[m[1]], s[1:-1]) if "\\" in s else s[1:-1]
     return s
 
 
@@ -247,24 +238,18 @@ def _unterminated_quote(text: str) -> bool:
     s = text.strip()
     if not s or s[0] not in "\"'":
         return False
-    i = 1
-    while i < len(s):
-        if s[i] == "\\":
-            i += 2
-            continue
-        if s[i] == s[0]:
-            return False
-        i += 1
-    return True
+    return s[0] not in (re.sub(r"\\.", "", s[1:], flags=re.S) if "\\" in s else s[1:])
 
 
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
+    s = line.strip()
+    if not s.isascii() and any(c in s for c in "“”„‘’"):
+        s = s.translate(_SMART)
+    if s and not s[0].isalpha():
+        s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
-    s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
-    return s
+    return re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s) if "(" in s else s
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:
@@ -272,6 +257,9 @@ def _nums(tokens: list[str], n: int) -> list[int] | None:
         return None
     out = []
     for t in tokens[:n]:
+        if len(t) <= 9 and t.isdecimal():
+            out.append(int(t))
+            continue
         if not re.fullmatch(_NUM, t):
             return None
         value = float(t)
@@ -436,22 +424,16 @@ def parse_line(
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
 
-    tokens = [t for t in re.split(r"[\s,]+", rest) if t]
+    tokens = rest.replace(",", " ").split()
 
-    if verb in {"move", "double"}:
+    if verb in {"move", "double", "click"}:
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
-
-    if verb == "click":
-        xy = _nums(tokens, 2)
-        if xy is None:
-            return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
-        if not in_bounds(*xy):
-            return bad(f"point {xy[0]},{xy[1]} outside screenshot")
+        if verb != "click":
+            return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
         count = 1
         for t in tokens[2:]:
@@ -462,8 +444,6 @@ def parse_line(
                 count = int(tl[1:])
             else:
                 return bad(f"unknown click option {t!r}")
-        if not 1 <= count <= 3:
-            return bad("click count must be 1-3")
         return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
 
     if verb == "drag":
@@ -482,23 +462,18 @@ def parse_line(
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
 
-    if verb == "inspect":
+    if verb in ("inspect", "copy"):
         v = _nums(tokens, 4)
         if v is None:
-            return bad("inspect needs X Y W H")
-        if v[2] <= 0 or v[3] <= 0:
+            return bad(f"{verb} needs X Y W H")
+        if verb == "copy":
+            if min(v[2], v[3]) < MIN_COPY_PX:
+                return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
+            if not in_bounds(v[0], v[1]):
+                return bad("copy region starts outside screenshot")
+        elif min(v[2], v[3]) <= 0:
             return bad("inspect needs positive W H")
-        return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
-
-    if verb == "copy":
-        v = _nums(tokens, 4)
-        if v is None:
-            return bad("copy needs X Y W H")
-        if v[2] < MIN_COPY_PX or v[3] < MIN_COPY_PX:
-            return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
-        if not in_bounds(v[0], v[1]):
-            return bad("copy region starts outside screenshot")
-        return Command("copy", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
+        return Command(verb, {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
         if not tokens:
@@ -636,7 +611,7 @@ class LineParser:
 
     width: int | None = None
     height: int | None = None
-    buffer: str = ""
+    _parts: list[str] = field(default_factory=list, init=False)
     count: int = 0
     in_fence: bool = False
     prose: list[str] = field(default_factory=list)
@@ -651,26 +626,31 @@ class LineParser:
             # would reach the client as if they were pixels.
             raise ValueError(f"{NORM1000} needs the frame width and height, got {self.width}x{self.height}")
 
+    @property
+    def buffer(self) -> str:
+        return "".join(self._parts)
+
     def feed(self, chunk: str) -> list[Parsed]:
-        self.buffer += chunk
-        out: list[Parsed] = []
-        while "\n" in self.buffer:
-            line, self.buffer = self.buffer.split("\n", 1)
-            out.extend(self._line(line))
-        return out
+        if "\n" not in chunk:
+            self._parts.append(chunk)
+            return []
+        lines = chunk.split("\n")
+        lines[0] = self.buffer + lines[0]
+        self._parts = [lines.pop()]
+        return [p for line in lines if (p := self._line(line)) is not None]
 
     def flush(self) -> list[Parsed]:
-        line, self.buffer = self.buffer, ""
-        return self._line(line) if line.strip() else []
+        line, self._parts = self.buffer, []
+        return [p] if line and (p := self._line(line)) is not None else []
 
-    def _line(self, line: str) -> list[Parsed]:
+    def _line(self, line: str) -> Parsed | None:
         stripped = line.strip()
         if stripped.startswith("```"):
             self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()
             # ```text  -> language tag, ignore; ```click 1 2``` -> command
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
-                return []
+                return None
             line = rest
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
@@ -682,9 +662,9 @@ class LineParser:
         if p is None:
             if stripped:
                 self.prose.append(stripped)
-            return []
+            return None
         self.count += 1
-        return [p]
+        return p
 
 
 def parse_all(
@@ -708,8 +688,8 @@ def coordinate_space(provider, override: str | None = None) -> str:
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
     model = model.lower()
-    # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
+    # Match the final model name only. Older Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name):
+    if re.match(r"(?:qwen3(?:-vl|\.5)|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

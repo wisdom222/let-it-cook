@@ -42,7 +42,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, ProviderError, unreadable_reply
+from ..providers.base import Message, Provider, ProviderError, ReplyCut, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -442,7 +442,7 @@ class Brain:
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
-        self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._refused_turn = False  # never verify a broken plan as complete
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
         # line went past a limit (the rest of the turn is skipped).
@@ -692,7 +692,7 @@ class Brain:
         Counts strokes (`drag`, `hold mouse`) and moves while the button is
         held. Once a line went past, every later line of the turn is skipped,
         except a release: letting go of what is held always runs."""
-        if not self._stroke_capped and cmd.verb not in ("drag", "hold", "move"):
+        if self._releasing or (not self._stroke_capped and cmd.verb not in ("drag", "hold", "move")):
             return None
         held = self._held_at is not None or self.gate.mouse_held()
         if self._stroke_capped:
@@ -839,23 +839,26 @@ class Brain:
             )
         return plan
 
-    async def _let_go_before_exit(self, why: str) -> None:
-        """A run is ending (done, early done, max turns, timeout, an
-        interrupt, an error or a cancel) with the mouse button still down.
-        Letting go where the pointer is would fire the control under it: move
-        back to where the button went down and let go there first, even after
-        a stop. Best effort: if the move does not run, the button stays down."""
-        if self._held_at is None:
+    async def _let_go_before_exit(self, why: str, *, keys: bool = False) -> None:
+        """Undo a drag at its origin. A new plan also needs any held keys up."""
+        held = self.gate.held - {"mouse"} if keys else ()
+        if self._held_at is None and not held:
             return
         frame = self.ring.newest()
-        release = parse_line("release mouse")
-        if frame is None or not isinstance(release, Command):
+        if frame is None:
             return
-        now = self.clock.now()
-        timing = ActionTiming(0, 0, f"release mouse  [{why}]", frame.t, now, now, now, now)
         self._releasing = True
         try:
-            await self._release_where_pressed(release, timing, frame)
+            # Never use release all. A failed move back must not trigger a drop.
+            for key in (["mouse"] if self._held_at is not None else []) + sorted(held):
+                name = {",": "comma", "`": "grave"}.get(key, key)
+                release = parse_line(f"release {name}")
+                now = self.clock.now()
+                timing = ActionTiming(0, 0, f"release {name}  [{why}]", frame.t, now, now, now, now)
+                if key == "mouse":
+                    await self._release_where_pressed(release, timing, frame)
+                else:
+                    await self._dispatch(release, timing, frame)
         finally:
             self._releasing = False
 
@@ -1702,27 +1705,28 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide and self.decider is not None:
             replan_task = asyncio.create_task(self._replan_watch(frame))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = aiter(self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens))
         line_start: float | None = None
-        stopped = False
-
-        done_queued = False
+        stopped = broken = done_queued = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, broken
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if done_queued:
-                    # `done` ends the turn: lines the model wrote after it never run.
-                    self.print(f"ignored after done: {p.raw}")
-                    self._log("after_done", turn=turn, raw=p.raw)
-                    continue
+                    return
                 if isinstance(p, Rejected):
-                    self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
-                    self._log("rejected", raw=p.raw, reason=p.reason)
-                    continue
+                    # A later Return may submit the old field value. Keep only the valid prefix.
+                    broken = True
+                    name = re.split(r"[^a-zA-Z_]", p.raw, maxsplit=1)[0]
+                    if re.fullmatch(r"(?:click|move|double) \d{1,6} \d{1,6}", p.raw):
+                        name = p.raw
+                    reason = "unknown key or option" if p.reason.startswith("unknown ") else p.reason
+                    self.print(f"rejected: {name!r} ({reason})")
+                    self.feedback.append(f"rejected {name!r}: {reason}. The rest did not run. Check the new screen.")
+                    self._log("rejected", raw=name, reason=reason)
+                    return
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
@@ -1745,7 +1749,25 @@ class Brain:
 
         guard = StreamGuard()
         try:
-            async for raw_chunk in stream:
+            while True:
+                try:
+                    raw_chunk = await anext(stream)
+                except ReplyCut:
+                    if not n_cmds and not self._stopping():
+                        raise  # no progress, do not send the same screen again
+                    broken = True
+                    self.feedback.append("Output token limit reached. Only complete lines ran. Check the new screen.")
+                    break
+                except StopAsyncIteration:
+                    if guard.missing:
+                        broken = True
+                        self._log("stream_gap", turn=turn, waiting=guard.missing)
+                        self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                    elif not guard.text.strip() and not self._stopping():
+                        raise ProviderError("the planner returned no text") from None
+                    else:
+                        handle(parser.flush(), self.clock.now(), line_start)
+                    break
                 now = self.clock.now()
                 if self.frame_ready and not self.frame_ready(frame):
                     self.killswitch.trigger("screen capture paused during planning")
@@ -1762,28 +1784,18 @@ class Brain:
                         "Your reply started over with different lines after some had already run. "
                         "Look at the new screenshot and plan from there."
                     )
-                    stopped = True
+                    broken = True
                     break
                 if not chunk:
                     continue
                 if line_start is None and chunk.strip():
                     line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
+                if parsed := parser.feed(chunk):
                     handle(parsed, now, line_start)
+                    if broken:
+                        break
+                if "\n" in chunk:
                     line_start = now if parser.buffer.strip() else None
-                else:
-                    parser.feed(chunk)
-            else:
-                if guard.missing:
-                    # A gap that was never filled: the lines after it never run.
-                    self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
-                    self._log("stream_gap", turn=turn, waiting=guard.missing)
-                    self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
-                elif not guard.text.strip() and not self._stopping():
-                    raise ProviderError("the planner returned no text")
-                else:
-                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1806,11 +1818,18 @@ class Brain:
                 replan_task.cancel()
                 await asyncio.gather(replan_task, return_exceptions=True)
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or broken) and aclose:
                 try:
                     await aclose()
                 except Exception:
                     pass
+        # Let already queued commands finish before marking the plan incomplete.
+        self._refused_turn |= broken
+        if (self._refused_turn or self._stroke_capped) and not self._stopping():
+            self._done_summary = None
+            await self._let_go_before_exit("incomplete plan", keys=True)
+            if self.gate.held:
+                self.killswitch.trigger("could not release held input")
         pt = getattr(self.provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
@@ -1819,8 +1838,8 @@ class Brain:
             "turn_done",
             turn=turn,
             commands=n_cmds,
-            text=guard.text,
-            prose=parser.prose[-5:],
+            text="" if broken else guard.text,
+            prose=[] if broken else parser.prose[-5:],
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
@@ -1828,7 +1847,7 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not broken:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
@@ -2247,7 +2266,12 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
+            if (
+                self.cfg.guide
+                and self._showed
+                and not self._refused_turn
+                and (self._done_summary is not None or not self._inspected)
+            ):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
@@ -2255,7 +2279,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            if not self._refused_turn and self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.

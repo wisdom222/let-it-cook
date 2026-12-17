@@ -69,6 +69,22 @@ def test_anthropic_stream(mock, monkeypatch):
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
 
 
+@pytest.mark.parametrize("reason", ["max_tokens", "refusal", "model_context_window_exceeded", "pause_turn"])
+def test_anthropic_does_not_flush_a_cut_coordinate(mock, monkeypatch, reason):
+    mock(
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 640 3"}},
+                {"type": "message_delta", "delta": {"stop_reason": reason}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test", cfg_with(monkeypatch, ANTHROPIC_API_KEY="test"))
+    with pytest.raises(ProviderError, match="incomplete"):
+        collect(provider)
+
+
 def test_gemini_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

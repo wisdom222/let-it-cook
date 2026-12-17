@@ -78,6 +78,28 @@ def test_pending_chunks_are_bounded():
     assert g.diverged == "too many chunks out of order"
 
 
+def test_overlapping_unicode_and_mixed_deltas_survive_a_restart():
+    chunks = ["搜", Delta("索🔍", 1), Delta("def", 6), Delta("🔍abcd", 2), Delta("搜索", 0, 1), "🔍abcdef", "!"]
+    text, guard = _through(chunks)
+    assert text == guard.text == "搜索🔍abcdef!" and not guard.diverged and not guard.missing
+
+
+def test_conflicting_buffered_overlap_cannot_expose_a_new_line():
+    text, guard = _through([Delta("go\n", 0), Delta("BAD", 6), Delta("abcdef", 3)])
+    assert guard.diverged and text == guard.text == "go\n"
+
+
+def test_a_shorter_restart_does_not_finish_the_previous_partial_click():
+    async def stream(*args, **kwargs):
+        yield Delta("click 40 3", 0)
+        yield Delta("click", 0, 1)
+
+    brain, provider, backend, _ = _live("", max_turns=1)
+    provider.stream = stream
+    asyncio.run(brain.run("click"))
+    assert not backend.posted
+
+
 # --------------------------------------------------------- through the brain
 
 
@@ -133,6 +155,102 @@ def test_lines_after_a_lost_chunk_never_run():
     brain.provider = Lossy()
     asyncio.run(brain.run("search"))
     assert _clicks(backend) == 1 and _typed(backend) == []
+
+
+@pytest.mark.parametrize("chunk", [1, 512])
+def test_invalid_field_cannot_submit_existing_text_or_claim_success(chunk):
+    plan = 'click 10 20\ntype #7 "private draft"\npress return\ndone "sent"\n'
+    brain, provider, backend, _ = _live([plan, 'done "checked"'], max_turns=2)
+    provider.chunk = chunk
+    result = asyncio.run(brain.run("compose"))
+    assert result.turns == 2 and result.summary == "checked"
+    assert _clicks(backend) == 1 and not any(e.kind == "key_down" for e in backend.posted)
+    feedback = provider.calls[1]["messages"][1].content
+    assert "no element table" in feedback and "private draft" not in feedback
+
+
+def test_rejection_closes_stream_and_does_not_wait_for_another_token():
+    closed = []
+
+    async def stream(*args, **kwargs):
+        try:
+            yield 'type "unfinished\n'
+            pytest.fail("requested another token after a rejected line")
+        finally:
+            closed.append(True)
+
+    brain, provider, backend, _ = _live("", max_turns=1)
+    provider.stream = stream
+    result = asyncio.run(brain.run("compose"))
+    assert result.status == "max_turns" and closed == [True] and not backend.posted
+
+
+@pytest.mark.parametrize(
+    "tail, mode",
+    [
+        ("click 99999 8", {}),
+        ("press cmd+space\nrelease shift\n", {"background": True}),
+        ("press cmd+tab\ndone\n", {"private_drive": True}),
+    ],
+)
+def test_a_broken_plan_cannot_leave_shift_down_or_pass_early_done(tail, mode):
+    from letitcook.decide.fake import FakeDecider
+
+    brain, provider, backend, _ = _live(
+        ["hold shift\n" + tail, 'press a\ndone "ok"'],
+        decider=FakeDecider({"risk": 0, "step_done": 1}),
+        max_turns=2,
+        **mode,
+    )
+    asyncio.run(brain.run("edit"))
+    assert [(e.kind, e.key) for e in backend.posted if e.key] == [
+        ("key_down", "shift"),
+        ("key_up", "shift"),
+        ("key_down", "a"),
+        ("key_up", "a"),
+    ]
+    assert not brain.gate.held
+    assert "Held modifiers: none" in provider.calls[1]["messages"][1].content
+
+
+@pytest.mark.parametrize("key", ["comma", "grave"])
+def test_releasing_punctuation_uses_a_parseable_key_name(key):
+    brain, _, backend, _ = _live(f"hold {key}\nclick 99999 0\n", max_turns=1)
+    result = asyncio.run(brain.run("edit"))
+    assert result.status == "max_turns" and not brain.gate.held
+    assert [e.kind for e in backend.posted] == ["key_down", "key_up"]
+
+
+def test_failed_plan_returns_drag_to_press_point_before_replanning():
+    brain, provider, backend, _ = _live(
+        ["move 10 10\nhold mouse\nmove 40 20\nclick 99999 0\nrelease mouse\n", 'done "checked"'],
+        max_turns=2,
+    )
+    asyncio.run(brain.run("drag"))
+    moves = [e for e in backend.posted if e.kind in ("mouse_move", "mouse_drag")]
+    assert len(moves) == 3
+    assert (moves[-1].x, moves[-1].y) == (moves[0].x, moves[0].y)
+    assert backend.posted[-1].kind == "mouse_up"
+    assert "mouse:left" not in provider.calls[1]["messages"][1].content
+
+
+def test_token_limit_preserves_complete_actions_without_flushing_partial_coordinates():
+    from letitcook.providers.base import ReplyCut
+
+    brain, provider, backend, _ = _live("", max_turns=2)
+
+    async def stream(messages, **kwargs):
+        provider.calls.append(messages)
+        if len(provider.calls) == 1:
+            yield "click 30 50\nclick 640 3"
+            raise ReplyCut("incomplete")
+        yield 'done "checked"'
+
+    provider.stream = stream
+    result = asyncio.run(brain.run("open"))
+    assert _clicks(backend) == 1
+    assert [t.command for t in result.timings] == ["click 30 50", 'done "checked"']
+    assert "token limit" in provider.calls[1][1].content and "click 640 3" not in provider.calls[1][1].content
 
 
 # ----------------------------------------------------------------- Live calls

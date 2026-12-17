@@ -78,6 +78,13 @@ def test_a_repeat_skipped_line_does_not_leave_its_planned_focus():
 
 
 # ------------------------------------------------ 3: Background lets go where it pressed
+def test_invalid_field_lets_go_before_next_mac_command(monkeypatch):
+    turns = ['hold shift\ntype #7 "test"\npress return\n', 'press a\ndone "ok"\n']
+    ran, _ = run(monkeypatch, [SEARCH], turns, step_done=0.0)
+    assert ran[:3] == ["hold shift", "release shift", "press a"]
+    assert "press return" not in ran
+
+
 def test_a_refused_shortcut_in_the_last_turn_does_not_block_the_let_go(monkeypatch):
     # The planner repeats its last reply: every turn after the first is a
     # refused global shortcut, up to max turns.

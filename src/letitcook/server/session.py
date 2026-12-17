@@ -1203,7 +1203,7 @@ class Session:
                 stream = getattr(model, "stream_text", model.stream)
                 async for part in stream(messages, images=(), tools=(), max_tokens=800):
                     reply.feed(part)
-                    if len(reply.text) > 4_000:
+                    if len(reply) > 4_000:
                         break
             if reply.missing or reply.diverged or not reply.text.strip():
                 raise ValueError("incomplete selection answer")

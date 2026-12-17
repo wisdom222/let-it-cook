@@ -7,7 +7,7 @@ from typing import AsyncIterator, Sequence
 
 from ..redact import redact_provider_text
 from ._http import first_choice, sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
 
 
 def default_thinking(model: str) -> dict | None:
@@ -76,6 +76,8 @@ def visible_parts(event: dict):
     candidate = first_choice(event.get("candidates", []), "Gemini")
     if candidate is None:
         return
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise ReplyCut("Incomplete Gemini answer")
     if candidate.get("finishReason") not in (None, "STOP"):
         raise ProviderError("Incomplete Gemini answer")
     content = candidate.get("content", {})

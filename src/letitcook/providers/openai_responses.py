@@ -5,7 +5,7 @@ import os
 from dataclasses import asdict
 
 from ._http import _safe_error_text, sse_json
-from .base import Frame, Message, ProviderError, StreamTiming
+from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming
 
 
 def image_part(frame: Frame):
@@ -71,6 +71,10 @@ class OpenAIResponses:
                 self.timing.mark_done()
                 return
             elif kind in ("error", "response.failed", "response.incomplete", "response.refusal.done"):
+                if kind == "response.incomplete" and isinstance(response := event.get("response"), dict):
+                    details = response.get("incomplete_details")
+                    if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+                        raise ReplyCut("OpenAI Responses: response.incomplete")
                 raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event, key))
         raise ProviderError("Responses stream ended prematurely")
 
