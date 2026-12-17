@@ -554,8 +554,8 @@ def test_live_ws_url_and_setup_payload():
     assert setup["tools"][0]["functionDeclarations"][0]["name"] == "act"
 
 
-@pytest.mark.parametrize("mode", ["planner", "unpaced", "live"])
-def test_live_paces_planner_images_before_the_prompt(mode):
+@pytest.mark.parametrize("mode", ["planner", "unpaced", "live", "images_only", "after_answer"])
+def test_live_keeps_every_planner_image_in_the_question_turn(mode):
     clock = FakeClock(0.0)
     provider = GeminiLiveProvider(api_key="k", clock=clock)
     zoom = Frame(b"zoom", 64, 48, t=1.0)
@@ -574,7 +574,12 @@ def test_live_paces_planner_images_before_the_prompt(mode):
             options["pace_images"] = False
         elif mode == "live":
             options["frames"] = frames()
-        async for _ in provider.stream([Message("user", prompt)], images=[FRAME_1280, zoom], **options):
+        messages = [Message("system", "private system")]
+        if mode != "images_only":
+            messages.extend([Message("user", "Earlier"), Message("assistant", "Answer")])
+            if mode != "after_answer":
+                messages.append(Message("user", prompt))
+        async for _ in provider.stream(messages, images=[FRAME_1280, zoom], **options):
             pass
 
     with (
@@ -584,11 +589,127 @@ def test_live_paces_planner_images_before_the_prompt(mode):
         connect.return_value.__aenter__.return_value = ws
         asyncio.run(run())
 
-    expected = [(0.0, FRAME_1280.jpeg)]
-    if mode == "planner":
-        expected.append((1.0, zoom.jpeg))
-    assert [(t, base64.b64decode(m["realtimeInput"]["video"]["data"])) for t, m in sent[1:-1]] == expected
-    assert sent[-1][1]["clientContent"]["turns"][0]["parts"] == [{"text": prompt}]
+    assert clock() == 0 and sent[0][1]["setup"]["systemInstruction"]["parts"] == [{"text": "private system"}]
+    content = sent[1][1]["clientContent"]
+    assert content["turnComplete"] is True
+    turns = content["turns"]
+    assert turns[:-1] == (
+        []
+        if mode == "images_only"
+        else [
+            {"role": "user", "parts": [{"text": "Earlier"}]},
+            {"role": "model", "parts": [{"text": "Answer"}]},
+        ]
+    )
+    assert turns[-1]["role"] == "user"
+    *pictures, question = turns[-1]["parts"]
+    assert [p["inlineData"] for p in pictures] == [{"mimeType": f.mime, "data": f.b64()} for f in (FRAME_1280, zoom)]
+    assert question["text"] == (
+        "Describe what is on screen and suggest the next step." if mode in {"images_only", "after_answer"} else prompt
+    )
+    assert provider.state.frames_sent == 2 + len(sent[2:]) and provider.state.frames_dropped_rate_limit == 0
+    if mode != "live":
+        assert len(sent) == 2
+
+
+@pytest.mark.parametrize("phase", ["setup", "receive", "task"])
+def test_cancel_during_live_read_leaves_no_receiver_or_late_frames(phase):
+    async def run():
+        provider = GeminiLiveProvider(api_key="k")
+        cm = AsyncMock()
+        socket = cm.__aenter__.return_value
+        ready, closed = asyncio.Event(), asyncio.Event()
+
+        async def read():
+            if phase != "setup" and socket.recv.await_count == 1:
+                return '{"setupComplete":{}}'
+            ready.set()
+            try:
+                await asyncio.Future()
+            finally:
+                closed.set()
+
+        async def turn():
+            return [t async for t in provider.stream([Message("user", "Go")], images=[FRAME_1280])]
+
+        socket.recv.side_effect = read
+        with patch("letitcook.providers.gemini_live.connect", return_value=cm):
+            task = asyncio.create_task(turn())
+            await ready.wait()
+            if phase == "task":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await provider.cancel()
+                assert await task == []
+        assert closed.is_set() and cm.__aexit__.await_count == 1
+        assert provider.state.frames_sent == int(phase != "setup")
+        assert socket.send.await_count == {"setup": 1, "receive": 3, "task": 2}[phase]
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+def test_client_cancel_discards_the_rest_of_the_same_packet():
+    async def run():
+        cm = AsyncMock()
+        cm.__aenter__.return_value.recv.side_effect = [
+            '{"setupComplete":{}}',
+            json.dumps(
+                {
+                    "serverContent": {
+                        "modelTurn": {"parts": [{"text": "one"}, {"text": "two"}]},
+                        "outputTranscription": {"text": "three"},
+                        "turnComplete": True,
+                    }
+                }
+            ),
+        ]
+        provider = GeminiLiveProvider(api_key="k")
+        with patch("letitcook.providers.gemini_live.connect", return_value=cm):
+            reply = []
+            async for part in provider.stream([Message("user", "go")]):
+                reply.append(part)
+                await provider.cancel()
+        assert reply == ["one"]
+
+    asyncio.run(run())
+
+
+def test_live_cancel_discards_queued_sends_and_clears_revoked_handles():
+    async def run():
+        cm = AsyncMock()
+        ws = cm.__aenter__.return_value
+        secret = "my-private-key"
+        ws.recv.side_effect = [
+            '{"setupComplete":{}}',
+            '{"sessionResumptionUpdate":{"newHandle":"first","resumable":true}}',
+            '{"sessionResumptionUpdate":{"resumable":false}}',
+            json.dumps({"toolCallCancellation": {"ids": [str(n) for n in range(1000)]}}),
+            json.dumps({"error": {"status": secret, "message": "sensitive content"}}),
+        ]
+        with patch("letitcook.providers.gemini_live.connect", return_value=cm):
+            async with GeminiLiveProvider(api_key=secret).open_session() as s:
+                await s.recv_message()
+                assert s.state.valid_handle() == "first"
+                await s.recv_message()
+                assert s.state.valid_handle() is None and not await s.reconnect()
+                assert len((await s.recv_message())["toolCallCancellation"]["ids"]) == 1000
+                assert s.state.cancelled_tool_ids == [str(i) for i in range(872, 1000)]
+                msg = str(await s.recv_message())
+                assert secret not in msg and "sensitive content" not in msg
+                async with s._send_lock:
+                    frame = asyncio.create_task(s.send_frame(FRAME_1280))
+                    audio = asyncio.create_task(s.send_audio(b"12"))
+                    prompt = asyncio.create_task(s.send_client_content([Message("user", "what")], images=[FRAME_1440]))
+                    await asyncio.sleep(0)
+                    cancel = asyncio.create_task(s.cancel())
+                    await asyncio.sleep(0)
+                await asyncio.gather(cancel, frame, audio, prompt)
+                assert not frame.result() and ws.send.await_count == 2
+                assert not s.state.frames_sent and not s.state.audio_bytes_sent
+
+    asyncio.run(asyncio.wait_for(run(), 2))
 
 
 def test_live_stream_audio_frames_rate_limit_and_transcription():

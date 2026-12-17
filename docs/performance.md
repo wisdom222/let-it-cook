@@ -245,6 +245,17 @@ This isolates Python HTTP handling and local connection setup. It excludes TLS, 
 
 A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty rotations after one warm-up measured the interval from acknowledgement to sending audio waiting for the new connection. A 100 ms polling loop took 93.2 ms at p50 and 93.6 ms at p95. An event fired on setup completion reduced this to 0.052 ms and 0.112 ms. This isolates local scheduling. Network delay, inference and speech recognition were excluded. Separate tests stop the session during teardown or setup and verify that waiting audio is discarded. The live capture path skips frames received during rotation.
 
+### Ordered images in a Gemini Live planner turn
+
+A loopback WebSocket accepted setup, checked the image bytes in order and returned fixed text, without TLS, compression, a model or a real key. Each trial used a fresh connection. Two blocks per version ran in reverse order, with a warm-up excluded from each block. The numbers are the two block medians for the entire request through connection close.
+
+| Payload | Trials per build | [3aa8c1f](https://github.com/wisdom222/let-it-cook/commit/3aa8c1f) (ms) | Revised (ms) |
+|---|---:|---:|---:|
+| 50 KB screen and 9 KB zoom, one reply fragment | 16 | 1004.5, 1003.3 | 0.89, 0.99 |
+| 50 KB screen, 256 reply fragments | 64 | 21.2, 20.2 | 2.71, 2.69 |
+
+The first test removes a one-second video pacing delay from a text question. Both pictures are in the same user turn. Realtime voice still has a one-frame-per-second video cap. The second test removes two local tasks per incoming fragment. [Offline tests](../tests/test_gemini_providers.py) check ordering, audio pacing, cancellation and reconnects. These measurements use synthetic bytes and cannot establish model accuracy or internet latency.
+
 ### Finding Live controls
 
 The [label tests](../tests/test_live.py) pair 16 English and Chinese requests with a similar control higher on the screen. These deliberately difficult cases include a search field and button with the same name, and a longer title starting with the same word. In [eac5289](https://github.com/wisdom222/let-it-cook/tree/eac5289), the local matcher picked the intended control twice, chose the other control four times and missed ten. The revised matcher selected all 16 correctly. This set measures those specific ambiguities, without a model or speech recognition.

@@ -25,10 +25,12 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
-from ..redact import redact
+from ..redact import redact_provider_text
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, require_key
+from .gemini import _conversation
 
 DEFAULT_MODEL = "gemini-4-live"
+DEFAULT_PROMPT = "Describe what is on screen and suggest the next step."
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_AUDIO_SAMPLE_RATE = 16_000
 MAX_VIDEO_FPS = 1.0
@@ -48,12 +50,15 @@ def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
     return f"{scheme}://{host}/ws/google.ai.generativelanguage.{version}.GenerativeService.BidiGenerateContent"
 
 
-def _decode_ws_message(raw: str | bytes | bytearray) -> dict[str, Any]:
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
+def _decode_ws_message(raw: str | bytes | bytearray, key: str) -> dict[str, Any]:
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ProviderError("Gemini Live sent a non-object WebSocket payload")
+    if "error" in data:
+        error = data["error"]
+        status = (error.get("status") or error.get("code")) if isinstance(error, dict) else None
+        detail = str(status) if isinstance(status, (str, int)) else "unknown"
+        data["error"] = {"status": redact_provider_text(detail, (key,))[:80]}
     return data
 
 
@@ -190,7 +195,7 @@ class LiveSessionState:
     cancelled_tool_ids: list[str] = field(default_factory=list)
 
     def valid_handle(self, now: float | None = None) -> str | None:
-        if not self.resumption_handle or self.resumption_handle_at is None:
+        if not self.resumable or not self.resumption_handle or self.resumption_handle_at is None:
             return None
         ts = time.monotonic() if now is None else now
         if (ts - self.resumption_handle_at) >= RESUMPTION_HANDLE_TTL_S:
@@ -237,7 +242,8 @@ class GeminiLiveSession:
         self._send_lock = asyncio.Lock()
         self._ready = asyncio.Event()
         self._last_frame_at: float | None = None
-        self._cancel_event = asyncio.Event()
+        self.cancelled = False
+        self._reading: asyncio.Timeout | None = None
         self._closed = False
         self.last_send_at: float | None = None
 
@@ -265,6 +271,8 @@ class GeminiLiveSession:
             self._ws_cm = cm
             if self._closed:
                 raise ProviderError("Gemini Live session was closed")
+            if self.cancelled:
+                return
             if timing is not None:
                 timing.mark_headers()
 
@@ -280,6 +288,8 @@ class GeminiLiveSession:
             await ws.send(json.dumps(setup_msg))
             self.last_send_at = self._clock()
             await self._await_setup_complete(ws)
+            if self.cancelled:
+                return
             if self._closed:
                 raise ProviderError("Gemini Live session was closed")
             self._ws = ws
@@ -292,31 +302,40 @@ class GeminiLiveSession:
     def _ws_closed_error(self, exc: ConnectionClosed) -> ProviderError:
         close = exc.rcvd or exc.sent
         code = close.code if close is not None else 1006
-        reason = redact((close.reason or "").strip(), (self._key,)) if close is not None else ""
+        reason = redact_provider_text((close.reason or "").strip(), (self._key,)) if close is not None else ""
         detail = f"code={code}, reason={reason}" if reason else f"code={code}"
         return ProviderError(f"Gemini Live WebSocket closed ({detail})")
 
+    async def _read(self, ws, timeout: float, phase: str) -> dict | None:
+        """One cancellable read. No detached socket or event tasks per packet."""
+        try:
+            async with asyncio.timeout(timeout) as self._reading:
+                raw = await ws.recv()
+        except TimeoutError as exc:
+            if self.cancelled:
+                return None
+            raise ProviderError(f"Gemini Live {phase} timed out") from exc
+        finally:
+            self._reading = None
+        if self.cancelled:
+            return None
+        msg = _decode_ws_message(raw, self._key)
+        if "error" in msg:
+            raise ProviderError(f"Gemini Live {phase} error: {msg['error']['status']}")
+        self._handle_control_fields(msg)
+        return msg
+
     async def _await_setup_complete(self, ws) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
-        while True:
+        while not self.cancelled:
             remaining = deadline - self._clock()
             if remaining <= 0:
                 raise ProviderError("Gemini Live setup timed out")
             try:
-                # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops
-                # a cancel that lands as a message arrives.
-                async with asyncio.timeout(remaining):
-                    raw = await ws.recv()
-            except TimeoutError as exc:
-                raise ProviderError("Gemini Live setup timed out") from exc
+                msg = await self._read(ws, remaining, "setup")
             except ConnectionClosed as exc:
                 raise self._ws_closed_error(exc) from exc
-            msg = _decode_ws_message(raw)
-            self._handle_control_fields(msg)
-            if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {redact(str(status), (self._key,))}")
-            if "setupComplete" in msg or "setup_complete" in msg:
+            if msg is None or "setupComplete" in msg or "setup_complete" in msg:
                 return
 
     async def close(self) -> None:
@@ -357,7 +376,7 @@ class GeminiLiveSession:
         finally:
             self._ready.set()
 
-    async def _send_json(self, payload: dict[str, Any]) -> None:
+    async def _send_json(self, payload: dict[str, Any], *, interrupt: bool = False) -> bool:
         if not self._ready.is_set():
             try:
                 async with asyncio.timeout(5):
@@ -365,10 +384,13 @@ class GeminiLiveSession:
             except TimeoutError as exc:
                 raise ProviderError("Gemini Live WebSocket is not connected") from exc
         async with self._send_lock:
+            if self.cancelled and not interrupt:
+                return False
             if self._ws is None or self._closed:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             await self._ws.send(json.dumps(payload))
         self.last_send_at = self._clock()
+        return True
 
     async def send_tool_response(self, responses: Sequence[Mapping[str, Any]]) -> None:
         """Answer `toolCall.functionCalls` (each: id, name, response)."""
@@ -394,7 +416,7 @@ class GeminiLiveSession:
                 if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
                     continue
                 raise self._ws_closed_error(exc) from exc
-            msg = _decode_ws_message(raw)
+            msg = _decode_ws_message(raw, self._key)
             self._handle_control_fields(msg)
             return msg
 
@@ -410,17 +432,9 @@ class GeminiLiveSession:
         if not pcm_chunk:
             return
         rate = sample_rate or self.config.audio_sample_rate
-        await self._send_json(
-            {
-                "realtimeInput": {
-                    "audio": {
-                        "mimeType": f"audio/pcm;rate={rate}",
-                        "data": base64.b64encode(pcm_chunk).decode("ascii"),
-                    }
-                }
-            }
-        )
-        self.state.audio_bytes_sent += len(pcm_chunk)
+        audio = {"mimeType": f"audio/pcm;rate={rate}", "data": base64.b64encode(pcm_chunk).decode("ascii")}
+        if await self._send_json({"realtimeInput": {"audio": audio}}):
+            self.state.audio_bytes_sent += len(pcm_chunk)
 
     async def send_audio_end(self) -> None:
         """Flush cached server audio at end of utterance or mic pause."""
@@ -432,7 +446,7 @@ class GeminiLiveSession:
         Returns True if the frame was sent, False if dropped due to rate cap.
         When `wait=True`, sleeps until the next 1 fps slot instead of dropping.
         """
-        if not wait and not self._ready.is_set():
+        if self.cancelled or (not wait and not self._ready.is_set()):
             return False  # a live capture can go stale while the socket rotates
         min_interval = self.config.clamped_min_frame_interval()
         now = self._clock()
@@ -446,16 +460,8 @@ class GeminiLiveSession:
                 now = self._clock()
 
         self._last_frame_at = now
-        await self._send_json(
-            {
-                "realtimeInput": {
-                    "video": {
-                        "mimeType": frame.mime,
-                        "data": frame.b64(),
-                    }
-                }
-            }
-        )
+        if not await self._send_json({"realtimeInput": {"video": {"mimeType": frame.mime, "data": frame.b64()}}}):
+            return False
         self.state.frames_sent += 1
         return True
 
@@ -465,43 +471,47 @@ class GeminiLiveSession:
             return
         await self._send_json({"realtimeInput": {"text": text}})
 
-    async def send_client_content(self, messages: Sequence[Message], *, turn_complete: bool = True) -> None:
-        """Send structured conversation turns via `clientContent`."""
-        turns: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role == "system":
-                continue
-            role = "model" if m.role == "assistant" else "user"
-            turns.append({"role": role, "parts": [{"text": m.content}]})
+    async def send_client_content(
+        self, messages: Sequence[Message], *, images: Sequence[Frame] = (), turn_complete: bool = True
+    ) -> None:
+        """Keep numbered screenshots and the question together, in order."""
+        _, turns = _conversation(messages, images, camel=True)
         if not turns and not turn_complete:
             return
-        await self._send_json({"clientContent": {"turns": turns, "turnComplete": turn_complete}})
+        if await self._send_json({"clientContent": {"turns": turns, "turnComplete": turn_complete}}):
+            self.state.frames_sent += len(images)
 
     async def cancel(self) -> None:
         """Barge-in cancel: stop yielding the active turn and interrupt server generation."""
-        self._cancel_event.set()
+        if self.cancelled:
+            return
+        self.cancelled = True
+        if self._reading and not self._reading.expired():
+            self._reading.reschedule(0)
         if self.on_interrupt is not None:
             self.on_interrupt()
         if self._ws is not None and not self._closed:
             try:
-                if self.config.disable_automatic_vad:
-                    await self._send_json({"realtimeInput": {"activityStart": {}}})
-                else:
-                    # Per BidiGenerateContentClientContent docs, a clientContent message
-                    # interrupts any in-flight model generation.
-                    await self._send_json({"clientContent": {"turns": [], "turnComplete": False}})
+                message = (
+                    {"realtimeInput": {"activityStart": {}}}
+                    if self.config.disable_automatic_vad
+                    else {"clientContent": {"turns": [], "turnComplete": False}}
+                )
+                await self._send_json(message, interrupt=True)
             except Exception:
                 pass
 
     def reset_cancel(self) -> None:
-        self._cancel_event.clear()
+        self.cancelled = False
 
     def _handle_control_fields(self, msg: Mapping[str, Any]) -> None:
         update = msg.get("sessionResumptionUpdate") or msg.get("session_resumption_update")
         if isinstance(update, Mapping):
-            self.state.resumable = bool(update.get("resumable", False))
+            self.state.resumable = update.get("resumable") is True
             handle = update.get("newHandle") or update.get("new_handle")
-            if isinstance(handle, str) and handle:
+            if not self.state.resumable:
+                self.state.resumption_handle = self.state.resumption_handle_at = None
+            elif isinstance(handle, str) and handle:
                 self.state.resumption_handle = handle
                 self.state.resumption_handle_at = self._clock()
 
@@ -516,7 +526,8 @@ class GeminiLiveSession:
         if isinstance(tool_cancel, Mapping):
             ids = tool_cancel.get("ids")
             if isinstance(ids, list):
-                self.state.cancelled_tool_ids.extend(str(i) for i in ids)
+                self.state.cancelled_tool_ids.extend(str(i)[:256] for i in ids[-128:])
+                del self.state.cancelled_tool_ids[:-128]
 
     async def receive_turn(self, *, timing: StreamTiming | None = None) -> AsyncIterator[str]:
         """Yield text deltas for the active model turn until complete or cancelled.
@@ -524,55 +535,25 @@ class GeminiLiveSession:
         Automatically reconnects with the saved session resumption handle if the
         server rotates the WebSocket (`goAway` or connection drop).
         """
-        self._cancel_event.clear()
-        while True:
-            if self._cancel_event.is_set():
-                return
-
+        while not self.cancelled:
             try:
-                recv_task = asyncio.create_task(self._ws.recv())
-                cancel_task = asyncio.create_task(self._cancel_event.wait())
-                done, pending = await asyncio.wait(
-                    {recv_task, cancel_task},
-                    timeout=self.config.recv_timeout_s,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                    try:
-                        await task
-                    except BaseException:
-                        pass
-                if not done:
-                    raise ProviderError("Gemini Live receive timed out")
-                if cancel_task in done and self._cancel_event.is_set():
-                    return
-                raw = recv_task.result()
+                msg = await self._read(self._ws, self.config.recv_timeout_s, "receive")
             except ConnectionClosed as exc:
-                if await self.reconnect(timing=timing):
+                if not self.cancelled and await self.reconnect(timing=timing):
                     continue
                 raise self._ws_closed_error(exc) from exc
-
-            msg = _decode_ws_message(raw)
-            self._handle_control_fields(msg)
-
-            if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live error: {status}")
-
-            usage = msg.get("usageMetadata") or msg.get("usage_metadata")
-            if isinstance(usage, Mapping) and timing is not None:
-                if usage.get("promptTokenCount") is not None:
-                    timing.input_tokens = usage.get("promptTokenCount")
-                if usage.get("responseTokenCount") is not None:
-                    timing.output_tokens = usage.get("responseTokenCount")
+            if msg is None:
+                return
+            if timing is not None:
+                timing.tokens(
+                    msg.get("usageMetadata") or msg.get("usage_metadata"), "promptTokenCount", "responseTokenCount"
+                )
 
             server_content = msg.get("serverContent") or msg.get("server_content")
             if not isinstance(server_content, Mapping):
                 # Reconnect proactively on GoAway if we are between turns and have a handle.
-                if self.state.go_away_received and self.state.resumable and self.state.valid_handle(self._clock()):
-                    if await self.reconnect(timing=timing):
-                        continue
+                if self.state.go_away_received:
+                    await self.reconnect(timing=timing)
                 continue
 
             in_tx = server_content.get("inputTranscription") or server_content.get("input_transcription")
@@ -591,6 +572,8 @@ class GeminiLiveSession:
             model_turn = server_content.get("modelTurn") or server_content.get("model_turn")
             if isinstance(model_turn, Mapping):
                 for part in model_turn.get("parts", ()):
+                    if self.cancelled:
+                        return
                     if not isinstance(part, Mapping) or part.get("thought"):
                         continue
                     inline = part.get("inlineData") or part.get("inline_data")
@@ -605,7 +588,7 @@ class GeminiLiveSession:
                         yield text
 
             out_tx = server_content.get("outputTranscription") or server_content.get("output_transcription")
-            if isinstance(out_tx, Mapping):
+            if not self.cancelled and isinstance(out_tx, Mapping):
                 tx_text = out_tx.get("text")
                 if isinstance(tx_text, str) and tx_text:
                     if timing is not None:
@@ -694,9 +677,7 @@ class GeminiLiveProvider:
         frames: AsyncIterator[Frame] | None = None,
         pace_images: bool | None = None,
     ) -> AsyncIterator[str]:
-        """Run one Live turn: send screen frames (<= 1 fps), messages, and optional
-        mic PCM audio chunks, yielding text deltas as soon as they arrive.
-        """
+        """Send a planner turn or a voice stream with rate-limited realtime video."""
         self.timing = StreamTiming()
         system_instruction = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
         non_system = [m for m in messages if m.role != "system"]
@@ -710,29 +691,33 @@ class GeminiLiveProvider:
         frame_task: asyncio.Task[None] | None = None
         try:
             await session.connect(timing=self.timing)
-
-            # Planner prompts reference images by position. Wait for each slot
-            # unless that would delay live audio or video.
-            if pace_images is None:
-                pace_images = audio is None and frames is None
-            for frame in images:
-                await session.send_frame(frame, wait=pace_images)
+            if session.cancelled:
+                return
+            if audio is None:
+                if not non_system or (images and non_system[-1].role != "user"):
+                    non_system.append(Message("user", DEFAULT_PROMPT))
+                await session.send_client_content(non_system, images=images)
+            else:
+                for frame in images:
+                    await session.send_frame(frame, wait=bool(pace_images))
+                await session.send_client_content(non_system, turn_complete=False)
 
             # Stream concurrent live screen frames if caller supplied an async iterator.
             if frames is not None:
 
                 async def _pump_frames() -> None:
                     async for frame in frames:
+                        if session.cancelled:
+                            break
                         await session.send_frame(frame, wait=False)
 
                 frame_task = asyncio.create_task(_pump_frames())
 
-            # Stream mic PCM audio chunks if provided.
-            sent_audio = False
             if audio is not None:
-                if non_system:
-                    await session.send_client_content(non_system, turn_complete=False)
+                sent_audio = False
                 async for chunk in audio:
+                    if session.cancelled:
+                        return
                     if chunk:
                         sent_audio = True
                         await session.send_audio(chunk)
@@ -740,22 +725,17 @@ class GeminiLiveProvider:
                     await session.send_audio_end()
                 elif non_system:
                     await session.send_client_content([], turn_complete=True)
-            elif non_system:
-                await session.send_client_content(non_system, turn_complete=True)
-            else:
-                await session.send_text("Describe what is on screen and suggest the next step.")
 
             async for delta in session.receive_turn(timing=self.timing):
                 yield delta
         finally:
-            if frame_task is not None:
-                frame_task.cancel()
-                try:
-                    await frame_task
-                except BaseException:
-                    pass
             self._active_session = None
-            await session.close()
+            try:
+                if frame_task is not None:
+                    frame_task.cancel()
+                    await asyncio.gather(frame_task, return_exceptions=True)
+            finally:
+                await session.close()
 
 
 def create(model: str, config: Any) -> GeminiLiveProvider:
