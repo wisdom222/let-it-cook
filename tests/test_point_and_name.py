@@ -1,6 +1,7 @@
 """Pointing and exact-name controls in a synthetic client, without OS input."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -224,6 +225,94 @@ def test_spoken_search_shows_exact_term_before_typing(tmp_path, monkeypatch, spo
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("outcome", ["approve", "cancel", "changed", "app", "mode", "extra_edit", "timeout"])
+@pytest.mark.parametrize(
+    "label,spoken,new", [("Search", SPOKEN_SEARCH, "Jev"), ("搜索", "在搜索框输入苏洲然后点击搜索按钮", "苏州 天气")]
+)
+def test_search_correction_requires_a_fresh_approval_and_unchanged_controls(
+    tmp_path, monkeypatch, label, spoken, new, outcome
+):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            s.owner = True
+            s.capabilities.add("search.edit")
+            s.cfg.stt = "fake:" + spoken
+            field, button = dict(FIELD, placeholder=label), dict(SEARCH, title=label)
+            sim.frame(field, button)
+            sim.after = lambda c: c.frame(dict(field, value=new), button)
+            sim.approve = None
+            s.transcription = asyncio.create_task(s.listen(VOICE))
+            await sim.blocked.wait()
+            first = sim.data("confirm.request")[0]
+            assert first["search_term"] in ("jv", "苏洲")
+            sim.blocked.clear()
+            if outcome == "timeout":
+                request = s.request
+                s.request = lambda k, kind, timeout, **data: request(k, kind, 0.02, **data)
+            await sim.receive("confirm.reply", confirm_id=first["confirm_id"], approved=False, correction=new)
+            await sim.blocked.wait()
+            second = sim.data("confirm.request")[1]
+            assert second["summary"] == f"Search for “{new}”" and "search_term" not in second
+            assert first["confirm_id"] != second["confirm_id"]
+            await sim.receive("confirm.reply", confirm_id=first["confirm_id"], approved=True)
+            assert not sim.lines and not sim.data("task.updated") and not s.pending[second["confirm_id"]].done()
+            if outcome == "changed":
+                sim.frame(dict(field, value="unrelated"), button)
+            if outcome == "app":
+                s.target_app = "Other"
+            if outcome == "mode":
+                s.mode = "dry-run"
+            if outcome != "timeout":
+                extra = {"correction": "elsewhere"} if outcome == "extra_edit" else {}
+                await sim.receive(
+                    "confirm.reply",
+                    confirm_id=second["confirm_id"],
+                    approved=outcome not in ("cancel", "extra_edit"),
+                    **extra,
+                )
+            await s.transcription
+            if outcome == "approve":
+                await s.job
+                assert sim.lines == [f'type #1 "{new}"', "press #2"]
+                assert first["search_term"] not in sim.data("task.updated")[0]["title"]
+            else:
+                assert not s.job and not sim.lines and not sim.data("task.updated") and sim.data("error")
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+@pytest.mark.parametrize(
+    "term", ["password", "x" * 41, "a  b", 'Jev" then click Mail', "Jev」然后点击", "a\nb", "a\u202eb", " jv", ""]
+)
+def test_invalid_search_correction_cannot_introduce_another_step(term):
+    with pytest.raises(instant.InstantError):
+        instant.spoken_search(SPOKEN_SEARCH, correction=term)
+
+
+@pytest.mark.parametrize("approved", [True, False, 1])
+def test_correction_cannot_approve_a_safety_check(tmp_path, monkeypatch, approved):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            sim.approve = None
+            s = sim.session
+            s.owner = True
+            s.capabilities.add("search.edit")
+            check = asyncio.create_task(s.confirm("An unrelated command", "cmd1"))
+            await sim.blocked.wait()
+            request = sim.data("confirm.request")[0]
+            assert "search_term" not in request
+            reply = dict(confirm_id=request["confirm_id"], approved=approved, correction="Jev")
+            await s.receive(json.dumps(dict(type="confirm.reply", data=reply)))
+            assert await check is False
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 @pytest.mark.parametrize("cause", ["denied", "escape", "changed", "held", "expired", "timeout", "wrong_id"])
 def test_unapproved_search_never_acts_or_creates_history(tmp_path, monkeypatch, cause):
     from test_routines import app
@@ -272,6 +361,8 @@ def test_unapproved_search_never_acts_or_creates_history(tmp_path, monkeypatch, 
     "phrase",
     [
         'Type "Jav into the search field", then press the search button.',
+        "t j into the search field then press the search button",
+        "搜索框输入地址然后点击搜索按钮",
         SPOKEN_SEARCH.replace("jv", '"password"'),
         SPOKEN_SEARCH.replace("jv", "x" * 41),
         SPOKEN_SEARCH.replace("jv", '"a  b"'),

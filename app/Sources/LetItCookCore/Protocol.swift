@@ -404,9 +404,11 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
+    public var correction: String?
+    public init(confirmID: String, approved: Bool, correction: String? = nil) {
         self.confirm_id = confirmID
         self.approved = approved
+        self.correction = correction
     }
 }
 
@@ -599,6 +601,7 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
+    public var search_term: String?
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID

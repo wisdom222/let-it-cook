@@ -289,6 +289,7 @@ public final class ClientSession {
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
         if config.suggestRoutines, config.isPrivate, config.ownerToken != nil { c.append("routines") }
         if overlay != nil {
+            if config.isPrivate, config.ownerToken != nil, !config.capture.includeOwnWindows { c.append("search.edit") }
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
@@ -1077,8 +1078,14 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
+            let editable = r.cmd_id == nil && brainVerified && !stopped && capabilities.contains("search.edit")
+            o.model.onSearchEdit = { [weak self, expected = r.confirm_id] id, term in
+                guard let self, editable, !self.stopped, id == expected else { return }
+                self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: false, correction: term))
+            }
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                                   searchTerm: editable ? r.search_term : nil)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

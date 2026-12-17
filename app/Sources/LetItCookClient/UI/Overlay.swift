@@ -239,14 +239,49 @@ struct PillContent: View {
     var body: some View {
         Group {
             if let c = model.confirm {
-                ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
-                            onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
-                    .onHover { model.hoverConfirm($0) }
+                Group {
+                    if c.editing, let term = c.searchTerm {
+                        SearchCorrection(model: model, id: c.id, text: term)
+                    } else {
+                        ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+                                    onEdit: c.searchTerm == nil ? nil : { model.editSearch(c.id) },
+                                    onApprove: { if model.confirm?.id == c.id { model.answerConfirm(true, source: $0) } },
+                                    onCancel: { model.answerConfirm(false) })
+                    }
+                }
+                .id(c.id)
+                .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)
+    }
+}
+
+private struct SearchCorrection: View {
+    let model: BuddyModel
+    let id: String
+    @State var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("Search term", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .frame(idealWidth: 172, maxWidth: 215)
+                .focused($focused)
+                .onSubmit { model.editSearch(id, replacement: text) }
+            Button("Cancel") { model.answerConfirm(false) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: false))
+                .keyboardShortcut(.cancelAction)
+            Button("Review") { model.editSearch(id, replacement: text) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: true))
+                .disabled(!BuddyModel.validSearchEdit(text))
+        }
+        .padding(6)
+        .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .onAppear { focused = true }
     }
 }
 

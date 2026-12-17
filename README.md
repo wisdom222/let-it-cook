@@ -36,7 +36,7 @@ Try “Scroll down half a page”, “Click the Search button”, “向下翻�
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.
 
-For a spoken two-step search like “Type Maple into the search field, then press the Search button”, check the spelling in the confirmation before choosing **Now**. If it is wrong, cancel and type the command instead. This check is on by default in Background and Drive with the Safety toggle enabled. It covers the supported English and Chinese forms, including short unquoted Chinese words. Other phrasings and Live can still go to the planner without a spelling check.
+For a spoken two-step search like “Type Maple into the search field, then press the Search button”, check the spelling in the confirmation before choosing **Now**. In Private mode with the built-in service, choose **Edit…** to fix the term, then **Review**. Check the new spelling before choosing **Now**. If editing is unavailable, cancel and type the command. This check is on by default in Background and Drive with the Safety toggle enabled. It covers the supported English and Chinese forms, including short unquoted Chinese words. Other phrasings and Live can still go to the planner without a spelling check.
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.
 

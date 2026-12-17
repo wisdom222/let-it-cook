@@ -381,13 +381,16 @@ class Session:
             self.pending.pop(key, None)
 
     async def confirm(self, summary, cmd_id=None):
+        return (await self._confirmation(summary, cmd_id)) is True
+
+    async def _confirmation(self, summary, cmd_id=None, **options):
         key = uuid.uuid4().hex
         await self.label("Waiting for you")
         reply = await self.request(
-            key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60
+            key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60, **options
         )
         await self.label("Working" if cmd_id else "Listening")
-        return reply is True
+        return reply
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -589,7 +592,15 @@ class Session:
                 raise instant.InstantError("Check the search field and button.")
             if (not target and not front) or (mode == "drive" and target and front != target):
                 raise instant.InstantError("Switch to the search app first.")
-            if not await self.confirm(f"Search for “{term}”"):
+            editable = self.owner and target and self.capture_mode == "app" and "search.edit" in self.capabilities
+            options = {"search_term": term} if editable else {}
+            reply = await self._confirmation(f"Search for “{term}”", **options)
+            if editable and isinstance(reply, str):
+                # An edit declines the first prompt. Review the new literal under a fresh ID.
+                term, text = instant.spoken_search(text, correction=reply)
+                intent = instant.named(text, table)
+                reply = intent and await self.confirm(f"Search for “{term}”")
+            if reply is not True:
                 raise instant.InstantError("Search canceled.")
             if target and not self.current_table() and (frame := self.ring.newest()):
                 await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
@@ -604,7 +615,7 @@ class Session:
                 or ((not target or mode == "drive") and self.state.get("frontmost_app") != front)
             ):
                 raise instant.InstantError("The search target changed. Try again.")
-            return intent
+            return text, intent
 
     async def local_question(self, text, request_id):
         """Only an authenticated Mac can resolve a user question against its own records."""
@@ -670,7 +681,9 @@ class Session:
             ):
                 await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
             if not self.guard_tripped():
-                if review and (intent := await self.review_search(term, text)):
+                if review:
+                    text, intent = await self.review_search(term, text)
+                if review and intent:
                     # Keep the reviewed table bound through dispatch. Never
                     # turn an expired approval into a new planner request.
                     self.validate_mode(self.mode)
@@ -847,7 +860,15 @@ class Session:
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                    reply = d["approved"] is True
+                    if "correction" in d:
+                        value = d["correction"]
+                        reply = (
+                            value
+                            if d["approved"] is False and isinstance(value, str) and 0 < len(value) <= 40
+                            else False
+                        )
+                    self.resolve(d["confirm_id"], reply)
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":

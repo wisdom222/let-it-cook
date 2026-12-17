@@ -190,16 +190,18 @@ public struct ConfirmPill: View {
     public let remaining: Double
     public let total: Double
     public var hovering = false
+    public var onEdit: (() -> Void)?
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
     public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
-                onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
+                onEdit: (() -> Void)? = nil, onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
         self.remaining = remaining
         self.total = total
         self.hovering = hovering
+        self.onEdit = onEdit
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
@@ -223,7 +225,11 @@ public struct ConfirmPill: View {
             }
             .frame(maxHeight: 148)
             .layoutPriority(-1)
-            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            if let onEdit {
+                Button("Edit…", action: onEdit).buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: false))
+            } else {
+                Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            }
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))

@@ -287,18 +287,23 @@ _FIELD = re.compile(
 )
 
 
-def spoken_search(text: str) -> tuple[str, str] | None:
+def spoken_search(text: str, *, correction: str | None = None) -> tuple[str, str] | None:
     """Review the literal before choosing either a direct action or a planner."""
     s = _request(text).rstrip(".!。！")
-    # A misplaced quote after "field" is a common transcription error.
-    # Recognize the request even when its literal cannot be parsed safely.
+    # Recognize a damaged prefix or misplaced quote too. Only the complete
+    # grammar below can authorize review. Ambiguity must not fall through.
     if not (
-        (s.lower().endswith(" search button") and re.match(r"type .+ into (?:the )?search (?:field|box)", s, re.I))
-        or (s.endswith(("按钮", "按鈕")) and re.match(r"在(?:搜索|搜尋)框[输輸]入.+然[后後]", s))
+        (s.lower().endswith(" search button") and re.search(r"\binto (?:the )?search (?:field|box)", s, re.I))
+        or (s.endswith(("按钮", "按鈕")) and re.search(r"(?:搜索|搜尋)框.*然[后後]", s))
     ):
         return None
     if (m := _FIELD.fullmatch(s)) and (m[2] or m[5]):
         literal = m[1] or m[4]
+        if correction is not None:
+            # Only this argument changes. named() resolves the revised request again.
+            i = 1 if m[1] else 4
+            literal = "「" + correction + "」"
+            text = s[: m.start(i)] + literal + s[m.end(i) :]
         value = _quoted(literal)
         if value is None and literal.isalpha() and fast_name_ok(literal):
             value = literal

@@ -70,6 +70,8 @@ public final class BuddyModel: ObservableObject {
         public var summary: String
         public var total: Double
         public var start: Double
+        var searchTerm: String?
+        var editing = false
         public var pausedFor: Double = 0
         public var hoverStart: Double?
         public func remaining(at time: Double) -> Double {
@@ -123,6 +125,7 @@ public final class BuddyModel: ObservableObject {
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
+    var onSearchEdit: ((String, String) -> Void)?
 
     var flight: Flight?
     var landing: [(Double, () -> Void)] = []
@@ -205,10 +208,28 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, searchTerm: String? = nil) {
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), searchTerm: searchTerm)
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Allow \(summary)? \(Int(countdown)) seconds left.", high: true)
+    }
+
+    /// Editing disables approval of the old text. Submit can only request a new review.
+    func editSearch(_ id: String, replacement: String? = nil) {
+        guard let c = confirm, c.id == id, c.searchTerm != nil, let onSearchEdit,
+              c.remaining(at: clock()) > 0, injectedReason() == nil else { return }
+        guard let replacement else { confirm?.editing = true; return }
+        guard c.editing, Self.validSearchEdit(replacement) else { return }
+        confirm = nil
+        cancelPreview()
+        set(state: .thinking)
+        onSearchEdit(id, replacement)
+    }
+
+    static func validSearchEdit(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.prefix(41).count <= 40 &&
+            text == text.split(whereSeparator: \.isWhitespace).joined(separator: " ") &&
+            !text.contains(where: { "\"“”‘「」".contains($0) }) && !MemoryStore.isPrivate(text)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
@@ -219,6 +240,7 @@ public final class BuddyModel: ObservableObject {
         // A delayed animation tick must not extend the approval deadline.
         let approved = approved && c.remaining(at: now) > 0
         if approved {
+            guard !c.editing else { return }
             if let why = Self.approvalRefusal(sinceShown: now - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return

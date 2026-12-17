@@ -29,6 +29,68 @@ import LetItCookCore
         return (m, b)
     }
 
+    @Test func editingASpokenSearchCanOnlyDeclineAndAskForFreshReview() {
+        let (m, b) = model()
+        var edits = [String]()
+        m.onSearchEdit = { edits.append("\($0)/\($1)") }
+        m.editSearch("c1")
+        #expect(m.confirm?.editing == false)
+        m.requestConfirm(id: "first", summary: "Search for “jv”", countdown: 10, searchTerm: "jv")
+        b.t += 1
+        m.editSearch("first", replacement: "wrong")
+        b.injected = "synthesized input"
+        m.editSearch("first")
+        #expect(m.confirm?.editing == false)
+        b.injected = nil
+        m.editSearch("first")
+        m.answerConfirm(true, source: .accessibility)
+        #expect(m.confirm?.editing == true && b.answers.isEmpty)
+        for invalid in ["", "  ", "a  b", "a\nb", "a」b", "password", String(repeating: "x", count: 41)] {
+            m.editSearch("first", replacement: invalid)
+        }
+        b.injected = "agent"
+        m.editSearch("first", replacement: "wrong")
+        b.injected = nil
+        m.editSearch("different", replacement: "wrong")
+        m.editSearch("first", replacement: "Jev")
+        #expect(edits == ["first/Jev"] && b.answers.isEmpty && m.confirm == nil)
+        m.requestConfirm(id: "second", summary: "Search for “Jev”", countdown: 10)
+        m.editSearch("first", replacement: "late")
+        m.answerConfirm(true)
+        #expect(b.answers.isEmpty && edits.count == 1)
+        b.t += 1
+        m.answerConfirm(true, source: .click)
+        #expect(b.answers.count == 1 && b.answers[0].0 == "second" && b.answers[0].1)
+    }
+
+    @MainActor @Test func correctionsRequirePrivateAuthenticatedSearchRequests() {
+        for blocked in ["", "external", "screen", "sharing", "unverified", "command"] {
+            var cfg = SessionConfig()
+            cfg.ownerToken = blocked == "external" ? nil : "test"
+            cfg.targetApp = blocked == "screen" ? nil : "Notes"
+            cfg.captureMode = blocked == "screen" ? .screen : .app
+            cfg.capture.includeOwnWindows = blocked == "sharing"
+            let overlay = OverlayController()
+            overlay.model.injectedReason = { nil }  // Synthetic user, independent of other concurrent input tests.
+            let session = ClientSession(config: cfg, overlay: overlay)
+            session.brainVerified = blocked != "unverified"
+            var request = ConfirmRequest(confirmID: "one", cmdID: blocked == "command" ? "cmd" : nil,
+                                         summary: "Search for “天气”", countdown: 10)
+            request.search_term = "天气"
+            session.confirm(request)
+            #expect((overlay.model.confirm?.searchTerm == "天气") == blocked.isEmpty)
+            var sent = [Envelope]()
+            session.connection.sentTap = { sent.append($0) }
+            overlay.model.editSearch("one")
+            overlay.model.editSearch("one", replacement: "上海 天气")
+            #expect(sent.count == (blocked.isEmpty ? 1 : 0))
+            if let reply = sent.first {
+                #expect(reply.type == "confirm.reply")
+                #expect((try? reply.payload(ConfirmReply.self)) == ConfirmReply(confirmID: "one", approved: false, correction: "上海 天气"))
+            }
+        }
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4

@@ -126,6 +126,22 @@ All four trials in each cell matched the expected words and the fixture's result
 
 Replaying all 12 search transcripts through the revised service stopped six with misplaced quotes. The other six displayed the recognized spelling. With the simulated user declining, none started a planner request, created a task or posted input. A person who approves a misheard term can still submit it. Synthetic latency tests approve confirmations immediately and exclude human review time.
 
+### More speakers and the newer upstream revision
+
+Another comparison used [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee) with Whisper Small and [Let it Cook 30390bb](https://github.com/wisdom222/let-it-cook/commit/30390bb53b8115dfcefce4516fa22439679dfc3b) with SenseVoice Small. Both ran warm, automatic CPU recognition on CPython 3.13.18. Each of the five scenarios above used Samantha, Daniel, Karen and Rishi at 155 and 215 words per minute with two seeded noise variations. All 80 pairs of input buffers matched by SHA-256. Simulated delays, immediate confirmation and the push-to-talk endpoint were the same as in the previous spoken comparison. A success required both the expected words (ignoring capitalization, spacing and punctuation) and the expected simulated result (including the exact search spelling).
+
+| Task | Successful pairs | Freefall p50 / p95 ms | Let it Cook p50 / p95 ms |
+|---|---:|---:|---:|
+| Read the label | 16/16 | 2,689 / 2,943 | 139 / 228 |
+| Scroll | 16/16 | 893 / 1,190 | 124 / 156 |
+| Click the button | 16/16 | 3,168 / 3,614 | 549 / 573 |
+| Find in the non-browser app | 16/16 | 4,111 / 4,289 | 3,292 / 3,419 |
+| Search for “Jev” | 0/16 | No matched trials | No matched trials |
+
+Across the 64 mutually successful pairs, pooled end-of-speech to completion p50 was 2,952 versus 380 ms, with nearest-rank p95 of 4,167 versus 3,379 ms. Differences include the recognizer family. Median speed on this subset omits every spelling failure. Across all 80 trials the word-and-result score was 79 for Freefall and 64 for Let it Cook. The scripted planner supplied the exact capitalization for Freefall even though only one transcript had “Jev” with a capital J. The planners had prewritten answers, so these scores cannot predict real-world accuracy.
+
+SenseVoice returned “jv” 14 times. A further clip had just “j” and one lost the verb “type”. A later change stops a damaged two-step search prefix and lets users edit a recognized term before submission in Private mode. A Swift-to-Python loopback trial with Samantha at 155 words per minute reproduced “jv” and simulated proposing “Jev”, reviewing it again and approving. Only the corrected term went to the synthetic field. Human edits do not count as recognition successes.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.
