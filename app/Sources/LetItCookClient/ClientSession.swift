@@ -549,9 +549,13 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil), lookup: !replay)
     }
 
+    var microphoneKind: MediaFrame.Kind {
+        live?.audio_kind == MediaFrame.Kind.livePCM16.rawValue ? .livePCM16 : .pcm16
+    }
+
     public func sendAudio(_ chunk: Data, seq: UInt32) {
         guard mayTalk else { return }
-        connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+        connection.send(media: MediaFrame(kind: microphoneKind, ts: clock.now(), seq: seq, payload: chunk))
     }
 
     // Only the global talk shortcut supplies a point. A toolbar click is

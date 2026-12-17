@@ -48,7 +48,7 @@ In **Settings → Voice**, choose a downloaded model or connect your own Whisper
 
 **Automatic** follows service settings. Demo and planners on this Mac (Ollama, LM Studio, vLLM or a loopback OpenAI-compatible endpoint) default to offline safety checks and typing. Choose a speech model to enable push to talk. **OpenAI (cloud)** explicitly sends audio to OpenAI. With a hosted planner, automatic speech can use OpenAI or DeepSeek. Live has separate controls and consent.
 
-If the microphone stops delivering audio for two seconds, the overlay warns you. After twelve seconds, the app closes the microphone and turns off Live if needed. Quiet audio is valid. If audio dropped out during push-to-talk, repeat the full request. A partial recording is discarded.
+Quiet audio is valid. If the microphone stops delivering samples, push-to-talk warns after two seconds and closes after twelve. Repeat the full request if a partial recording was discarded. An active Live stream stops after a two-second microphone gap, a full audio queue or a failed connection. Check what already happened before starting Live again.
 
 [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by Alibaba (iic, FunAudioLLM) supports Mandarin, Cantonese, English, Japanese and Korean. The optional 240 MB [ONNX conversion](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07) is maintained by k2-fsa. Review the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) before downloading. Each model has its own terms. Weights are separate from the app and its MIT license.
 

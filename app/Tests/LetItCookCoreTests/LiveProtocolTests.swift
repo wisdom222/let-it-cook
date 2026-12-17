@@ -69,12 +69,13 @@ import Testing
         #expect(c.capabilities == ["ax.query", "ax.elements", "live", "voice.out"])
     }
 
-    @Test func voiceFramesRoundTrip() throws {
+    @Test(arguments: [MediaFrame.Kind.voice, .livePCM16])
+    func voiceFramesRoundTrip(_ kind: MediaFrame.Kind) throws {
         let pcm = Data([1, 0, 255, 127])
-        let m = MediaFrame(kind: .voice, ts: 3.5, seq: 7, payload: pcm)
+        let m = MediaFrame(kind: kind, ts: 3.5, seq: 7, payload: pcm)
         let back = try MediaFrame.decode(m.encoded())
-        #expect(back.kind == .voice && back.payload == pcm && back.seq == 7)
-        #expect(m.encoded().first == 0x03)
+        #expect(back == m)
+        #expect(m.encoded().first == (kind == .voice ? 0x03 : 0x04))
     }
 
     /// Spoken replies are opt-in: live.start asks for the model's voice only

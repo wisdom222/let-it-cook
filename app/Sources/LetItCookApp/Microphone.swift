@@ -31,8 +31,9 @@ final class MicrophoneTake {
         }
     }
 
-    func drain() -> (packets: [Data], level: Double) {
+    func drain(startingLive: Bool = false) -> (packets: [Data], level: Double) {
         lock.withLock {
+            if startingLive { gap = false }  // pre-acknowledgement audio is discarded
             defer { packets = [] }
             return (packets, level)
         }
@@ -84,7 +85,10 @@ extension AppState {
         overlay.model.setMicLevel(batch.level)
         if take.warned { checkMicrophoneAudio() }
         guard let session, status == .connected, listening || (live && session.live != nil) else { return }
-        if listening && take.incomplete(at: audioClock()) { return }
+        if take.incomplete(at: audioClock()) {
+            if live { stopBrokenLiveAudio() }
+            return
+        }
         for data in batch.packets {
             audioSeq &+= 1
             session.sendAudio(data, seq: audioSeq)
@@ -107,14 +111,17 @@ extension AppState {
         return complete
     }
 
+    private func stopBrokenLiveAudio() {
+        endLive(notify: true)
+        if overlay.model.confirm == nil { overlay.model.showError(Self.liveMicStopped) }
+    }
+
     func checkMicrophoneAudio() {
         guard let take = audioTake else { return }
         let age = take.age(at: audioClock())
         let model = overlay.model
-        if age >= MicrophoneTake.timeout {
-            let wasLive = live
-            if wasLive { endLive(notify: true) } else { stopListening() }
-            if wasLive && model.confirm == nil { model.showError(Self.liveMicStopped) }
+        if age >= MicrophoneTake.timeout || (live && session?.live != nil && age >= MicrophoneTake.warning) {
+            if live { stopBrokenLiveAudio() } else { stopListening() }
             return
         }
         let warning = model.state == .error && model.labelText == Self.noAudioWarning

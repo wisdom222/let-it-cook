@@ -17,7 +17,8 @@
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
-      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"}
+      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
+      "4": {"name": "live_audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono. Use after live.state advertises audio_kind 4. Dropped outside Live."}
     },
     "frame_meta_event": "media.frame.meta"
   },
@@ -544,9 +545,10 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
+        "audio_kind": {"const": 4},
         "error": {"type": "string"}
       },
-      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
+      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000, "audio_kind": 4}]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",

@@ -296,7 +296,7 @@ class Bench:
             )
         raise RuntimeError(f"letitcook did not connect or send frames (see {log_path})")
 
-    async def stream_audio(self, s, pcm: bytes, rate: int, *, tail_s: float, stop: asyncio.Event) -> None:
+    async def stream_audio(self, s, pcm: bytes, rate: int, *, live: bool, tail_s: float, stop: asyncio.Event) -> None:
         """Send the WAV in 40 ms chunks at real-time pace, then silence."""
         step = int(rate * CHUNK_S) * 2
         seq = 0
@@ -308,7 +308,7 @@ class Bench:
             if stop.is_set() and i * step >= len(pcm):
                 return
             seq += 1
-            s.media(HEADER.pack(2, s.clock.now(), seq) + c)
+            await s.receive(HEADER.pack(4 if live else 2, s.clock.now(), seq) + c)
             delay = t0 + (i + 1) * CHUNK_S - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -360,7 +360,7 @@ class Bench:
             t0 = s.clock.now()
             r.speech_start, r.speech_end = t0 + span[0], t0 + span[1]
             tail = timeout_s if mode == "live" else 0.0
-            audio = asyncio.create_task(self.stream_audio(s, pcm, rate, tail_s=tail, stop=stop))
+            audio = asyncio.create_task(self.stream_audio(s, pcm, rate, live=mode == "live", tail_s=tail, stop=stop))
             if mode == "planner":
                 await audio
                 await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))

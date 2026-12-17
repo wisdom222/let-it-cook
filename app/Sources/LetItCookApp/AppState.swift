@@ -1036,7 +1036,7 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { l in
             guard let self = current() else { return }
-            if l.on && self.live { _ = self.audioTake?.drain() }
+            if l.on && self.live { _ = self.audioTake?.drain(startingLive: true) }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }

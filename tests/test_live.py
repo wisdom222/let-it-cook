@@ -21,7 +21,7 @@ from letitcook.live.gemini import GeminiLiveBackend, usage_from
 from letitcook.live.openai import OpenAIRealtimeBackend
 from letitcook.live.openai import usage_from as oa_usage
 from letitcook.live.qwen import QwenOmniBackend
-from letitcook.server.session import Session
+from letitcook.server.session import HEADER, Session
 from letitcook.types import Frame
 
 FIXTURE = [
@@ -396,6 +396,55 @@ def test_live_start_keeps_a_command_started_during_connect(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("failure", ["backlog", "packets", "invalid", "audio", "frames", "events", "eof"])
+def test_lost_live_media_stops_all_streams_and_allows_restart(failure):
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        agent = s.live
+        broken = OSError("private provider detail")
+
+        async def messages():
+            yield LiveEvent("activity", active=True)
+            if failure == "events":
+                raise broken
+
+        async def feed(pcm):
+            await s.receive(HEADER.pack(4, 0, 1) + pcm)
+
+        try:
+            if failure == "backlog":
+                await feed(silence(2))
+                assert s.live is agent
+                await feed(silence(0.04))
+            elif failure == "packets":
+                agent.audio_q = asyncio.Queue(maxsize=1)
+                await feed(b"ab")
+                await feed(b"cd")
+            elif failure == "invalid":
+                await feed(b"a")
+            elif failure == "audio":
+                agent.backend.send_audio = AsyncMock(side_effect=broken)
+                await feed(tone(0.04))
+            elif failure == "frames":
+                agent.backend.send_frame = AsyncMock(side_effect=broken)
+            else:
+                agent.backend.events = messages
+            await asyncio.wait(agent.loops, timeout=0.5)
+            assert s.live is None and not s.audio and agent.closed
+            assert all(t.done() and (t.cancelled() or not t.exception()) for t in agent.loops)
+            states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            assert [e["on"] for e in states] == [True, False] and states[-1]["error"]
+            assert "private provider detail" not in str(states)
+            await s.live_start()
+            assert s.live is not None and s.live is not agent
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
 def test_provider_disconnect_releases_live_session_for_restart():
     async def run():
         s, _ = local_session()
@@ -660,6 +709,36 @@ def test_frame_pacing_fast_when_speaking_slow_when_idle():
 
     idle, talking = asyncio.run(run())
     assert idle == 3.0 and talking == 1.0
+
+
+def test_late_live_audio_cannot_reach_push_to_talk_or_early_transcription():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        s.feed_early = Mock()
+        live = HEADER.pack(4, 0, 1) + tone(0.04)
+        try:
+            await s.live_start()
+            state = next(c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state")
+            assert state["audio_kind"] == 4
+            agent = s.live
+            agent.backend.send_audio = AsyncMock()
+            await s.receive(live)
+            await asyncio.sleep(0)
+            agent.backend.send_audio.assert_awaited_once_with(live[HEADER.size :], 24000)
+            await agent.backend.q.put(LiveEvent("closed"))
+            await asyncio.wait_for(agent.loops[0], 2)
+            await s.receive(live)
+            assert s.live is None and not s.audio
+            s.feed_early.assert_not_called()
+            await s.receive(HEADER.pack(2, 1, 2) + b"ab")
+            await s.receive(live)
+            assert s.audio == b"ab"
+            s.feed_early.assert_called_once_with(b"ab")
+        finally:
+            await s.close()
+
+    asyncio.run(run())
 
 
 def test_live_protocol_events_route_audio_and_stop():

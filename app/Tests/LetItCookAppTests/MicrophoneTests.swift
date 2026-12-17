@@ -115,18 +115,35 @@ import LetItCookCore
         #expect(state.overlay.model.confirm != nil && replies == 0 && !state.live)
     }
 
-    @Test func liveDropsPacketsFromBeforeTheAcknowledgement() async {
+    @Test(arguments: [false, true])
+    func liveDropsPacketsFromBeforeTheAcknowledgement(_ tagged: Bool) async {
         defer { session.close() }
         state.setLive(true)
         mic.emit()
-        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true]))
+        #expect(session.microphoneKind == .pcm16)
+        let payload: JSONValue = tagged ? ["on": true, "audio_kind": 4] : ["on": true]
+        session.handle(Envelope(type: EventType.liveState, ts: 1, data: payload))
+        #expect(session.microphoneKind == (tagged ? .livePCM16 : .pcm16))
         await drain()
         #expect(state.audioSeq == 0)
         mic.emit()
         await drain()
         #expect(state.audioSeq == 1)
         state.endLive(notify: true)
-        #expect(state.audioTake == nil)
+        #expect(state.audioTake == nil && session.microphoneKind == .pcm16)
+    }
+
+    @Test(arguments: [false, true])
+    func lostLiveAudioEndsTheStreamBeforeResuming(_ stalled: Bool) async {
+        defer { session.close() }
+        state.setLive(true)
+        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true, "audio_kind": 4]))
+        if stalled { mic.now += MicrophoneTake.warning }
+        for _ in 0..<(stalled ? 1 : 51) { mic.emit() }
+        await drain()
+        #expect(!state.live && state.audioTake == nil && state.audioSeq == 0)
+        #expect(mic.events == ["live.start", "live.stop"] && mic.stops == 1)
+        #expect(state.overlay.model.labelText == AppState.liveMicStopped)
     }
 
     @Test func switchingToLiveDiscardsTheUnfinishedUtterance() {

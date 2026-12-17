@@ -478,15 +478,17 @@ class Session:
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
-    def media(self, msg):
+    def media(self, msg) -> str | None:
+        """Accept one media packet or return a reason to end Live."""
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
-        if kind == 2 and self.live is not None:
-            if len(payload) % 2:
-                raise ValueError("invalid PCM16")
-            self.live.feed_audio(payload)
+        # The bundled app marks Live PCM separately. Never let a late packet from a
+        # disconnected provider enter push-to-talk or its early recognizer.
+        if kind == 4 or (kind == 2 and self.live is not None):
+            if self.live is not None and not self.live.feed_audio(payload):
+                return "Live audio cut out. Please restart Live."
             return
         if kind == 2:
             if len(payload) % 2:
@@ -716,7 +718,8 @@ class Session:
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
-            self.media(msg)
+            if reason := self.media(msg):
+                await self.live_stop(error=reason)
             return
         event = json.loads(msg)
         d = event["data"]
@@ -1644,12 +1647,14 @@ class Session:
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.emit(
+            "live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000, audio_kind=4
+        )
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
 
-    async def live_stop(self, notify=True, *, disconnected=False):
+    async def live_stop(self, notify=True, *, error=None):
         agent, self.live = self.live, None
         if agent is None:
             return
@@ -1658,7 +1663,7 @@ class Session:
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
-                detail = {"error": "live session closed"} if disconnected else {}
+                detail = {"error": error} if error else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):

@@ -285,7 +285,8 @@ class LiveAgent:
         self._answered: dict[str, dict] = {}
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
-        self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
+        self.audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=500)
+        self.audio_bytes = 0
         self.act_lock = asyncio.Lock()
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
@@ -299,11 +300,18 @@ class LiveAgent:
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
-        self.loops = [
-            asyncio.create_task(self._events()),
-            asyncio.create_task(self._frames()),
-            asyncio.create_task(self._audio()),
-        ]
+        self.loops = [asyncio.create_task(self._stream(run)) for run in (self._events, self._frames, self._audio)]
+
+    async def _stream(self, run):
+        """No half-open Live session after EOF or a failed media pump."""
+        error = "live session closed"
+        try:
+            await run()
+        except Exception as exc:
+            self.metrics.errors.append(type(exc).__name__)
+            error = "Live connection lost. Try again."
+        if self.s.live is self:
+            await self.s.live_stop(error=error)
 
     async def close(self) -> None:
         self.closed = True
@@ -326,19 +334,19 @@ class LiveAgent:
             t.cancel()
         return cancelled
 
-    def feed_audio(self, pcm: bytes) -> None:
-        """Client mic PCM16 24 kHz. Never blocks the receive loop."""
-        try:
+    def feed_audio(self, pcm: bytes) -> bool:
+        """Bound pending 24 kHz PCM16 to two seconds, including the send in flight."""
+        if len(pcm) % 2 or self.audio_q.full() or self.audio_bytes + len(pcm) > 2 * 24000 * 2:
+            return False
+        if pcm:
             self.audio_q.put_nowait(pcm)
-        except asyncio.QueueFull:
-            pass
+            self.audio_bytes += len(pcm)
+        return True
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
         while True:
             pcm = await self.audio_q.get()
-            if pcm is None:
-                return
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 now = self.s.clock.now()
@@ -346,6 +354,7 @@ class LiveAgent:
                     self._activity.set()
                 self.last_voice_t = now
             await self.backend.send_audio(pcm, 24000)
+            self.audio_bytes -= len(pcm)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -422,8 +431,6 @@ class LiveAgent:
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
             if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
                 return
 
     async def _on_event(self, ev: LiveEvent) -> None:
