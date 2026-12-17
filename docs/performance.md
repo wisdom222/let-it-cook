@@ -229,6 +229,18 @@ Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tre
 
 The mid-turn watch also starts from the exact image in the planner prompt. It waits for frame notifications and gives Mac JPEGs up to 50 ms for delayed metadata. A decision still imposes a 100 ms pause before another upload. In 50 alternating pairs with an already described synthetic dialog arriving 1, 3, …, 99 ms after the watch started, the interval from pushing the frame to entering a fake decider was 50.03 / 95.63 ms with the upstream watch and 0.108 / 0.224 ms here (median / p95). This measures scheduling only. [Regression cases](../tests/test_replan_ax.py) cover changes during AX reads, capture holds, caret blinks and incomplete bounds.
 
+### Session task updates
+
+A local Python 3.12 probe created finished tasks with one note each, then added an active task. It timed 40 cycles of creating a task, publishing, adding a note, completing and publishing again, after two warm-ups. The sink accepted the encoded events immediately. Two blocks per build ran in A–B–B–A order. Ranges below are the two block medians. This excludes planning, speech, network delivery and rendering.
+
+| Completed tasks at setup | f3add37 µs per cycle | Revised µs per cycle | SQLite pages in KiB at setup, before → after |
+|---:|---:|---:|---:|
+| 0 | 46–48 | 28 | 24 → 32 |
+| 50 | 82–83 | 28 | 24 → 32 |
+| 2,000 | 1,467–1,482 | 28 | 340 → 200 |
+
+The service tracks only pending task IDs and their first visible state. It keeps the task rows and notes without a second in-memory event log. Two partial indexes cost 8 KiB in a new session and skip completed rows during planning. The CLI still writes its history to disk. Across 19,927 seeded task operations, the full visible state matched after each batch. Only the revised service omitted all 1,148 updates whose visible content had stayed the same.
+
 ### Finding a control on a Mac
 
 The Swift comparison uses the frame history and element ordering from [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee). Both versions ran in the same optimized executable on the M5, alternating order over 31 timed batches after two warm-ups. Values are median / nearest-rank p95 per operation. They exclude macOS Accessibility calls, capture, model time and event delivery.

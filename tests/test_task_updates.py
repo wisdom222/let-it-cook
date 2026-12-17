@@ -37,13 +37,45 @@ def test_new_task_does_not_replay_completed_tasks_or_read_their_notes():
             assert take_updates(s) == await s.call("tasks")
 
             new = s.tasks.add("second")
-            with patch.object(s.tasks, "notes", wraps=s.tasks.notes) as notes:
+            with (
+                patch.object(s.tasks, "list", side_effect=AssertionError("scanned history")),
+                patch.object(s.tasks, "notes", wraps=s.tasks.notes) as notes,
+            ):
                 await s.publish_tasks()
                 await s.publish_tasks()
                 notes.assert_called_once_with(new.id)
             first, second = await s.call("tasks")
             assert first["state"] == "done" and second["state"] == "active"
             assert take_updates(s) == [second]
+
+    asyncio.run(run())
+
+
+def test_changes_during_a_successful_send_stay_pending_and_repeated_flags_are_quiet():
+    async def run():
+        async with session() as s:
+            t = s.tasks.add("first")
+
+            async def changed(*args, **kwargs):
+                s.tasks.note("arrived later", t.id)
+                s.stopped.add(t.id)
+
+            s.emit.side_effect = changed
+            await s.publish_tasks()
+            assert take_updates(s)[0]["notes"] == []
+            s.emit.side_effect = None
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(t)]
+            s.stopped.add(t.id)
+            s.tasks.activate(t.id)
+            s.tasks.note_for(None, "unassigned")
+            s.stopped.discard(t.id)
+            s.stopped.add(t.id)  # a round trip before publishing
+            await s.publish_tasks()
+            assert not take_updates(s)
+            s.stopped.discard(t.id)
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(t)]
 
     asyncio.run(run())
 
@@ -71,6 +103,27 @@ def test_updates_include_both_sides_of_a_switch_and_note_and_origin_changes():
                 row = await s.call("task_status", id=first.id)
                 assert row["state"] == state
                 assert take_updates(s) == [row]
+
+    asyncio.run(run())
+
+
+def test_later_connection_gets_the_existing_tasks_once_then_only_changes():
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"))
+        s.emit = AsyncMock()
+        try:
+            task = s.tasks.add("first")
+            await s.publish_tasks()
+            assert take_updates(s) == []
+            s.ws = object()
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(task)]
+            s.tasks.note("new")
+            await s.publish_tasks()
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(task)]
+        finally:
+            await s.close()
 
     asyncio.run(run())
 

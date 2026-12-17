@@ -43,3 +43,15 @@ def test_summary_fetches_only_unfinished_tasks_in_id_order(tmp_path):
         fetched.clear()
         assert store.summary() == "none"
         assert not fetched
+
+
+def test_session_planning_and_switches_skip_completed_history():
+    with closing(TaskStore()) as store:
+        for i in range(2000):
+            store.done(store.add(str(i)).id)
+        first, second = store.add("one"), store.add("two")
+        assert store.db.execute("SELECT count(*) FROM history").fetchone() == (0,)
+        store.db.set_progress_handler(lambda: 1, 1000)
+        assert store.active() == first
+        store.activate(second.id)
+        assert store.summary() == f"#{first.id} [queued] one\n#{second.id} [active] two"

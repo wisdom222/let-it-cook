@@ -222,6 +222,27 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+class _TaskFlags(set):
+    """The two flags kept outside SQLite also invalidate a task's display."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def _changing(self, key):
+        if t := self.store.get(key):
+            self.store.changed(key, t.status)
+
+    def add(self, key):
+        if key not in self:
+            self._changing(key)
+            super().add(key)
+
+    def discard(self, key):
+        if key in self:
+            self._changing(key)
+            super().discard(key)
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -238,8 +259,9 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self._publish_lock = asyncio.Lock()
-        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
-        self._last_note_id = 0
+        self._pending_tasks = {}
+        if ws is not None:
+            self.tasks.on_change = self._task_changed
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
@@ -255,7 +277,7 @@ class Session:
         self.acting_owner = None
         self.current = None
         self.stopping = False
-        self.stopped = set()
+        self.stopped = _TaskFlags(self.tasks)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -331,7 +353,7 @@ class Session:
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
-        self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.user_tasks = _TaskFlags(self.tasks)  # started by the user in the app
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (target, (clock, dx, dy)) of an acknowledged direct user scroll
@@ -965,41 +987,46 @@ class Session:
         elif (line := draw.feedback_line(kind, ids, by)) not in self.draw_notes:
             self.draw_notes = (self.draw_notes + [line])[-4:]
 
+    def _task_version(self, key, status):
+        return ("stopped" if key in self.stopped else status, "user" if key in self.user_tasks else "model")
+
+    def _task_changed(self, key, previous=None):
+        # Save just the original view of a pending change. Notes and new rows always send.
+        if previous is None:
+            self._pending_tasks[key] = None
+        elif key not in self._pending_tasks:
+            self._pending_tasks[key] = self._task_version(key, previous)
+
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        return dict(
-            task_id=t.id,
-            title=t.title,
-            state="stopped" if t.id in self.stopped else t.status,
-            notes=self.tasks.notes(t.id),
-            # "user": typed, spoken or re-activated in the app. The app's
-            # memory keeps only these, never a task the model added.
-            origin="user" if t.id in self.user_tasks else "model",
-        )
+        state, origin = self._task_version(t.id, t.status)
+        return dict(task_id=t.id, title=t.title, state=state, notes=self.tasks.notes(t.id), origin=origin)
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
             return
-        # One connection per session: send each task once, then only when its
-        # state, stopped flag, origin or notes change. Titles never change, and
-        # a new note invalidates its task even when nothing else did.
         async with self._publish_lock:
-            for note_id, key in self.tasks.note_targets_since(self._last_note_id):
-                if key is not None:
-                    self._published_tasks.pop(key, None)
-                self._last_note_id = note_id
-            for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
-                routine = t.id == completed and candidate is not None
-                if not routine and self._published_tasks.get(t.id) == version:
-                    continue
-                data = self.describe(t)
-                if routine and data["state"] == "done":
-                    # Always sent, even when "done" already went out without it.
-                    data["routine"] = candidate.payload()
-                await self.emit("task.updated", **data)
-                self._published_tasks[t.id] = version
+            pending = self._pending_tasks
+            if self.tasks.on_change is None:  # a local session attached a client later
+                self.tasks.on_change = self._task_changed
+                pending.update((t.id, None) for t in self.tasks.list())
+            if completed is not None and candidate is not None:
+                pending[completed] = None  # "done" may already have gone out without the routine
+            for key in sorted(pending):
+                # Remove before awaiting. Changes during delivery enqueue the id again.
+                before = pending.pop(key)
+                try:
+                    if (t := self.tasks.get(key)) and (before is None or self._task_version(key, t.status) != before):
+                        data = self.describe(t)
+                        if key == completed and candidate is not None and data["state"] == "done":
+                            data["routine"] = candidate.payload()
+                        await self.emit("task.updated", **data)
+                except BaseException:
+                    pending[key] = None
+                    raise
+            if not pending:
+                pending.clear()  # release space reserved by a large batch
 
     @property
     def private_capture(self):
@@ -1266,17 +1293,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        t = (
-            self.tasks.activate(key)
-            if key
-            else self.tasks.add(routine.request if routine_only else text, activate=True)
-        )
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
-        if user and not routine_only:
-            self.user_tasks.add(t.id)
-        self.stopped.discard(t.id)
-        self.current = t.id
+        t = self._begin_task(routine.request if routine_only else text, user and not routine_only, key)
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
         if point and user and not routine:
@@ -1337,6 +1354,22 @@ class Session:
                 continue
             self.fresh_after = None
 
+    def _begin_task(self, title, user, key=None, **details):
+        t = self.tasks.activate(key) if key else self.tasks.add(title, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, **details)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        return t
+
+    async def _finish_task(self, t, candidate=None):
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks(t.id, candidate)
+        await self.label("Listening")
+
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
@@ -1344,11 +1377,25 @@ class Session:
             return
         self.break_continuity()
         self.stopped.add(t.id)
-        self.tasks.done(t.id)
-        self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
-            await self.label("Listening")
-            await self.publish_tasks()
+            await self._finish_task(t)
+
+    async def _task_error(self, t, exc):
+        """Report once, preserving the stopped/timeout/error distinction in timings."""
+        if isinstance(exc, TimeoutError):
+            code, message, status = "timeout", "Task exceeded its time limit", "timeout"
+        elif isinstance(exc, AgentActing):
+            code, message, status = acting_code(exc), str(exc), "stopped"
+        elif isinstance(exc, instant.InstantError):
+            code, message, status = "instant", str(exc), "stopped"
+        else:
+            code, message, status = "task", f"Task failed: {error_text(exc)}"[:300], "error"
+        self.stopped.add(t.id)
+        self.tasks.note(message, t.id)
+        if status != "stopped":
+            log(f"task {t.id} {status}: {message}")
+        await self.emit("error", code=code, message=message)
+        return status
 
     async def plan(self, b, t, routine=None, routine_only=False):
         candidate = None
@@ -1400,37 +1447,14 @@ class Session:
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
-        except TimeoutError:
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            log(f"task {t.id} timeout: {message}")
-            await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
             await self._cancelled_job(t)
             raise
-        except AgentActing as exc:
-            # Another run acts on this computer (safety/acting.py).
-            self.stopped.add(t.id)
-            self.tasks.note(str(exc), t.id)
-            log(f"task {t.id} refused: {acting_code(exc)}")
-            await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
-            await self.task_crashed(t, exc)
+            await self._task_error(t, exc)
         if t.id in self.stopped or routine_only:
             self.break_continuity()
-        self.tasks.done(t.id)
-        self.current = None
-        await self.publish_tasks(t.id, candidate)
-        await self.label("Listening")
-
-    async def task_crashed(self, t, exc: Exception) -> None:
-        """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
-        message = f"Task failed: {error_text(exc)}"[:300]
-        self.stopped.add(t.id)
-        self.tasks.note(message, t.id)
-        log(f"task {t.id} failed: {message}")
-        await self.emit("error", code="task", message=message)
+        await self._finish_task(t, candidate)
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
@@ -1479,13 +1503,7 @@ class Session:
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
-        if user:
-            self.user_tasks.add(t.id)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
-        self.stopped.discard(t.id)
-        self.current = t.id
+        t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
         target = self.scroll_target() if user and intent.kind in ("scroll", "repeat") else None
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target))
@@ -1554,22 +1572,16 @@ class Session:
                         b.executor.search = ref
                     lines.append(f"press #{same.controls[1]}")
                     await b.raw(lines[-1:])
-            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            failed = next(
+                (m.extra for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"), None
+            )
             skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
             self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
             if failed or skipped or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
-                why = (
-                    failed[0].extra.get("error")
-                    if failed and failed[0].extra.get("error")
-                    else (
-                        "guide_mode"
-                        if failed and b.cfg.guide
-                        else "blocked by the safety gate"
-                        if failed
-                        else "stopped"
-                    )
-                )
+                why = "stopped"
+                if failed:
+                    why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
@@ -1577,33 +1589,15 @@ class Session:
                 cmd = b._last_mutating_cmd
                 if target and cmd and cmd.verb == "scroll" and target == self.scroll_target():
                     self.last_scroll = target, (self.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        except AgentActing as exc:
-            self.stopped.add(t.id)
-            self.tasks.note(str(exc), t.id)
-            await self.emit("error", code=acting_code(exc), message=str(exc))
-        except instant.InstantError as exc:
-            self.stopped.add(t.id)
-            self.tasks.note(str(exc), t.id)
-            await self.emit("error", code="instant", message=str(exc))
-        except TimeoutError:
-            status = "timeout"
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
             await self._cancelled_job(t)
             raise
         except Exception as exc:
-            status = "error"
-            await self.task_crashed(t, exc)
+            status = await self._task_error(t, exc)
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
-        self.tasks.done(t.id)
-        self.current = None
-        await self.publish_tasks()
-        await self.label("Listening")
+        await self._finish_task(t)
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().

@@ -48,83 +48,85 @@ class TaskStore:
     #1039). Without it, ids count from 1 in this store (SQLite AUTOINCREMENT)."""
 
     def __init__(self, path: str | Path = ":memory:", session: str = "", next_id: Callable[[], int] | None = None):
-        in_memory = str(path) == ":memory:"
-        if not in_memory:
+        self.persistent = str(path) != ":memory:"
+        if self.persistent:
             # Private like the brain's control socket, which shares this folder.
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session
         self.next_id = next_id
-        if in_memory:
-            # Sessions publish notes for every task. The rowid already orders each task's notes by id.
+        self.on_change: Callable[[int, str | None], None] | None = None
+        if not self.persistent:
+            # Keep the current turn independent of the number of completed tasks.
             self.db.execute("CREATE INDEX notes_by_task ON notes(task_id)")
+            self.db.execute("CREATE INDEX active_task ON tasks(status) WHERE status='active'")
+            self.db.execute("CREATE INDEX open_tasks ON tasks(id) WHERE status!='done'")
 
     def close(self) -> None:
+        self.on_change = None
         self.db.close()
 
-    def _row(self, r) -> Task:
-        return Task(r[0], r[1], r[2])
+    def changed(self, key: int, previous: str | None = None) -> None:
+        """A session observes transitions. New tasks and notes always need delivery."""
+        if self.on_change:
+            self.on_change(key, previous)
 
     def add(self, title: str, activate: bool = False) -> Task:
         now = time.time()
-        status = "queued"
-        if activate or self.active() is None:
+        status = "active" if activate or self.active() is None else "queued"
+        if activate:
             self._deactivate()
-            status = "active"
         cur = self.db.execute(
             "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
             (self.next_id() if self.next_id else None, title, status, now, now),  # None: AUTOINCREMENT
         )
-        self.db.commit()
         self.log("task_add", title, cur.lastrowid)
+        self.changed(cur.lastrowid)
         return Task(cur.lastrowid, title, status)
 
     def _deactivate(self) -> None:
-        self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
+        rows = self.db.execute(
+            "UPDATE tasks SET status='queued', updated=? WHERE status='active' RETURNING id", (time.time(),)
+        )
+        for (key,) in rows:
+            self.changed(key, "active")
 
     def activate(self, task_id: int) -> Task | None:
-        if self.get(task_id) is None:
-            return None
-        self._deactivate()
-        self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
-        self.log("task_activate", "", task_id)
-        return self.get(task_id)
+        return self._set_status(task_id, "active", "task_activate")
 
     def done(self, task_id: int) -> Task | None:
-        if self.get(task_id) is None:
+        return self._set_status(task_id, "done", "task_done")
+
+    def _set_status(self, task_id: int, status: str, kind: str) -> Task | None:
+        task = self.get(task_id)
+        if task is None:
             return None
-        self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
-        self.log("task_done", "", task_id)
-        return self.get(task_id)
+        if task.status != status:
+            if status == "active":
+                self._deactivate()
+            self.db.execute("UPDATE tasks SET status=?, updated=? WHERE id=?", (status, time.time(), task_id))
+            self.changed(task_id, task.status)
+            task.status = status
+        self.log(kind, "", task_id)
+        return task
+
+    def _tasks(self, clause: str, *args):
+        rows = self.db.execute("SELECT id, title, status FROM tasks " + clause, args)
+        return (Task(*row) for row in rows)
 
     def get(self, task_id: int) -> Task | None:
-        r = self.db.execute("SELECT id, title, status FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return self._row(r) if r else None
+        return next(self._tasks("WHERE id=?", task_id), None)
 
     def active(self) -> Task | None:
-        r = self.db.execute(
-            "SELECT id, title, status FROM tasks WHERE status='active' ORDER BY updated DESC"
-        ).fetchone()
-        return self._row(r) if r else None
+        return next(self._tasks("WHERE status='active' ORDER BY updated DESC LIMIT 1"), None)
 
     def list(self, status: str | None = None) -> list[Task]:
-        if status:
-            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
-        else:
-            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
-        return [self._row(r) for r in rows]
+        return list(self._tasks("WHERE status=? ORDER BY id", status) if status else self._tasks("ORDER BY id"))
 
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
-        rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
-        return [self._row(r) for r in rows][::-1]
-
-    def note_targets_since(self, note_id: int) -> list[tuple[int, int | None]]:
-        """Notes are append-only. Return new note ids and their targets without loading the text."""
-        return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
+        return list(self._tasks("ORDER BY id DESC LIMIT ?", limit))[::-1]
 
     def note(self, text: str, task_id: int | None = None) -> None:
         if task_id is None:
@@ -136,6 +138,8 @@ class TaskStore:
         """Save to the chosen task. An unassigned note stays unassigned."""
         self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
         self.db.commit()
+        if task_id is not None:
+            self.changed(task_id)
 
     def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
         if task_id is None:
@@ -145,10 +149,12 @@ class TaskStore:
         return [r[0] for r in rows][::-1]
 
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
-        self.db.execute(
-            "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
-            (task_id, self.session, kind, text, time.time()),
-        )
+        # Only the CLI keeps a separate history. Commit it together with the change.
+        if self.persistent:
+            self.db.execute(
+                "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
+                (task_id, self.session, kind, text, time.time()),
+            )
         self.db.commit()
 
     def summary(self) -> str:
