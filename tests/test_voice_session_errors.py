@@ -97,3 +97,146 @@ def test_error_after_transcription_does_not_blame_speech(session, text, action, 
         asyncio.run(session.listen(SPEECH))
         attempt.assert_awaited_once()
     session.emit.assert_awaited_once_with("error", code="audio", message=message)
+
+
+@pytest.mark.parametrize(
+    "language,model",
+    [("zh-CN", "sensevoice:small"), ("en", "sensevoice:small"), ("fr", "canary:180m-flash"), ("auto", "whisper:small")],
+)
+def test_service_outage_uses_one_installed_model_and_keeps_the_point(session, monkeypatch, language, model):
+    session.cfg.stt_language = language
+    session.start = AsyncMock()
+    point = {"x": 30, "y": 60}
+    sent = []
+
+    def unavailable(request):
+        sent.append(request)
+        return httpx.Response(503)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr(local_speech, "installed", lambda name: name != "parakeet:v3")
+            with patch.object(local_speech, "_run", return_value="click here") as local:
+                await session.listen(SPEECH, point=point)
+                local.assert_called_once_with(model, SPEECH, 24000, stt.normalize_language(language))
+        assert len(sent) == 1 and session.cfg.stt == "openai-compatible:test"
+        session.start.assert_awaited_once_with("click here", user=True, point=point)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["stop", "open Maps, no wait", "[BLANK_AUDIO]"])
+def test_offline_recovery_still_checks_speech_before_acting(session, monkeypatch, text):
+    session.cfg.stt = "openai:missing"
+    session.cfg.stt_language = "zh"
+    session.mode = "background"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda name: name == "sensevoice:small")
+    session.stop, session.start = AsyncMock(), AsyncMock()
+    with patch.object(local_speech, "_run", return_value=text) as local:
+        asyncio.run(session.listen(SPEECH))
+        local.assert_called_once()
+    session.start.assert_not_awaited()
+    if text == "stop":
+        session.stop.assert_awaited_once()
+    else:
+        assert session.emit.await_args.kwargs["code"] == "audio"
+
+
+@pytest.mark.parametrize("status,data", [(403, {}), (200, {}), (200, {"text": ""}), (200, {"text": "[music]"})])
+def test_rejected_or_empty_transcripts_are_not_reinterpreted(session, monkeypatch, status, data):
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(status, json=data)))
+        async with client:
+            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr(local_speech, "installed", lambda _: True)
+            with patch.object(local_speech, "_run", return_value="click here") as local:
+                await session.listen(SPEECH)
+                local.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [503, 200])
+def test_failed_or_empty_complete_early_recording_is_not_uploaded_again(session, monkeypatch, status):
+    from letitcook.audio.early import EarlyTranscriber
+    from test_early_stt import RATE, feed_all, quiet, voiced
+
+    uploads = []
+
+    def respond(request):
+        uploads.append(request)
+        return httpx.Response(status, json={"text": ""})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr(local_speech, "installed", lambda _: True)
+            early = EarlyTranscriber(stt.make_stt(session.cfg.stt, session.cfg), RATE)
+            pcm = feed_all(early, voiced(600), quiet(400))
+            with patch.object(local_speech, "_run", return_value="stop") as local:
+                session.stop = AsyncMock()
+                await session.listen(pcm, early)
+                assert len(uploads) == 1 and local.call_count == session.stop.await_count == (status == 503)
+                if status == 503:
+                    assert local.call_args.args[1] == pcm
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", ["mode", "front", "pause"])
+def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
+    session.state["frontmost_app"] = "Notes"
+    session.start = AsyncMock()
+
+    async def late(*args):
+        if changed == "mode":
+            session.mode = "drive" if session.mode != "drive" else "background"
+        elif changed == "front":
+            session.state["frontmost_app"] = "Mail"
+        else:
+            session.note_frames_held("paused")
+        return "click here"
+
+    session.transcribe = late
+    asyncio.run(session.listen(SPEECH))
+    session.start.assert_not_awaited()
+    assert "Target changed" in session.emit.await_args.kwargs["message"]
+
+
+def test_disabled_silent_and_long_recordings_never_start_a_backup(session, monkeypatch):
+    async def run():
+        session.start = AsyncMock()
+        session.cfg.stt = "off"
+        await session.listen(SPEECH)
+        session.cfg.stt = "openai:missing"
+        await session.listen(bytes(48000))
+        await session.listen(SPEECH * 3751)  # just over 25 seconds
+        session.start.assert_not_awaited()
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with patch("letitcook.server.session.local_backup") as backup:
+        asyncio.run(run())
+        backup.assert_not_called()
+
+
+def test_failed_backup_preserves_the_primary_error_and_never_tries_a_second_model(session, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: True)
+    session.cfg.stt = "openai:missing"
+    session.cfg.stt_language = "en"
+    with patch.object(local_speech, "_run", side_effect=RuntimeError("private path")) as local:
+        asyncio.run(session.listen(SPEECH))
+        local.assert_called_once()
+    message = session.emit.await_args.kwargs["message"]
+    assert "OpenAI" in message and "private" not in message
+
+
+def test_local_backup_excludes_the_selected_model_and_unrelated_languages(monkeypatch):
+    monkeypatch.setattr(local_speech, "installed", lambda name: name in ("sensevoice:small", "parakeet:v3"))
+    cfg = Config(stt="sensevoice:small", stt_language="zh")
+    assert stt.local_backup(cfg, local_speech.LocalSpeechError("missing")) is None
+    cfg.stt_language = "fr"
+    assert stt.local_backup(cfg, local_speech.LocalSpeechError("missing")).name == "parakeet:v3"
+    assert stt.local_backup(cfg, stt.AudioTooLong("test", 50, 10)) is None

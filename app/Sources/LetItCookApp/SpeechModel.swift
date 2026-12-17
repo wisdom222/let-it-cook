@@ -135,6 +135,11 @@ struct SpeechRecognitionSection: View {
                 ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
+            if state.remoteBrain == nil && state.voiceSession?.ptt_disabled != true &&
+                LocalSpeechModel.all.contains(where: { $0.id != state.speechModel && models.state($0.id) == .ready }) {
+                Text("If recognition is unavailable, a compatible model on this Mac can retry up to 25 seconds of speech. The selected service may already have received the audio. The retry stays on this Mac.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
         }
         .onAppear { models.refresh() }
         Section(header: FormHeader("Models on this Mac")) {

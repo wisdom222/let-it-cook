@@ -17,9 +17,9 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
-from ..audio.local_speech import LocalSpeechError, is_local
+from ..audio.local_speech import SHORT_AUDIO_S, LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, local_backup, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -683,22 +683,39 @@ class Session:
             await self.emit("memory.review", statement=draft, request_id=request_id)
         return True
 
+    async def transcribe(self, pcm, early=None):
+        """Recover short push-to-talk requests locally without another upload."""
+        if self.cfg.ptt_disabled or not heard_speech(pcm, 24000):
+            if early:
+                early.cancel()
+            if self.cfg.ptt_disabled:
+                raise SpeechOff()
+            return ""
+        try:
+            if early and (text := await early.take(final=True)) is not None:
+                if self.telemetry:
+                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+                return text
+            return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+        except Exception as exc:
+            if self.stopping or len(pcm) > SHORT_AUDIO_S * 24000 * 2:
+                raise
+            try:
+                local = await asyncio.to_thread(local_backup, self.cfg, exc)
+                if local:
+                    text = await local.transcribe(pcm, 24000)
+                    log(f"push to talk: used installed {local.name} after {type(exc).__name__}")
+                    return text
+            except Exception:
+                pass  # keep the original setup or connection error
+            raise
+
     async def listen(self, pcm, early=None, point=None, request_id=None):
         try:
             failure = None
-            text = None
-            if early is not None:
-                # Started in the pause before release; None when they spoke
-                # again after it, or it failed: then transcribe it all.
-                text = await early.take()
-                if text is not None and self.telemetry:
-                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
-            if text is None:
-                # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
-            # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
-            # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            mode, generation = self.mode, self.ring.generation
+            app = self.target_app or self.state.get("frontmost_app")
+            text = clean_transcript(await self.transcribe(pcm, early))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -709,6 +726,12 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if (
+                mode != self.mode
+                or generation != self.ring.generation
+                or (app and app != (self.target_app or self.state.get("frontmost_app")))
+            ):
+                raise instant.InstantError("Target changed. Please ask again.")
             if await self.local_memory(text, request_id):
                 return
             if self.mode != "guide" and instant.needs_restatement(text):

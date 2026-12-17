@@ -32,6 +32,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from . import local_speech
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
@@ -82,7 +83,15 @@ def language_name(code: str | None) -> str:
 VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
 
 
-class MissingSTTKey(RuntimeError):
+class SpeechUnavailable(RuntimeError):
+    """The service could not process the recording."""
+
+
+class LocalUnavailable(LocalSpeechError, SpeechUnavailable):
+    """The local Whisper server is unreachable or busy."""
+
+
+class MissingSTTKey(SpeechUnavailable):
     """The configured speech-to-text vendor has no key."""
 
     def __init__(self, name: str):
@@ -136,7 +145,8 @@ class _RemoteTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if not resp.is_success:
             reason = _safe_error_text(resp.content, 200, extra=(self._key,))
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {reason}")
+            error = SpeechUnavailable if resp.status_code == 429 or resp.status_code >= 500 else RuntimeError
+            raise error(f"STT HTTP {resp.status_code}: {reason}")
         data = resp.json()
         if not isinstance(data, dict) or "error" in data:
             raise RuntimeError("Invalid transcription response")
@@ -287,7 +297,7 @@ class LocalWhisper(OpenAITranscription):
             # shows; brain.log gets the detail. Only the loopback host and
             # port are named, never the URL's path or query.
             where = httpx.URL(self.base_url).netloc.decode("ascii")
-            raise LocalSpeechError(
+            raise LocalUnavailable(
                 "No local Whisper server. See Settings.",
                 f"No local Whisper server answers at {where} ({type(exc).__name__}). Start it as in "
                 "the README section Voice that stays on your Mac, pick a speech model on this Mac, or turn off Voice stays on this Mac "
@@ -302,7 +312,8 @@ class LocalWhisper(OpenAITranscription):
             )
         if resp.status_code >= 400:
             # No server text: it can echo the transcript or the request.
-            raise LocalSpeechError(
+            error = LocalUnavailable if resp.status_code == 429 or resp.status_code >= 500 else LocalSpeechError
+            raise error(
                 f"Local Whisper error (HTTP {resp.status_code}).",
                 f"Local Whisper error (HTTP {resp.status_code}). Try again or type.",
             )
@@ -407,6 +418,33 @@ def voice_stays_local(config: Config) -> bool:
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
     streams the mic to its model, is refused then."""
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+
+
+def local_backup(config: Config, error: Exception) -> LocalTranscription | None:
+    """One installed, language-compatible recognizer. Never retry a refused or unreadable answer."""
+    if config.ptt_disabled or not (
+        isinstance(error, (SpeechUnavailable, httpx.TransportError))
+        or isinstance(error, LocalSpeechError)
+        and is_local(config.stt)
+    ):
+        return None
+    code = normalize_language(config.stt_language)
+    for spec, model in local_speech.MODELS.items():
+        if spec == config.stt:
+            continue
+        if model.kind == "sensevoice":
+            supports = code in ("zh", "yue", "en", "ja", "ko")
+        elif model.kind == "whisper":
+            supports = not code or code in LANGUAGES
+        elif model.languages:
+            supports = code in model.languages
+        elif spec == "parakeet:v3":
+            supports = code in "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro ru sk sl es sv uk".split()
+        else:
+            continue
+        if supports and local_speech.installed(spec):
+            return LocalTranscription(spec, code)
+    return None
 
 
 def make_stt(spec: str, config: Config) -> STT:

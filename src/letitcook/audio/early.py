@@ -148,16 +148,18 @@ class EarlyTranscriber:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no event loop: the caller transcribes at the end as before
+        if self._task is not None:
+            self.cancel()  # consume a superseded failure before replacing the task
         self._snap_len = len(pcm)
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
 
-    async def take(self) -> str | None:
+    async def take(self, *, final: bool = False) -> str | None:
         """The early transcript when it covers everything that was said, else None.
 
-        None also when the early run failed: the caller then transcribes the
-        whole recording, which reports any error the usual way."""
+        Push-to-talk treats a complete recording as final, including an
+        empty result or failure. Only new speech justifies another upload."""
         task, valid = self._task, self._valid
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
@@ -174,9 +176,11 @@ class EarlyTranscriber:
         except asyncio.CancelledError:
             raise
         except Exception:
+            if final:
+                raise
             return None
         if not (text or "").strip():
-            return None
+            return "" if final else None
         self.stats.used += 1
         self.stats.wait_ms = (time.perf_counter() - t0) * 1000
         return text

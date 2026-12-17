@@ -31,6 +31,7 @@ from typing import Callable, Iterable
 import httpx
 
 RATE = 16_000
+SHORT_AUDIO_S = 25  # one unbroken SenseVoice request
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
@@ -377,7 +378,7 @@ class SenseVoice:
         # Bound attention and output buffers on long dictation. Cut at a quiet
         # 20 ms interval near each boundary, keeping every sample exactly once.
         parts = []
-        while len(wave) > 25 * sample_rate:
+        while len(wave) > SHORT_AUDIO_S * sample_rate:
             window = sample_rate // 50
             energy = np.abs(wave[20 * sample_rate : 24 * sample_rate]).reshape(-1, window).sum(axis=1)
             cut = 20 * sample_rate + int(energy.argmin()) * window + window // 2
