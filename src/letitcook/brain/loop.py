@@ -36,7 +36,6 @@ from ..commands import (
     Rejected,
     coordinate_space,
     element_name,
-    element_describe,
     parse_line,
     quote,
 )
@@ -733,26 +732,8 @@ class Brain:
         if line not in self.feedback:
             self.feedback.append(line)
 
-    def _hit(self, x: int, y: int) -> dict | None:
-        """The smallest element of this turn's table under a point, or None."""
-        table = self.table
-        if table is None:
-            return None
-        hits = [
-            (el["w"] * el["h"], n, el)
-            for n, el in table.elements.items()
-            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
-        ]
-        return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
-
-    def _under(self, cmd: Command) -> str:
-        """For a pixel click, the smallest element of this turn's table under
-        the point (`button "Delete selected"`); "" when there is no table, no
-        element there, or the command is not a click."""
-        if cmd.verb not in ("click", "double") or "x" not in cmd.args:
-            return ""
-        el = self._hit(cmd.args["x"], cmd.args["y"])
-        return element_describe(el) if el else ""
+    def _targets(self, x: int, y: int) -> list[dict]:
+        return [el for _, el in self.table.at(x, y)] if self.table else []
 
     def client_focus(self) -> dict | None:
         """The element with keyboard focus as the client last reported it
@@ -784,7 +765,7 @@ class Brain:
         have run.
 
         targets:
-        - click / double: the element under the point; drag: under the drop.
+        - click / double: all elements under the point; drag: under the drop.
         - hold mouse / release mouse: the element under the pointer (the last
           point a line moved it to), since a button fires where it is
           released.
@@ -799,26 +780,29 @@ class Brain:
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
-        out: list[dict | None] = []
+        targets = []
+        hit = None
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
-        if v in ("click", "double") and "x" in a:
-            out.append(self._hit(a["x"], a["y"]))
-        elif v == "drag":
-            out.append(self._hit(a["x2"], a["y2"]))
-        elif (
-            v in ("hold", "release")
-            and (a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in self._planned_held))
-            and self._pointer_at is not None
-        ):
-            out.append(self._hit(*self._pointer_at))
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
-            out += self._focused()
-        targets = [e for e in out if e]
-        # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
+            matches = self._targets(*self._pointer_at)
+            if v in ("click", "double"):
+                targets = matches
+                # Overlapping controls cannot establish text focus or the next app.
+                hit = matches[0] if len(matches) == 1 else None
+            elif matches:
+                hit = matches[0]
         elif v == "drag":
             self._pointer_at = (a["x2"], a["y2"])
+            targets = self._targets(*self._pointer_at)
+        elif (
+            v in ("hold", "release")
+            and (a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in held))
+            and self._pointer_at is not None
+        ):
+            targets = self._targets(*self._pointer_at)
+        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+            targets = self._focused()
         if v == "hold" and a.get("key") == "mouse":
             self._hold_points[id(cmd)] = self._pointer_at
             self._planned_held.add("mouse")
@@ -842,16 +826,10 @@ class Brain:
             elif v in ("el_press", "click", "double") or focus_key:
                 # A text field keeps focus once clicked; a button may open a
                 # dialog whose default button takes it.
-                el = a.get("element") if v == "el_press" else (targets[0] if targets else None)
+                el = targets[0] if focus_key and targets else a.get("element", hit)
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        if v in ("click", "double"):
-            hit = targets[0] if targets else None
-        elif v in ("move", "scroll") and "x" in a:
-            hit = self._hit(a["x"], a["y"])
-        else:
-            hit = None
         if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
         return {"targets": targets, "held": held, "app": app}
@@ -937,27 +915,18 @@ class Brain:
                 return
 
     def _snap(self, cmd: Command) -> Command:
-        """`point X Y` on an element of this turn's table becomes `point #N`:
-        the client then flies to the element's exact frame (re-read when it
-        runs) instead of the model's pixel guess. The smallest element under
-        the point wins; with none, the pixel point stays."""
-        table = self.table
-        if table is None or cmd.verb != "point_at":
+        """Prefer a live, numbered control to a pixel guess in Guide mode."""
+        if cmd.verb != "point_at" or not self.table:
             return cmd
-        x, y = cmd.args["x"], cmd.args["y"]
-        hits = [
-            (el["w"] * el["h"], n, el)
-            for n, el in table.elements.items()
-            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
-        ]
+        hits = self.table.at(cmd.args["x"], cmd.args["y"])
         if not hits:
             return cmd
-        _, n, el = min(hits, key=lambda h: (h[0], h[1]))
+        n, el = hits[0]
         label = cmd.args.get("label") or element_name(el)[:MAX_LABEL_CHARS]
         line = f"point #{n}" + (f" {quote(cmd.args['label'])}" if cmd.args.get("label") else "")
         return Command(
             "el_point",
-            {"el": n, "element": el, "table": table.table, "label": label},
+            {"el": n, "element": el, "table": self.table.table, "label": label},
             line,
             cmd.index,
             source=cmd.as_written,

@@ -549,7 +549,9 @@ class SessionBrain(Brain):
                 hit = None
                 if cmd.verb in COORD_VERBS:
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
-                    hit = self._hit(cmd.args[x], cmd.args[y])
+                    matches = self._targets(cmd.args[x], cmd.args[y])
+                    if len(matches) == 1:
+                        hit = matches[0]
                 self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):

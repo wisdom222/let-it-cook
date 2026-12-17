@@ -412,6 +412,19 @@ def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_pat
     asyncio.run(run())
 
 
+def test_a_covered_control_is_not_learned_as_a_replayable_press(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            client.frame(BUTTON, dict(BUTTON, n=9, title="Other", x=94, w=8))
+            planner = FakeProvider(script=['click 95 13\ndone "finished"'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            done = await client.ask("Inspect the search menu")
+            assert client.lines[0] == "click 95 13"
+            assert done["routine"]["steps"] == [dict(action="plan")]
+
+    asyncio.run(run())
+
+
 HELD = "frame held: focused password field has no bounds"
 
 

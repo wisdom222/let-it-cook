@@ -1026,50 +1026,36 @@ class SafetyGate:
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
         lets Return in a text area run without asking."""
-        v = self.rule_check(cmd, held)
-        if v is not None and v.action == "deny":
-            return v
-        if v is None and self.needs_risk_check(cmd, held):
-            why = self.fast_allow(cmd, held) if allow_fast else None
-            if why is not None:
-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
-                # A known text field with focus is no reason to trust the
-                # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
-                # the field is a single-line search or address field, or a
-                # plain Return (Shift at most) in a document or text area of
-                # an editor app the client named.
-                plain = self.keys_down(cmd, held) <= {"return", "shift"}
-                editor = app if plain else None
-                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
-                if field is not None:
-                    # Worded so the confirmation names it (dispatch.ask).
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
-            if score is None:
-                # No usable score (a broken decider, see risk()): ask rather
-                # than read nothing as "no risk".
-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
-            elif score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
-            elif floor:
-                # Floor: the decider's score varies from call to call. Live, the
-                # same press on button "Delete selected" scored 0.93, 0.70 and
-                # 0.36, and at 0.36 a report was deleted without asking. A
-                # target whose own name says send, submit, delete, pay or
-                # credentials always asks, whatever the score.
-                v = Verdict("confirm", floor, score, ms, backend)
-            else:
-                v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+        if rule := self.rule_check(cmd, held):
+            return rule
+        if not self.needs_risk_check(cmd, held):
+            return Verdict("allow")
+        if allow_fast and (why := self.fast_allow(cmd, held)):
+            return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+
+        score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+        # Name the risky control even if the score alone would ask.
+        if reason := self.floor(cmd, under, targets):
+            return Verdict("confirm", reason, score, ms, backend)
+        if score is None:
+            return Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+        if score >= self.threshold:
+            return Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+
+        # Tab can change focus mid-line, before a subsequent Space or Return.
+        if (presses_focus(cmd) and not command_element(cmd) and not targets and not under) or (
+            cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"])
+        ):
+            return Verdict("confirm", "the focused element is unknown", score, ms, backend)
+        if presses_return(cmd):
+            # Even at a low score, Return in a composer can send. Only plain
+            # Return or Shift+Return can use the editor exception.
+            editor = app if self.keys_down(cmd, held) <= {"return", "shift"} else None
+            for el in self._elements(cmd, targets):
+                if return_may_send(el, editor):
+                    reason = f"the focused element is {element_describe(el)}, where Return may send"
+                    return Verdict("confirm", reason, score, ms, backend)
+        return Verdict("allow", "", score, ms, backend)
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))

@@ -84,6 +84,11 @@ def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
 
 
+def _hit_order(item):
+    n, el = item
+    return not el.get("layer"), el["role"] not in ACTIONABLE, el["w"] * el["h"], n
+
+
 @dataclass
 class ElementTable:
     table: str  # the client's id for this table; element commands carry it back
@@ -102,6 +107,17 @@ class ElementTable:
 
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
+
+    def at(self, x: int, y: int) -> list[tuple[int, dict]]:
+        """Visible layers and interactive controls first. Keep overlaps for safety checks."""
+        hits = [
+            (n, el)
+            for n, el in self.elements.items()
+            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+        ]
+        if len(hits) > 1:
+            hits.sort(key=_hit_order)
+        return hits
 
     def search_ref(self, before, current: ElementTable, after) -> dict | None:
         """Only the field value and row numbers may change. The Mac also checks both AX handles."""

@@ -21,7 +21,9 @@ decider returning the same low scores. No real model is called.
 import asyncio
 import json
 
-from letitcook.commands import parse_line
+import pytest
+
+from letitcook.commands import element_describe, parse_line
 from letitcook.decide.fake import FakeDecider
 from letitcook.elements import parse_table
 from letitcook.providers.fake import FakeProvider
@@ -135,12 +137,48 @@ def test_a_pixel_click_on_the_delete_button_asks_too():
     assert asyncio.run(gate.assess(click, under='button "Delete selected"')).action == "confirm"
 
 
+@pytest.mark.parametrize("line", ["click 70 74", "double 70 74", "drag 1 2 70 74", "hold mouse", "release mouse"])
+def test_a_small_label_or_overlapping_button_cannot_hide_a_risky_target(line):
+    brain, _, _, _ = make('done "x"\n')
+    brain.table = parse_table(
+        payload(
+            el(1, "AXStaticText", "OK", 69, 73, 2, 2),
+            el(2, "AXButton", "Next", 67, 71, 8, 6),
+            FILES[-1],
+        )
+    )
+    brain._plan(parse_line("move 70 74"))
+    cmd = parse_line(line)
+    targets = brain._plan(cmd)["targets"]
+    assert SafetyGate.floor(cmd, targets=targets) == 'target is button "Delete selected"'
+
+
+def test_overlapping_buttons_do_not_establish_text_focus():
+    brain, _, _, _ = make('done "x"\n')
+    brain.table = parse_table(payload(el(1, "AXTextField", "Name", 65, 72, 10, 5), FILES[-1]))
+    brain._plan(parse_line("click 70 74"))
+    assert not brain._plan(parse_line("press return"))["targets"]
+
+
+@pytest.mark.parametrize("risk", [0.02, 0.98])
+def test_overlap_confirmation_names_the_risky_control_and_decline_blocks_input(monkeypatch, risk):
+    controls = [el(1, "AXButton", "Next", 67, 71, 8, 6), FILES[-1]]
+    ran, asked = asyncio.run(replay(monkeypatch, controls, 'click 70 74\ndone "ok"\n', "Choose the next item.", risk))
+    assert asked == ['click 70 74 (button "Delete selected")']
+    assert not ran
+
+
 def test_the_brain_names_the_element_under_a_pixel_click():
     brain, _, _, _ = make('done "x"\n')
     brain.table = files_table()
-    assert brain._under(parse_line("click 70 74")) == 'button "Delete selected"'
-    assert brain._under(parse_line("click 4 16")) == 'link "Report 01"'
-    assert brain._under(parse_line("click 127 95")) == ""
-    assert brain._under(parse_line('type "x"')) == ""
+
+    def target(line):
+        targets = brain._plan(parse_line(line))["targets"]
+        return element_describe(targets[0]) if targets else ""
+
+    assert target("click 70 74") == 'button "Delete selected"'
+    assert target("click 4 16") == 'link "Report 01"'
+    assert target("click 127 95") == ""
+    assert target('type "x"') == ""
     brain.table = None
-    assert brain._under(parse_line("click 70 74")) == ""
+    assert target("click 70 74") == ""

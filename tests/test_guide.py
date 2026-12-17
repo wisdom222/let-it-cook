@@ -230,6 +230,14 @@ def test_point_snaps_to_the_smallest_element_under_it():
     assert rec.seen == ['point #2 "Go"', "point 60 70"]
 
 
+def test_point_prefers_the_open_layer_and_its_button_to_small_labels():
+    menu = dict(SEARCH, n=8, role="AXMenuItem", title="Help", layer="menu", w=34)
+    label = dict(menu, n=9, role="AXStaticText", x=99, y=17, w=2, h=2)
+    brain, rec = guide_brain("point 100 18\npoint 93 11\n", elements=table(label, SEARCH, menu))
+    asyncio.run(brain.run("where is Help"))
+    assert rec.seen == ["point #8", "point #8"]
+
+
 def test_wire_sink_refuses_acting_lines_in_guide_even_without_the_brain():
     class S:
         mode, local = "guide", False

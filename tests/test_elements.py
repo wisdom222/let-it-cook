@@ -1,7 +1,6 @@
 """Accessibility-first executor: element tables, element commands, safety.
 
-No TCP, no model calls, no OS input: the server runs on a unix socket (loopback
-TCP on Windows, see ws_test_server) and the test plays the client.
+The server runs on a Unix socket. Tests play the Mac client without OS input.
 """
 
 import asyncio
@@ -38,6 +37,15 @@ def payload(*els, table="t1", seq=17, size=(W, H)):
 
 def table(*els, **kw):
     return parse_table(payload(*els, **kw))
+
+
+def test_overlapping_controls_use_half_open_edges_and_stable_numbers():
+    rows = [dict(SEARCH, n=7), SEARCH, dict(SEARCH, n=9, w=18), dict(SEARCH, n=1, role="AXStaticText", w=5)]
+    for ordered in (rows, rows[::-1]):
+        t = table(*ordered)
+        assert [n for n, _ in t.at(90, 10)] == [9, 2, 7, 1]
+        assert [n for n, _ in t.at(108, 25)] == [2, 7]
+        assert not t.at(120, 10) and not t.at(90, 26)
 
 
 def test_live_and_planner_wait_on_the_same_store():
