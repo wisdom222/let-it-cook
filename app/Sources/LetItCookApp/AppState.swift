@@ -882,17 +882,11 @@ final class AppState: ObservableObject {
         voiceSession = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
-            status = .off
-            needsDisclosure = true
-            showDisclosure()
+            pauseForReview()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
-            status = .unreachable(why)
-            brainNote = why
-            failPending(why)
-            endLiveWithoutSession()
+            cannotConnect("Enter a valid ws:// or wss:// address in Settings > Brain.")
             return
         }
         status = .connecting
@@ -905,32 +899,16 @@ final class AppState: ObservableObject {
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
-            if case .failed = outcome { self.brainHealth(false) } else if outcome == .started { self.brainHealth(true) }
             switch outcome {
-            case .started:
-                self.brainNote = nil
-                self.openSession(at: url)
-            case .alreadyRunning where !self.brain.running:
-                // Something this app did not start holds the brain's port: it
-                // could be another user's process or a sandboxed app, so it
-                // gets no session. A brain the user runs
-                // on purpose works with "Start the brain automatically" off.
-                let why = BrainLaunch.foreignListenerNote(url: url.absoluteString)
-                self.brainNote = why
-                self.discardQuote()
-                self.status = .unreachable(why)
-                self.failPending(why)
-                self.endLiveWithoutSession()
-            case .alreadyRunning:
-                self.brainNote = nil
-                self.openSession(at: url)
             case .failed(let why):
-                self.brainNote = why
-                self.discardQuote()
-                self.status = .unreachable(why)
-                self.failPending(why)
-                self.endLiveWithoutSession()
-                if self.reconnectAttempt > 0 { self.recover(after: why) }  // a retry that failed: the next one
+                self.brainHealth(false)
+                self.cannotConnect(why, retry: true)
+            case .alreadyRunning where !self.brain.running:
+                self.cannotConnect(BrainLaunch.foreignListenerNote(url: url.absoluteString))
+            case .started, .alreadyRunning:
+                if outcome == .started { self.brainHealth(true) }
+                self.brainNote = self.brain.movedNote
+                self.openSession(at: url)
             }
         }
     }
@@ -941,31 +919,36 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
+                          allowAlternate: url == LetItCook.defaultBrainURL,
                           keys: { read(accounts) }, done: done)
     }
 
-    /// No session can open (the brain did not start, for example after a
-    /// mode change reconnected Live): Live turns off and closes the mic
-    /// instead of showing Listening with audio going nowhere.
-    private func endLiveWithoutSession() {
-        guard live else { return }
-        endLive(notify: false)
-        overlay.model.showError("No brain to talk to: Live is off")
+    private func cannotConnect(_ why: String, retry: Bool = false) {
+        brainNote = why
+        discardQuote()
+        status = .unreachable(why)
+        failPending(why)
+        if live {
+            endLive(notify: false)
+            overlay.model.showError("Connection failed. Live is off.")
+        }
+        if retry && reconnectAttempt > 0 { recover(after: why) }
     }
 
-    /// A key or the model changed: restart the brain we started so it picks them up.
+    private func pauseForReview() {
+        status = .off
+        reconnectAttempt = 0
+        if live { wantsLive = true }
+        abortMicrophone()
+        needsDisclosure = true
+        showDisclosure()
+    }
+
+    /// Disconnect immediately, including an in-flight launch with the previous settings.
     func brainSettingsChanged() {
-        switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
-        case .nothing:
-            return
-        case .reconnect:
-            connect()  // re-apply the effective mode (Demo = dry run)
-        case .restart:
-            DispatchQueue.global().async { [self] in
-                brain.stop()
-                DispatchQueue.main.async { self.connect() }
-            }
-        }
+        guard session != nil || status == .connecting || brain.running else { return }
+        brain.stop(wait: false)  // serialized with the next ensure, only for our own child
+        connect()
     }
 
     /// Applies a provider or model change; replaced in tests to count calls.
@@ -1008,12 +991,7 @@ final class AppState: ObservableObject {
             // Auto-start on and a local address, but no brain of ours to prove
             // itself (it exited, or never started): never fall back to a
             // session without the proof.
-            let why = BrainLaunch.ownBrainMissingNote
-            brainNote = why
-            status = .unreachable(why)
-            failPending(why)
-            endLiveWithoutSession()
-            if reconnectAttempt > 0 { recover(after: why) }
+            cannotConnect(BrainLaunch.ownBrainMissingNote, retry: true)
             return
         } else {
             cfg.brainURL = url
@@ -1070,16 +1048,11 @@ final class AppState: ObservableObject {
             self.voiceSession = created
             if self.disclosureAccepted { return true }
             self.session = nil
-            self.status = .off
-            self.reconnectAttempt = 0
-            self.wantsLive = self.live
-            self.abortMicrophone()
             if self.draft.isEmpty, self.demo != .running, let last = self.pendingText.last, !last.replay {
                 self.draft = last.text
             }
             self.failPending("Review the new services, then try again.")
-            self.needsDisclosure = true
-            self.showDisclosure()
+            self.pauseForReview()
             return false
         }
         s.events.connected = { created in
@@ -1259,6 +1232,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        wantsLive = false
         discardMemoryCard()
         discardQuote()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
@@ -1271,9 +1245,10 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        if !on { wantsLive = false }
         if on == live { return }
         discardMemoryCard()
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if !on { endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceSession?.voice_local == true {

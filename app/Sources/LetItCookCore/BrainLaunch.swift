@@ -16,21 +16,6 @@ public enum BrainLaunch {
         public var scripted: Bool { vendor == "fake" }
     }
 
-    /// What a change of provider, model or key does to a running setup.
-    public enum SettingsChange: Equatable, Sendable {
-        /// Nothing is connected (first run): the next connect uses the new settings.
-        case nothing
-        /// A brain someone else started: reopen the session (re-applies the mode; Demo = dry run).
-        case reconnect
-        /// The brain the app started: stop it and start it again with the new model and keys.
-        case restart
-    }
-
-    public static func settingsChange(brainRunning: Bool, sessionOpen: Bool) -> SettingsChange {
-        if brainRunning { return .restart }
-        return sessionOpen ? .reconnect : .nothing
-    }
-
     /// The mode a session really gets. The Demo model is always a dry run (its
     /// script would click and type blindly) or Guide (which never acts), and
     /// Drive needs consent.
@@ -209,7 +194,7 @@ public enum BrainLaunch {
 
     /// Host and port when the brain URL points at this Mac (the only case the app starts a brain).
     public static func localEndpoint(_ urlString: String) -> (host: String, port: Int)? {
-        guard let u = URL(string: urlString), let host = u.host?.lowercased(),
+        guard let u = sessionURL(urlString), let host = u.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1"].contains(host) else { return nil }
         return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 8785)
     }

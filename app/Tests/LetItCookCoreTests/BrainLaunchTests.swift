@@ -95,6 +95,7 @@ import Testing
         #expect(BrainLaunch.localEndpoint("ws://localhost/v1/session")!.port == 8785)
         #expect(BrainLaunch.localEndpoint("wss://brain.example.com/v1/session") == nil)
         #expect(BrainLaunch.localEndpoint("not a url") == nil)
+        #expect(BrainLaunch.localEndpoint("ws://localhost:90000/v1/session") == nil)
     }
 
     let app = "/src/letitcook/app/build/Let it Cook.app"

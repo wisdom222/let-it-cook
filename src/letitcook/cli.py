@@ -9,7 +9,7 @@ import json
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import aclosing, redirect_stdout
 from pathlib import Path
 from typing import TextIO
 
@@ -1499,6 +1499,14 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
+    # The app reads exactly one readiness message on the child's stdout.
+    # Keep normal console output together with diagnostics on stderr.
+    pipe = sys.stdout if os.environ.pop("LET_IT_COOK_READY_PIPE", None) == "1" else None
+    with redirect_stdout(sys.stderr if pipe else sys.stdout):
+        return _serve(args, pipe)
+
+
+def _serve(args, pipe):
     from .server import serve
 
     cfg = _config_from_args(args)
@@ -1527,12 +1535,17 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+
+    def ready(port):
+        print(
+            f"brain listening on ws://{args.host}:{port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+            flush=True,
+        )
+        if pipe:
+            os.write(pipe.fileno(), f"ready {port}\n".encode())
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, ready))
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             check = f"lsof -i :{args.port}"

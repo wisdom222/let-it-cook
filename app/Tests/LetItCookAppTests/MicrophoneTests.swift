@@ -178,6 +178,21 @@ import LetItCookCore
         #expect(!state.live && session.live == nil && mic.stops == 2)
     }
 
+    @Test(arguments: [true, false])
+    func changingRecipientsDuringLiveClosesTheMicAndHonorsCancel(_ stop: Bool) {
+        defer { session.close() }
+        state.setLive(true)
+        #expect(state.live && state.audioTake != nil)
+        state.consent = Disclosure.Consent()
+        var prompts = 0
+        state.showDisclosure = { prompts += 1 }
+        state.connect()
+        #expect(prompts == 1 && state.status == .off && state.wantsLive)
+        #expect(!state.live && mic.stops == 1 && state.audioTake == nil && state.audioTimer == nil)
+        if stop { state.stop() } else { state.setLive(false) }
+        #expect(!state.wantsLive)
+    }
+
     @Test func switchingToLiveDiscardsTheUnfinishedUtterance() {
         defer { session.close() }
         state.startListening()

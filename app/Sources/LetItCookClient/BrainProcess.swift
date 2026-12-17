@@ -23,11 +23,13 @@ public final class BrainProcess {
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
     private var stdinPipe: Pipe?
+    private var exited: DispatchSemaphore?
     /// The owner token of the brain this object started, and where it
     /// listens (public #958). Behind a lock: start() runs on `queue` and can
     /// take seconds, while sessions read the token on the main thread.
     private let tokenLock = NSLock()
-    private var owner: (token: String, host: String, port: Int)?
+    private typealias Owner = (token: String, host: String, port: Int, requested: Int, child: Process)
+    private var owner: Owner?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -39,7 +41,7 @@ public final class BrainProcess {
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/Let it Cook")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir.appendingPathComponent("brain.log")
     }
 
@@ -67,17 +69,18 @@ public final class BrainProcess {
 
     public init() {}
 
-    public var running: Bool { process?.isRunning == true }
+    private var active: Owner? { tokenLock.withLock { owner?.child.isRunning == true ? owner : nil } }
+    public var running: Bool { active != nil }
+    public var movedNote: String? {
+        guard let o = active, o.requested != o.port else { return nil }
+        return "Port \(o.requested) was busy. Let it Cook started its own service on port \(o.port) for this session."
+    }
 
     /// The owner token for a session to `brainURL`, only when that is the
     /// brain this object started and it still runs; never for a remote brain
     /// or one someone else started.
     public func ownerToken(for brainURL: URL) -> String? {
-        guard running, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString) else { return nil }
-        tokenLock.lock()
-        defer { tokenLock.unlock() }
-        guard let o = owner, o.host == ep.host, o.port == ep.port else { return nil }
-        return o.token
+        ownerConnection(for: brainURL)?.token
     }
 
     /// The session URL and owner token for the brain this object started:
@@ -85,22 +88,18 @@ public final class BrainProcess {
     /// "localhost"), so the name cannot resolve to another listener such
     /// as one on [::1] that would relay the proof. nil for any other brain.
     public func ownerConnection(for brainURL: URL) -> (url: URL, token: String)? {
-        guard let token = ownerToken(for: brainURL), let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+        guard let o = active, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+              o.host == ep.host, o.requested == ep.port,
               var c = URLComponents(url: brainURL, resolvingAgainstBaseURL: false) else { return nil }
-        c.percentEncodedHost = ep.host.contains(":") ? "[\(ep.host)]" : ep.host
-        c.port = ep.port
+        c.percentEncodedHost = o.host.contains(":") ? "[\(o.host)]" : o.host
+        c.port = o.port
         guard let url = c.url else { return nil }
-        return (url, token)
-    }
-
-    private func setOwner(_ value: (token: String, host: String, port: Int)?) {
-        tokenLock.lock()
-        owner = value
-        tokenLock.unlock()
+        return (url, o.token)
     }
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
+        guard (1...65535).contains(port) else { return false }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -119,7 +118,7 @@ public final class BrainProcess {
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
-    public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
+    public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [], allowAlternate: Bool = false,
                        keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -127,23 +126,27 @@ public final class BrainProcess {
         }
         queue.async { [self] in
             var current: [String: String]?
-            if running {
-                let k = keys()
-                current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+            if let o = active, ep.host == o.host, ep.port == o.requested, spec == providerSpec, args == arguments {
+                let values = keys()
+                current = values
+                if keysPrint == BrainLaunch.fingerprint(values), Self.listening(host: o.host, port: o.port) {
+                    DispatchQueue.main.async { done(.started) }
+                    return
+                }
             }
-            if Self.listening(host: ep.host, port: ep.port) {
-                let mine = running
-                DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
+            stopNow()
+            let busy = Self.listening(host: ep.host, port: ep.port)
+            if busy && !allowAlternate {
+                DispatchQueue.main.async { done(.alreadyRunning) }
                 return
             }
-            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments,
-                                keys: current ?? keys())
+            let outcome = start(host: ep.host, port: busy ? 0 : ep.port, requested: ep.port,
+                                providerSpec: providerSpec, arguments: arguments, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
+    func start(host: String, port: Int, requested: Int? = nil, providerSpec: String, arguments: [String] = [],
                keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
@@ -160,13 +163,12 @@ public final class BrainProcess {
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
-        let log = logURL
-        // Owner-only log (0600): it never holds keys, but it holds what the brain said.
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        if let h = try? FileHandle(forWritingTo: log) {
-            p.standardOutput = h
-            p.standardError = h
-        }
+        p.environment?["LET_IT_COOK_READY_PIPE"] = "1"
+        let ready = Pipe()
+        p.standardOutput = ready
+        p.standardError = newLog() ?? FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
         do {
@@ -175,18 +177,21 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
-        setOwner((token, host, port))
+        exited = done
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
-        let deadline = Date().addingTimeInterval(startTimeout)
-        while Date() < deadline {
-            if Self.listening(host: host, port: port) { return .started }
-            if !p.isRunning { break }
-            Thread.sleep(forTimeInterval: 0.2)
+        let handle = ready.fileHandleForReading
+        var event = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        if poll(&event, 1, Int32(clamping: Int(startTimeout * 1000))) > 0,
+           let message = String(data: handle.availableData, encoding: .utf8),
+           let bound = Int(message.dropFirst(6).dropLast()), message == "ready \(bound)\n",
+           (1...65535).contains(bound), (port == 0 || port == bound), p.isRunning {
+            tokenLock.withLock { owner = (token, host, bound, requested ?? port, p) }
+            return .started
         }
-        let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
+        let tail = BrainLaunch.redact(logTail(), secrets: [token] + Array(keys.values))
         stopNow()
         return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
     }
@@ -198,28 +203,45 @@ public final class BrainProcess {
         stdinPipe = nil
     }
 
+    // Create a private log atomically. Never truncate a link or read a replacement.
+    private func newLog() -> FileHandle? {
+        var path = Array((logURL.path + ".XXXXXX").utf8CString)
+        let fd = mkstemp(&path)
+        guard fd >= 0 else { return nil }
+        let log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard rename(path, logURL.path) == 0 else { unlink(path); return nil }
+        return log
+    }
+
     func logTail(bytes: Int = 4000) -> String {
-        guard let d = try? Data(contentsOf: logURL) else { return "" }
-        return String(decoding: d.suffix(bytes), as: UTF8.self)
+        var info = stat()
+        guard bytes > 0, let h = process?.standardError as? FileHandle,
+              fstat(h.fileDescriptor, &info) == 0, info.st_size > 0 else { return "" }
+        let size = min(bytes, Int(info.st_size))
+        var data = [UInt8](repeating: 0, count: size)
+        let n = pread(h.fileDescriptor, &data, size, info.st_size - off_t(size))
+        return String(decoding: data.prefix(max(0, n)), as: UTF8.self)
     }
 
     func stopNow() {
         guard let p = process else { return }
         if p.isRunning {
             p.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            if exited?.wait(timeout: .now() + 3) == .timedOut, p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
+        exited = nil
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
-        setOwner(nil)
+        tokenLock.withLock { owner = nil }
         spec = nil
         args = []
         keysPrint = nil
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).
-    public func stop() { queue.sync { stopNow() } }
+    public func stop(wait: Bool = true) {
+        tokenLock.withLock { owner = nil }
+        if wait { queue.sync { stopNow() } } else { queue.async { self.stopNow() } }
+    }
 }

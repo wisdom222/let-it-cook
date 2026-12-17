@@ -343,22 +343,14 @@ def test_region_freshness():
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from pathlib import Path
     from websockets.asyncio.client import connect
-    from websockets.asyncio.server import serve as listen
     from websockets.exceptions import InvalidStatus, ConnectionClosedError
     from letitcook import server
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
 
-        @asynccontextmanager
-        async def capture_port(*args, **kwargs):
-            async with listen(*args, **kwargs) as listener:
-                ready.set_result(listener.sockets[0].getsockname()[1])
-                yield listener
-
-        monkeypatch.setattr(server, "listen", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), ready.set_result))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
             with pytest.raises(InvalidStatus) as error:
@@ -510,12 +502,12 @@ def test_stopping_the_service_closes_idle_and_inflight_controls(monkeypatch):
         hub.sessions.add(app)
         monkeypatch.setattr(server, "Hub", lambda *args, **kwargs: hub)
         monkeypatch.setattr(server, "socket_path", lambda _: path)
-        serve = asyncio.create_task(server.serve("127.0.0.1", 0, hub.cfg))
+        ready = asyncio.get_running_loop().create_future()
+        serve = asyncio.create_task(server.serve("127.0.0.1", 0, hub.cfg, ready.set_result))
         clients = []
         try:
             async with asyncio.timeout(3):
-                while not path.exists():
-                    await asyncio.sleep(0.01)
+                assert await ready > 0 and path.exists()
                 for _ in range(2):
                     clients.append(await asyncio.open_unix_connection(path))
                 clients[0][1].write(b'{"op":"observe"}\n')
@@ -641,7 +633,6 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     brain.log. A malformed request still is."""
     import logging
     from pathlib import Path
-    from websockets.asyncio.server import serve as listen
     from letitcook import server
 
     records: list[logging.LogRecord] = []
@@ -657,15 +648,8 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     async def run():
         ready = asyncio.get_running_loop().create_future()
 
-        @asynccontextmanager
-        async def capture_port(*args, **kwargs):
-            async with listen(*args, **kwargs) as listener:
-                ready.set_result(listener.sockets[0].getsockname()[1])
-                yield listener
-
-        monkeypatch.setattr(server, "listen", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), ready.set_result))
         try:
             port = await asyncio.wait_for(ready, 5)
 

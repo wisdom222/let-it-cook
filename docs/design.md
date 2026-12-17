@@ -4,6 +4,8 @@
 
 The [Swift app](../app/Sources/LetItCookApp) owns onboarding, consent, shortcuts, Keychain and history. [LetItCookClient](../app/Sources/LetItCookClient) handles ScreenCaptureKit, Accessibility, audio, overlays and input. [LetItCookCore](../app/Sources/LetItCookCore) holds the wire types, geometry, command parser and local policies. The [Python service](../src/letitcook) handles speech recognition, planning, step checks and model adapters. Bundled sessions authenticate both ends before sharing data.
 
+The app waits for the child process to report its actual port over a private pipe after the WebSocket and local control socket are listening. If the default port is occupied, macOS can assign a free loopback port. The original address in Settings stays unchanged. A custom port stays fixed. Each connection still needs both owner proofs before capture or input. A changed provider invalidates an unfinished launch. The app creates a fresh owner-only log on each start and reads only its tail for failure messages.
+
 A spoken request goes through a short sequence.
 
 1. At push-to-talk, bind the pointer to an eligible window and display. Recheck the target on release. A point belongs to one utterance. The visual marker can switch sides near edges and accounts for displays with negative origins.

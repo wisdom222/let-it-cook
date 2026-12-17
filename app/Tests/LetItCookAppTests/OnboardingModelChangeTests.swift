@@ -1,4 +1,5 @@
 import Foundation
+import LetItCookClient
 import LetItCookCore
 import Testing
 @testable import LetItCookApp
@@ -7,11 +8,20 @@ import Testing
 /// changed the setting but not the running brain, so frames kept going to the
 /// old cloud company while the menu bar said they stayed on this Mac.
 
-@Test func aChangeRestartsTheAppsBrainReconnectsAnOtherOneAndOnFirstRunDoesNothing() {
-    #expect(BrainLaunch.settingsChange(brainRunning: true, sessionOpen: true) == .restart)
-    #expect(BrainLaunch.settingsChange(brainRunning: true, sessionOpen: false) == .restart)
-    #expect(BrainLaunch.settingsChange(brainRunning: false, sessionOpen: true) == .reconnect)
-    #expect(BrainLaunch.settingsChange(brainRunning: false, sessionOpen: false) == .nothing)
+@MainActor
+@Test func aProviderChangeWhileStartingDiscardsTheOldCompletion() {
+    let state = onboardingState()
+    state.autoStartBrain = true
+    var starts = [(BrainProcess.Outcome) -> Void]()
+    state.ensureBrain = { _, done in starts.append(done) }
+    state.connect()
+    state.model = "another-model"
+    state.brainSettingsChanged()
+    guard starts.count == 2 else { Issue.record("missing replacement launch"); return }
+    starts[0](.failed("old"))
+    #expect(state.session == nil && state.status == .connecting)
+    starts[1](.failed("current"))
+    #expect(state.status == .unreachable("current") && state.brainNote == "current")
 }
 
 @MainActor

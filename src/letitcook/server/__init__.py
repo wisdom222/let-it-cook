@@ -190,21 +190,26 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, ready=None):
     hub = Hub(cfg, owner_token=take_owner_token())
-    path = socket_path(port)
 
     def accept(reader, writer):
         clients.create_task(hub.control(reader, writer))
 
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(
+        hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger(), start_serving=False
+    ) as ws:
+        bound = ws.sockets[0].getsockname()[1]
         # Cancel stalled reads and screen waits before the socket waits for clients to exit.
         async with (
-            await asyncio.start_unix_server(accept, path, start_serving=False) as control,
+            await asyncio.start_unix_server(accept, socket_path(bound), start_serving=False) as control,
             asyncio.TaskGroup() as clients,
         ):
             try:
                 await control.start_serving()
+                await ws.start_serving()
+                if ready:
+                    ready(bound)
                 await asyncio.Future()
             finally:
                 control.close()

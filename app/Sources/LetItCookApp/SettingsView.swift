@@ -158,6 +158,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                        .onSubmit { state.brainSettingsChanged() }
                     if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
             }
@@ -167,7 +168,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Let it Cook starts one with your model and keys.")
+                    Text("Let it Cook starts its own local service. If the default port is busy, macOS assigns a free port for this session.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }

@@ -38,10 +38,10 @@ import Testing
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
-    func ensure(_ b: BrainProcess, url: String, spec: String, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
+    func ensure(_ b: BrainProcess, url: String, spec: String, allowAlternate: Bool = false, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
         let lock = NSLock()
         var out: BrainProcess.Outcome?
-        b.ensure(brainURL: url, providerSpec: spec, keys: keys) { o in lock.withLock { out = o } }
+        b.ensure(brainURL: url, providerSpec: spec, allowAlternate: allowAlternate, keys: keys) { o in lock.withLock { out = o } }
         let deadline = Date().addingTimeInterval(30)
         while lock.withLock({ out }) == nil, Date() < deadline {
             if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
@@ -118,6 +118,52 @@ import Testing
         #expect(ensure(b, url: "wss://brain.example.com/v1/session", spec: "openrouter:x/y",
                        keys: { asked = true; return [:] }) == .alreadyRunning)
         #expect(!asked && b.process == nil)
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func aForeignSocketCannotSignalReadiness() {
+        let b = repoBrain("occupied")
+        let port = freePort(), fd = foreignListener(port: port)
+        defer { close(fd); b.stop() }
+        let result = b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:])
+        guard case .failed(let why) = result else { Issue.record("foreign port passed as our service"); return }
+        #expect(why.contains("Port \(port)") && !b.running)
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func aBusyDefaultPortUsesOnlyOurOwnChild() throws {
+        let b = repoBrain("alternate")
+        let port = freePort(), fd = foreignListener(port: port)
+        defer { close(fd); b.stop() }
+        let url = try #require(URL(string: "ws://localhost:\(port)/v1/session"))
+        func connect() -> BrainProcess.Outcome {
+            ensure(b, url: url.absoluteString, spec: "fake:demo", allowAlternate: true, keys: { [:] })
+        }
+        #expect(connect() == .started)
+        let own = try #require(b.ownerConnection(for: url))
+        let bound = try #require(own.url.port)
+        #expect(bound != port && own.url.host == "127.0.0.1")
+        #expect(b.movedNote?.contains(String(bound)) == true)
+        #expect(b.logTail().contains("127.0.0.1:\(bound)/"))
+        #expect(BrainProcess.listening(host: "127.0.0.1", port: bound))
+        #expect(connect() == .started && b.ownerToken(for: url) == own.token)
+        b.stop()
+        #expect(b.ownerConnection(for: url) == nil && b.movedNote == nil)
+        #expect(BrainProcess.listening(host: "127.0.0.1", port: port))
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func neverFollowsOrReadsAReplacedLog() throws {
+        let b = repoBrain("linked"), other = scratchLog("other")
+        let fm = FileManager.default
+        defer { b.stop(); try? fm.removeItem(at: b.logURL); try? fm.removeItem(at: other) }
+        try Data("untouched".utf8).write(to: other)
+        try fm.createSymbolicLink(at: b.logURL, withDestinationURL: other)
+        #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) == .started)
+        #expect(try Data(contentsOf: other) == Data("untouched".utf8))
+        let tail = b.logTail()
+        #expect(tail.contains("provider=fake:demo"))
+        try fm.removeItem(at: b.logURL)
+        try fm.createSymbolicLink(at: b.logURL, withDestinationURL: other)
+        #expect(b.logTail(bytes: 32) == String(tail.suffix(32)))
+        #expect(b.logTail(bytes: 0).isEmpty)
     }
 
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func startsTheRepoBrainAndStopsIt() {

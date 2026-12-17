@@ -215,8 +215,8 @@ def test_serve_parser_accepts_provider_flags():
 
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
-    async def fake_serve(*args, **kwargs):
-        return None
+    async def fake_serve(host, port, cfg, ready):
+        ready(port)
 
     monkeypatch.setattr("letitcook.server.serve", fake_serve)
     for value in ("off", "none"):
@@ -350,7 +350,8 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
     monkeypatch.setattr(server, "serve", busy)
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
-    assert "port 8799 is already in use" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "port 8799 is already in use" in captured.err and "brain listening" not in captured.out
 
 
 def test_cli_refuses_live_with_scripted_model(capsys):
