@@ -670,6 +670,8 @@ class Session:
                 return
             if await self.local_memory(text, request_id):
                 return
+            if self.mode != "guide" and instant.needs_restatement(text):
+                raise instant.InstantError("Please repeat just the final request.")
             review = None
             if self.confirmations and self.mode in ("background", "drive"):
                 review = instant.spoken_search(text)

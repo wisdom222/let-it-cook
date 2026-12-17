@@ -73,6 +73,18 @@ A separate set used Daniel, Karen, Tessa, Meijia and Tingting at 161 and 211 wor
 
 The Python filter and Swift probe agreed on all 200 transcripts after the change. A test recorded each request in a disposable directory, read back the file and checked the Mac History title and notes. All written opt-outs and 78/80 spoken opt-outs kept the text out of both places. Two recordings of 这个请求不要记 ended with 寄 instead of 记 and were eligible to be saved. None of the 120 spoken distractors matched a lookup or name review after the change. This test covers local filtering. A recognizer can still lose the user's intent. Planner input, action metadata and provider retention are separate. See [SECURITY.md](../SECURITY.md).
 
+### Corrections during a spoken command
+
+The same voices and rates as the opt-out test read 160 changes of mind, alternatives and compound commands plus 120 negations. We compared the same transcripts on [77fe3a4](https://github.com/wisdom222/let-it-cook/commit/77fe3a47c71d668cffb736f0b9a224f24cb6b1ff) and the revised grammar. These 280 clips informed development. A separate 120 positive clips used Moira, Samantha, Meijia and Tingting at 170 and 227 words per minute. The comparison used a Safari context and a synthetic Search button. It counts proposed direct actions before confirmation, application lookup or execution.
+
+| Spoken input | Earlier direct matches | Revised direct matches | Revised requests to restate |
+|---|---:|---:|---:|
+| Corrections and alternatives | 63/160 | 3/160 | 99/160 |
+| Negations | 0/120 | 0/120 | 0/120 |
+| Ordinary requests, including planner tasks | 69/120 | 69/120 | 0/120 |
+
+The three remaining proposals were to open “mail notes” or “mail nod notes” after the recognizer dropped or changed a word. On this Mac none resolved to an app in a read-only lookup. No application was opened. A matching name on a different Mac would produce a different result. Non-matches can still reach the planner unless explicitly paused. The table does not measure planner behavior or Live speech.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

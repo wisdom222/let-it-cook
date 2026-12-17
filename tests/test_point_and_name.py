@@ -196,6 +196,49 @@ VOICE = b"\x00\x30" * (6 * 24000)  # FakeSTT delivers three words per second
 SPOKEN_SEARCH = "Type jv into the search field then press the search button."
 
 
+def test_spoken_corrections_break_repetition_without_starting_a_task(tmp_path, monkeypatch):
+    from test_routines import app
+
+    async def check():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            for text in (
+                "Open Notes no wait",
+                "Please type hello never mind.",
+                "Click here, no stop!",
+                "Go back I mean forward",
+                "点这里先等等",
+                "打开这个，等等，算了",
+                "輸入你好不對",
+            ):
+                assert instant.match(text) is None
+                s.cfg.stt = "fake:" + text
+                s._interrupted = False
+                await s.listen(VOICE)
+                assert s._interrupted and not s.job
+                assert sim.events[-1]["type"] == "error"
+                assert sim.data("error")[-1]["message"] == "Please repeat just the final request."
+            assert not sim.data("task.updated") and not sim.data("confirm.request") and not sim.lines
+
+    asyncio.run(check())
+
+
+def test_quoted_terms_and_ordinary_actions_are_not_spoken_corrections():
+    for text in (
+        "Type “No, never mind”",
+        "输入「算了」",
+        "Type 'no wait' into the search box then click the Search button",
+        "Click the No button",
+        "Open Notes and wait for it to load",
+        "Open System Settings and turn on Do Not Disturb",
+        "打开设置然后改成深色模式",
+        "点击取消按钮",
+    ):
+        assert not instant.needs_restatement(text)
+    assert instant.match("Type “no, never mind”").text == "no, never mind"
+    assert instant.match("输入「算了」").text == "算了"
+
+
 @pytest.mark.parametrize(
     "spoken, label, term",
     [

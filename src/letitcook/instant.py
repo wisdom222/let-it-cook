@@ -49,7 +49,8 @@ MAX_PAGES = 10
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
-    r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
+    r"\b(and|then|or|but|not|instead|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]",
+    re.I,
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
@@ -287,6 +288,26 @@ _FIELD = re.compile(
 )
 
 
+# After the first argument, these can be a change of mind. ASR often
+# drops commas. Never treat the whole unquoted correction as a literal.
+_REVISION = re.compile(
+    r"(?<=[\s,.;!?])(?:no|actually|i\s+mean|never\s*mind|cancel(?:l?ed| that| it)|then cancel$)\b"
+    r"|不[对對]|算了|等等$|先[别別]|然[后後]取消$|不[，,]?停下",
+    re.I,
+)
+
+
+def needs_restatement(text: str) -> bool:
+    """Pause a spoken action instead of asking a planner to guess which half to execute."""
+    s = _request(text).rstrip(".!。！")
+    m = re.match(
+        r"(?:(?:open|type|click|press|scroll|go)\s+(?:the )?|打[开開]|開啟|[输輸]入|[点點][击擊]?|返回|向[上下])(.+)",
+        s,
+        re.I,
+    )
+    return bool(m and _REVISION.search(m[1]) and _quoted(m[1]) is None and not _FIELD.fullmatch(s))
+
+
 def spoken_search(text: str, *, correction: str | None = None) -> tuple[str, str] | None:
     """Review the literal before choosing either a direct action or a planner."""
     s = _request(text).rstrip(".!。！")
@@ -465,7 +486,7 @@ def match(
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
-            if body[0] in _QUOTES or _ARTICLE.match(body) or _TASKY.search(body):
+            if body[0] in _QUOTES or _ARTICLE.match(body) or _TASKY.search(body) or _REVISION.search(body):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
@@ -482,6 +503,7 @@ def match(
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _REVISION.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
