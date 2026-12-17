@@ -5,6 +5,7 @@ import LetItCookCore
 
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
+    static let staleTarget = ExecOutcome(ok: false, error: "stale_target", via: "none")
     public var ok: Bool
     public var error: String?
     /// How it was done: "ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events",
@@ -547,7 +548,7 @@ public final class Executor {
         selectedAll = nil
         let t = clock.now()
         guard !field.isSecure, matchesFocus(nil), let value = field.readValue() else {
-            return ExecOutcome(ok: false, error: "stale_target", via: "none")
+            return .staleTarget
         }
         let range = NSRange(location: 0, length: value.utf16.count)
         guard field.isSettable(kAXSelectedTextRangeAttribute), field.setRange(range), field.readRange() == range else {
@@ -564,7 +565,7 @@ public final class Executor {
         guard mode == .background, preferAX, held.isEmpty, selection.pid == pid, selection.matchesFocus(requested),
               let value = field.readValue(), value.utf16.count == selection.range.length,
               value.hashValue == selection.valueHash, field.readRange() == selection.range else {
-            return ExecOutcome(ok: false, error: "stale_target", via: "none")
+            return .staleTarget
         }
         let t = clock.now()
         let expected = Self.normalizeAXText(text)

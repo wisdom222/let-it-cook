@@ -48,6 +48,24 @@ def test_an_unchanged_table_means_no_upload():
     assert asyncio.run(go())
 
 
+def test_identical_pixels_and_ax_do_not_validate_a_different_mac_viewport():
+    from letitcook.commands import parse_line
+    from letitcook.server.dispatch import stale
+
+    brain, _ = _brain()
+    base = _frame(1)
+    base.meta.update(display=1, scale=2, region=[-800, 20, 600, 400])
+    brain.elements.receive(_table(2))
+    for change in (dict(display=2), dict(scale=1), dict(region=[-799, 20, 600, 400])):
+        current = _frame(2)
+        current.jpeg = base.jpeg
+        current.meta = dict(base.meta, changed_rect=[]) | change
+        assert not brain._small_change(current, base)
+        assert not asyncio.run(brain._same_elements(current, base))
+        assert stale(parse_line("click 10 20"), base, current, base.t)
+        assert not stale(parse_line("inspect 10 20 25 25"), base, current, base.t)
+
+
 def test_a_new_table_with_the_same_contents_is_still_the_same():
     brain, _ = _brain()
 

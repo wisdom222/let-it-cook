@@ -1473,7 +1473,7 @@ class Session:
             or (self.mode == "drive" and (not front or self.target_app and front != self.target_app))
         ):
             return None
-        return self.mode, self.target_app, front, self.state.get("frontmost_bundle"), frame.meta.get("display")
+        return self.mode, self.target_app, front, self.state.get("frontmost_bundle"), frame.viewport
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""

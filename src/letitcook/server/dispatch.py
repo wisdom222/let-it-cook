@@ -63,15 +63,11 @@ def stale(cmd, frame, latest, now):
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
+    if latest is None or frame.viewport != latest.viewport:
         return True
-    if frame.jpeg == latest.jpeg:
+    if now - frame.t <= 1.5 or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
@@ -241,8 +237,6 @@ class WireSink(Executor):
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             return await super().execute(cmd, frame)
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
-            return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
@@ -277,7 +271,10 @@ class WireSink(Executor):
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame):
             return ExecResult(cmd, error=s.held_message())
-        if self.scroll_target is not None and self.scroll_target != s.scroll_target():
+        # The label can yield long enough for a new display or crop to arrive.
+        if stale(cmd, frame, s.ring.newest(), s.clock.now()) or (
+            self.scroll_target is not None and self.scroll_target != s.scroll_target()
+        ):
             return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])

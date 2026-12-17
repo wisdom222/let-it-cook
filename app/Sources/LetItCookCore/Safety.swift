@@ -225,16 +225,22 @@ public struct FrameHistory: Sendable {
 
     public var latest: Entry? { entries.last }
 
+    /// A line without a sequence uses the current mapping. Never substitute
+    /// that mapping for an explicitly named frame which has left the history.
+    public func contains(_ seq: UInt32?) -> Bool {
+        guard let seq else { return true }
+        return latest?.seq == seq || entries.contains { $0.seq == seq }
+    }
+
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
     /// touch a small box around it count.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
-        guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
-        guard (now - base.ts) * 1000 > staleMs else { return false }
-        let later = entries.filter { $0.seq > seq }
-        guard !later.isEmpty else { return false }
+        guard let seq, seq != latest?.seq else { return false }
+        guard let i = entries.lastIndex(where: { $0.seq == seq }) else { return true }
+        guard (now - entries[i].ts) * 1000 > staleMs else { return false }
         guard let p = point else { return true }
-        for e in later {
+        for e in entries[(i + 1)...] {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed
             if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
             guard r.count == 4 else { return true }

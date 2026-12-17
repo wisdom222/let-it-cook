@@ -492,7 +492,8 @@ def test_only_an_uninterrupted_user_scroll_can_repeat(monkeypatch, change):
     asyncio.run(run())
 
 
-def test_repeat_rechecks_the_app_after_the_gate(monkeypatch):
+@pytest.mark.parametrize("change", ["app", "crop"])
+def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
     NoNetwork(monkeypatch)
 
     async def run():
@@ -506,7 +507,11 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch):
 
             async def switch_at_post(value):
                 if value == "Working":
-                    s.state["frontmost_app"] = "Mail"
+                    if change == "app":
+                        s.state["frontmost_app"] = "Mail"
+                    else:
+                        s.media(frame(18))
+                        s.ring.newest().meta.update(display=7, region=[101, 50, 64, 48])
                 await label(value)
 
             monkeypatch.setattr(s, "label", switch_at_post)

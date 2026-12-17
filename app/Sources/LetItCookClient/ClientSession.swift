@@ -135,8 +135,23 @@ public final class ClientSession {
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
-    var frames: [UInt32: Mapping] = [:]
-    var latest: Mapping?
+    // All retained frames share one pixel-to-screen mapping. Even a move
+    // without a resize invalidates a point, a pending AX read and a preview.
+    private var geometry = 0
+    var latest: Mapping? {
+        didSet {
+            guard latest == nil || (oldValue != nil && oldValue != latest) else { return }
+            generationLock.withLock { geometry &+= 1 }
+            history = FrameHistory(staleMs: config.staleMs)
+            clearPoint()
+            tables.removeAll()
+            lastTable = nil
+            pendingElements = nil
+            lastFocus = nil
+            lastFocusAfter = nil
+            overlay?.model.cancelPreview()
+        }
+    }
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
     /// Changes on every stop. A command checks it on the executor queue right
@@ -697,7 +712,7 @@ public final class ClientSession {
         // `app` is ignored.
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
-        let mapping = latest
+        let mapping = latest, revision = geometry
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
@@ -705,9 +720,12 @@ public final class ClientSession {
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
-                                                          frame: mapping.map { [$0.shotW, $0.shotH] }))
-                self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
+                let answer = self.geometry == revision && !self.stopped
+                    ? AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
+                               frame: mapping.map { [$0.shotW, $0.shotH] })
+                    : AXResult(queryID: q.query_id, app: nil, elements: [])
+                self.send(EventType.axResult, answer)
+                self.events.axQuery(q, answer.elements.count, Date().timeIntervalSince(t0) * 1000)
             }
         }
     }
@@ -753,10 +771,8 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
-        frames[f.seq] = f.mapping
-        if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -805,7 +821,7 @@ public final class ClientSession {
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
-        guard connection.isOpen, acceptsFrame(seq) else { return }
+        guard connection.isOpen, !stopped, acceptsFrame(seq), history.contains(seq) else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
@@ -853,15 +869,7 @@ public final class ClientSession {
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
         if why != nil && framesHeld == nil {
             heldThrough = lastFrameSeq
-            clearPoint()
             latest = nil
-            frames.removeAll()
-            tables.removeAll()
-            lastTable = nil
-            pendingElements = nil
-            lastFocus = nil
-            lastFocusAfter = nil
-            overlay?.model.cancelPreview()
             if inputUnfinished { halt(nack: .userInput) }
         }
         framesHeld = why.map { ($0, since) }
@@ -899,7 +907,7 @@ public final class ClientSession {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.readingFocus = false
-                    guard self.acceptsFrame(seq) else { return }
+                    guard self.acceptsFrame(seq), self.history.contains(seq) else { return }
                     self.lastFocus = f
                     self.lastFocusAfter = after
                 }
@@ -1065,14 +1073,15 @@ public final class ClientSession {
     /// out confirmation, a withdrawn line or Stop takes it back
     /// (`BuddyModel.cancelPreview`).
     func preview(_ s: SafetyEvent) {
-        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
-              let p = Self.previewPoint(s, mapping: s.frame_seq.flatMap { frames[$0] } ?? latest) else { return }
+        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay, history.contains(s.frame_seq),
+              let p = Self.previewPoint(s, mapping: latest) else { return }
         o.model.preview(to: p)
     }
 
     /// The global point a `computer.safety.started` target names, or nil.
     static func previewPoint(_ s: SafetyEvent, mapping: Mapping?) -> CGPoint? {
-        guard let t = s.target, let m = mapping, t.x.isFinite, t.y.isFinite else { return nil }
+        guard let t = s.target, let m = mapping, t.x.isFinite, t.y.isFinite,
+              t.display == nil || t.display == m.display.id else { return nil }
         let g = m.toGlobal(t.x, t.y)
         return CGPoint(x: g.x, y: g.y)
     }
@@ -1237,6 +1246,7 @@ public final class ClientSession {
         }
         let target = config.targetApp
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
+        let revision = geometry
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
         axWork.async { [weak self] in
             // The window it sits on (it follows that window), and that app's
@@ -1248,6 +1258,7 @@ public final class ClientSession {
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
+                if !free && revision != self.geometry { done(.staleTarget); return }
                 if covers {
                     done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
                     return
@@ -1287,8 +1298,17 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
+        let ticket = generation
+        let mapping = history.contains(cmd.frame_seq) ? latest : nil
+        let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
+        guard let p = parsed, let command = p.command else {
+            var reason = "unparsed"
+            if case .rejected(let r)? = parsed?.result { reason = r }
+            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+            return
+        }
         // An Insert's `type` line, checked before any backend is picked.
-        if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
+        if insertPending, case .type = command {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
@@ -1300,15 +1320,6 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
             return
         }
-        let ticket = generation
-        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
-        let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
-        guard let p = parsed, let command = p.command else {
-            var reason = "unparsed"
-            if case .rejected(let r)? = parsed?.result { reason = r }
-            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
-            return
-        }
         if !acceptsFrame(cmd.frame_seq) {
             switch command {
             case .release, .releaseMouse: break
@@ -1317,8 +1328,12 @@ public final class ClientSession {
                 return
             }
         }
-        if command.element != nil {
-            runElement(cmd, command, backend: backend, ticket: ticket)
+        if let n = command.element {
+            guard let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n) else {
+                finish(cmd, .staleTarget)
+                return
+            }
+            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, entry: entry)
             return
         }
         if case .copyRegion = command {
@@ -1327,12 +1342,13 @@ public final class ClientSession {
             finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
             return
         }
-        // inspect posts no input, and the brain cuts its zoom from the turn's
-        // own frame: a screen that changed since is not a reason to fail it
-        // (public #938).
-        let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
-            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+        // The brain already cropped inspect from its own frame.
+        if case .inspect = command {
+            execute(cmd, command, backend: backend, mapping: nil, ticket: ticket)
+            return
+        }
+        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+            finish(cmd, .staleTarget)
             return
         }
         // Never block the serial input queue (and therefore Stop) on a wait.
@@ -1355,44 +1371,32 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        // The action runs now; the pointer flies to the target alongside it.
-        if let pt = command.point, let m = mapping, let o = overlay, config.flyToTargets {
-            let g = m.toGlobal(Double(pt.x), Double(pt.y))
-            o.model.fly(to: CGPoint(x: g.x, y: g.y))
-        }
-        work.async { [weak self] in
-            // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
-            DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
-                self.finish(cmd, out)
-            }
-        }
+        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket)
     }
 
-    /// What the brain gets for one command: `error` and `observed` only,
-    /// never `localNote`.
-    /// `press #N` and friends: resolve N in the table the brain named, then
-    /// re-read and act on the executor's queue (never on the main thread).
-    func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
-        guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
-            // An unknown or dropped table: the brain replans on a newer one.
-            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
-            return
+    /// Run pixel and accessibility actions on one serial queue. A move while
+    /// waiting invalidates the target even if the window has since moved back.
+    private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
+                         ticket: UUID, entry: ElementEntry<AXNode>? = nil) {
+        let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
+        if let target, config.flyToTargets, !command.isShow {
+            overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
         }
-        let mapping = latest
-        if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
-            o.model.fly(to: CGPoint(x: c.x, y: c.y))
-        }
+        let revision = geometry
         work.async { [weak self] in
-            // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
+            let out: ExecOutcome
+            if (entry != nil || target != nil) && self.generationLock.withLock({ self.geometry != revision }) {
+                out = .staleTarget
+            } else if let entry {
+                out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            } else {
+                out = backend.execute(command, mapping: mapping)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if out.ok, case .draw(let d) = command, let area = out.area {
+                if out.ok, let entry, case .draw(let d) = command, let area = out.area {
                     self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
@@ -1402,6 +1406,7 @@ public final class ClientSession {
         }
     }
 
+    /// Send only observations and errors. A local note can name another app.
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {
         var obs = out.observedJSON
         if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun {

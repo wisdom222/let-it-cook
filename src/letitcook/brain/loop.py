@@ -2010,7 +2010,7 @@ class Brain:
         planned = self.table
         if planned is None or self.elements is None or base is None:
             return False
-        if f.meta.get("windows") != base.meta.get("windows") or (f.width, f.height) != (base.width, base.height):
+        if f.meta.get("windows") != base.meta.get("windows") or f.viewport != base.viewport:
             return False
         now = await self.elements.wait_for(f.seq, f.width, f.height, timeout=0.2)
         if now is None or now.frame_seq < f.seq:
@@ -2023,9 +2023,7 @@ class Brain:
         Never small when, compared with `base`, a window appeared or closed
         (the client's window count) or the captured area changed size: a
         dialog or sheet matters however few pixels it covers."""
-        if base is not None and (
-            f.meta.get("windows") != base.meta.get("windows") or (f.width, f.height) != (base.width, base.height)
-        ):
+        if base is not None and (f.meta.get("windows") != base.meta.get("windows") or f.viewport != base.viewport):
             return False
         rect = f.meta.get("changed_rect")
         if not isinstance(rect, list):

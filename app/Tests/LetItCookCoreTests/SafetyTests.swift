@@ -144,8 +144,8 @@ import Testing
         #expect(h.isStale(seq: 1, now: 2.0, point: (120, 120)))
         // newest frame, nothing changed since
         #expect(!h.isStale(seq: 2, now: 9.0))
-        // unknown seq or none: keep
-        #expect(!h.isStale(seq: 99, now: 9.0))
+        // Explicitly missing frames cannot inherit a different mapping.
+        #expect(h.isStale(seq: 99, now: 9.0))
         #expect(!h.isStale(seq: nil, now: 9.0))
     }
 

@@ -52,6 +52,12 @@ class Frame:
     generation: int = 0  # local capture lifetime, independent of client sequence numbers
 
     @property
+    def viewport(self):
+        """Pixel coordinates are reusable only within the same Mac display and crop."""
+        m = self.meta
+        return self.width, self.height, self.display, m.get("display"), m.get("scale"), m.get("region")
+
+    @property
     def mime(self) -> str:
         return "image/jpeg"
 

@@ -23,8 +23,8 @@ import Testing
         let overlay = OverlayController()
         let s = ClientSession(config: cfg, overlay: overlay)
         let m = Mapping(shotW: 1512, shotH: 982, display: Self.display)
-        s.frames[1] = m
         s.latest = m
+        s.history.record(seq: 1, ts: 0, changedRect: nil)
         return (s, overlay)
     }
 
@@ -44,12 +44,12 @@ import Testing
         s.pump()
         s.heldFrames(.noBounds, since: 0)
         #expect(!s.inputUnfinished && s.tables.latest == nil && s.lastTable == nil && s.pendingElements == nil)
-        #expect(s.latest == nil && s.frames.isEmpty && !s.acceptsFrame(2))
+        #expect(s.latest == nil && s.history.entries.isEmpty && !s.acceptsFrame(2))
         s.heldFrames(nil, since: 0)
         #expect(!s.acceptsFrame(2))
         s.lastFrameSeq = 2
-        s.frames[2] = mapping
         s.latest = mapping
+        s.history.record(seq: 2, ts: 0, changedRect: nil)
         #expect(s.tables.add([]) != old)
         s.queue = [line("late", 1), line("missing", nil), line("cleanup", 1, "release shift"), line("new", 2)]
         s.pump()
@@ -99,7 +99,7 @@ import Testing
         var done = 0
         s.events.commandDone = { _, _ in done += 1 }
         s.handle(started(["cmd_id": "c1", "target": target, "frame_seq": 1]))
-        let g = try #require(s.frames[1]).toGlobal(900, 500)  // frame pixels to global points (pixel centre)
+        let g = try #require(s.latest).toGlobal(900, 500)  // frame pixels to global points (pixel centre)
         let want = CGPoint(x: g.x, y: g.y)
         if Theme.Motion.reduce {
             #expect(overlay.model.pose.tip == want)
@@ -128,7 +128,7 @@ import Testing
         let (s, overlay) = session()
         overlay.model.advance(pointer: .zero)
         s.handle(Self.safety(EventType.safetyStarted, ["cmd_id": "c1", "target": Self.target, "frame_seq": 1]))
-        let g = try #require(s.frames[1]).toGlobal(900, 500)
+        let g = try #require(s.latest).toGlobal(900, 500)
         #expect(overlay.model.previewing)
         return (s, overlay, CGPoint(x: g.x, y: g.y))
     }
@@ -242,6 +242,49 @@ import Testing
     /// Events the dry-run executor recorded: what a real run would have posted.
     func recorded(_ s: ClientSession) -> [OSEvent] {
         (s.simulation.poster as? RecordingPoster)?.log.map(\.0) ?? []
+    }
+
+    @MainActor @Test func movingTheCropInvalidatesEvenAQueuedClickAndReturningDoesNotRestoreIt() async throws {
+        let (s, overlay, _) = try previewing()
+        let original = try #require(s.latest)
+        let old = s.tables.add([])
+        s.pendingElements = (1, original)
+        var results = [String: ExecOutcome]()
+        s.events.commandDone = { cmd, out in results[cmd.cmd_id] = out }
+        let gate = DispatchSemaphore(value: 0)
+        s.work.async { gate.wait() }
+        s.queue = [WireCommand(cmdID: "waiting", line: "click 90 50", frameSeq: 1, mode: "dry-run")]
+        s.pump()
+        s.latest?.display.x -= 100
+        s.history.record(seq: 2, ts: 0, changedRect: [])
+        s.latest = original
+        s.history.record(seq: 3, ts: 0, changedRect: [])
+        gate.signal()
+        await waitUntil { results["waiting"] != nil }
+        #expect(results["waiting"]?.error == "stale_target" && recorded(s).isEmpty)
+        #expect(s.tables.latest == nil && s.tables.add([]) != old && s.pendingElements == nil)
+        for seq in [1, 2, 4] {
+            s.handle(Self.safety(EventType.safetyStarted, ["cmd_id": "lost", "target": Self.target, "frame_seq": .number(Double(seq))]))
+            #expect(!overlay.model.previewing)
+            s.queue.append(WireCommand(cmdID: "old\(seq)", line: "click 90 50", frameSeq: UInt32(seq), mode: "dry-run"))
+        }
+        s.queue.append(WireCommand(cmdID: "fresh", line: "click 90 50", frameSeq: 3, mode: "dry-run"))
+        s.pump()
+        await waitUntil { results.count == 5 }
+        #expect([1, 2, 4].allSatisfy { results["old\($0)"]?.error == "stale_target" })
+        #expect(results["fresh"]?.ok == true && recorded(s).filter { $0.kind == .mouseDown }.count == 1)
+    }
+
+    @MainActor @Test func crossDisplayMoveWithdrawsThePreviewAndDropsOldTable() throws {
+        let (s, overlay, _) = try previewing()
+        let unchanged = s.latest
+        s.latest = unchanged
+        #expect(overlay.model.previewing && s.history.contains(1))
+        s.latest?.display.id = 2
+        #expect(!overlay.model.previewing && !s.history.contains(1))
+        s.history.record(seq: 2, ts: 0, changedRect: [])
+        s.handle(Self.safety(EventType.safetyStarted, ["cmd_id": "wrong", "target": Self.target, "frame_seq": 2]))
+        #expect(!overlay.model.previewing)
     }
 
     /// The user stops while the approved click still waits on the executor
