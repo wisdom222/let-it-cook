@@ -3,6 +3,7 @@ turn, the brain reads the accessibility table the client sends for that
 frame and asks a model about a stale plan only when the table changed."""
 
 import asyncio
+from unittest.mock import patch
 
 from letitcook.decide.fake import FakeDecider
 from letitcook.elements import ElementStore
@@ -119,8 +120,7 @@ def _watch(brain, tables, rects=(BANNER, BANNER, BANNER)):
 
     async def go():
         brain._last_dispatch_t = None
-        request_t = brain.clock.now()
-        watch = asyncio.create_task(brain._replan_watch(request_t))
+        watch = asyncio.create_task(brain._replan_watch(brain.ring.newest()))
         for seq, table, rect in zip(range(2, 2 + len(tables)), tables, rects):
             await asyncio.sleep(0.12)
             brain.ring.push(_frame(seq, brain.clock.now(), rect=rect), seq=seq)
@@ -139,6 +139,70 @@ def _asked(decider):
 
 def _same(*seqs, table="e1"):
     return [{"table": table, "frame_seq": s, "frame": [W, H], "unchanged": True} for s in seqs]
+
+
+def test_change_during_ax_read_uses_the_planners_frame_and_skips_a_later_caret(monkeypatch):
+    async def no_poll(*args):
+        raise AssertionError("a pending dialog should be checked immediately")
+
+    async def run():
+        brain, decider = _brain(FakeDecider({"needs_replan": 0.9}))
+        base = brain.ring.push(_frame(1, rect=[]))
+        # The window moved with identical pixels before the watch even started.
+        moved = brain.ring.push(_frame(2, rect=[]))
+        moved.changed = False
+        moved.meta["region"] = [-100, 0, W, H]
+        with patch.object(decider, "decide", wraps=decider.decide) as decide:
+            async with asyncio.timeout(1):
+                await brain._replan_watch(base)
+            assert decide.await_args.kwargs["images"] == [moved]
+        assert brain.interrupted.is_set()
+
+        # During a burst choose the newest significant change, even when an
+        # unrelated cursor blink is the newest JPEG. Timestamps can tie.
+        brain.interrupted.clear()
+        dialog = brain.ring.push(_frame(3, windows=2, rect=[4, 3, 10, 12]))
+        brain.ring.push(_frame(4, rect=[2, 3, 1, 12]))
+        with patch.object(decider, "decide", wraps=decider.decide) as decide:
+            async with asyncio.timeout(1):
+                await brain._replan_watch(base)
+            assert decide.await_args.kwargs["images"] == [dialog]
+
+    monkeypatch.setattr(asyncio, "sleep", no_poll)
+    asyncio.run(run())
+
+
+def test_jpeg_waits_for_mac_metadata_and_an_idle_watch_detaches_on_hold():
+    async def run():
+        brain, decider = _brain(FakeDecider({"needs_replan": 0.9}))
+        base = brain.ring.push(_frame(1))
+        base.meta.update(client_ts=1, meta_received=True)
+        watch = asyncio.create_task(brain._replan_watch(base))
+        f = brain.ring.push(_frame(2))
+        f.meta = {"client_ts": 2}
+        await asyncio.sleep(0)
+        assert brain.ring._waiters and not decider.calls
+        f.meta.update(meta_received=True, changed_rect=[4, 5, 1, 12], windows=1)
+        brain.ring.notify()
+        await asyncio.sleep(0.08)  # even after the grace period this is just a caret
+        assert not decider.calls and brain.ring._waiters
+        brain.ring.set_held(True)
+        brain.ring.set_held(False)
+        brain.ring.push(_frame(1, windows=2), seq=1)
+        async with asyncio.timeout(1):
+            await watch
+        assert not decider.calls and not brain.ring._waiters
+
+    asyncio.run(run())
+
+
+def test_indeterminate_bounds_and_changed_table_coverage_cannot_hide_a_change():
+    brain, _ = _brain()
+    for rect in ([1, 2, 3], [0, 0, -1, 40], [0, 1, 0, 2], [0, 0, "bad", 1], [0, 0, True, 1]):
+        f = _frame(2, rect=rect)
+        assert not brain._small_change(f) and not brain._already_changing(f)
+    brain.elements.receive(dict(_table(2, "e2"), truncated=True))
+    assert not asyncio.run(brain._same_elements(_frame(2), _frame(1)))
 
 
 def test_a_busy_banner_is_asked_about_once_then_sends_no_frame():

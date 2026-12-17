@@ -33,3 +33,19 @@ def test_a_frame_arrival_also_wakes_a_reader_with_a_stop_poll():
         assert not ring._waiters
 
     asyncio.run(run())
+
+
+def test_metadata_wait_is_local_to_one_reader_and_prefers_a_ready_frame():
+    async def run():
+        ring = FrameRing()
+        incomplete = ring.push(Frame(b"jpeg", 1, 1, 2))
+        waiter = asyncio.create_task(ring.wait_change_after(1, 1, client_t=1))
+        await asyncio.sleep(0)
+        assert not waiter.done() and await ring.wait_first(0) is incomplete
+        ready = ring.push(Frame(b"next", 1, 1, 3, meta={"captured": 2}))
+        assert await waiter is ready
+        # Unavailable metadata must never extend the caller's own timeout.
+        assert await ring.wait_for(lambda f: f is incomplete, 0, metadata=True) is None
+        assert not ring._waiters
+
+    asyncio.run(run())

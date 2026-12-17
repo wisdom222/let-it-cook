@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 from collections import deque
 
 from ..types import Frame
 
 
-# How long _settle waits for a frame's metadata (and its `captured`) after the JPEG.
+# Maximum wait for a Mac frame's capture time and changed region after its JPEG.
 META_GRACE_S = 0.05
 
 
@@ -104,25 +105,37 @@ class FrameRing:
                     return f
         return None
 
-    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None:
-        """Wait for a matching frame. Pass poll for predicates that can change without a push."""
+    async def wait_for(
+        self, predicate, timeout: float | None = None, poll: float | None = None, *, metadata=False, newest=False
+    ) -> Frame | None:
+        """Wait for a matching frame. A poll is only needed for external events like Stop.
+        With metadata, give a JPEG a short grace period for its accompanying event.
+        A second, fully described frame can still win while the first is pending."""
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
+        deadline = math.inf if timeout is None else loop.time() + timeout
+        pending: dict[tuple[int, int], float] = {}
         while True:
             with self._lock:
-                for f in self._frames:
-                    if predicate(f):
-                        return f
-                remaining = deadline - loop.time()
-                if remaining <= 0:
+                now = loop.time()
+                wake = deadline if poll is None else min(deadline, now + poll)
+                previous, pending = pending, {}  # forget evicted or completed frames
+                for f in reversed(self._frames) if newest else self._frames:
+                    if not predicate(f):
+                        continue
+                    if metadata and "captured" not in f.meta and not f.meta.get("meta_received"):
+                        key = (f.generation, f.seq)
+                        until = previous.get(key, now + META_GRACE_S)
+                        if until > now:
+                            pending[key] = until
+                            wake = min(wake, until)
+                            continue
+                    return f
+                if now >= deadline:
                     return None
-                # A poll is a fallback for external events such as Stop.
-                # Frames still wake the reader immediately.
                 ready = asyncio.Event()
                 self._waiters.add((loop, ready))
-            wake = deadline if poll is None else min(deadline, loop.time() + poll)
             try:
-                async with asyncio.timeout_at(wake):
+                async with asyncio.timeout_at(None if wake == math.inf else wake):
                     await ready.wait()
             except TimeoutError:
                 # A push may have won the lock just before the timeout callback.
@@ -150,34 +163,9 @@ class FrameRing:
         arrival time at once: it waits up to META_GRACE_S for `captured`, so a
         late frame captured before the input is not taken in that gap. A client
         that sends no metadata at all only costs that wait."""
-        loop = asyncio.get_running_loop()
-        seen: dict[int, float] = {}
-        timers: dict[int, asyncio.TimerHandle] = {}
-
-        def wake(key: int) -> None:
-            timers.pop(key, None)
-            self.notify()
-
-        def shows(f: Frame) -> bool:
-            if not (f.changed and shows_after(f, t, client_t)):
-                return False
-            if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
-                return True
-            now = loop.time()
-            end = seen.setdefault(id(f), now) + META_GRACE_S
-            if now >= end:
-                return True
-            # wait_for wakes on a push only: wake it again when the grace ends,
-            # or a client that sends no metadata waits out the whole timeout.
-            if id(f) not in timers:
-                timers[id(f)] = loop.call_at(end, wake, id(f))
-            return False
-
-        try:
-            return await self.wait_for(shows, timeout)
-        finally:
-            for h in timers.values():
-                h.cancel()
+        return await self.wait_for(
+            lambda f: f.changed and shows_after(f, t, client_t), timeout, metadata=client_t is not None
+        )
 
 
 def shows_after(f: Frame, t: float, client_t: float | None) -> bool:

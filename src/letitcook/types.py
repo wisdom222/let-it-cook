@@ -58,6 +58,16 @@ class Frame:
         return self.width, self.height, self.display, m.get("display"), m.get("scale"), m.get("region")
 
     @property
+    def changed_rect(self) -> list[int] | None:
+        """A heartbeat is []. Missing or invalid bounds cannot rule out a new target."""
+        r = self.meta.get("changed_rect")
+        if r == []:
+            return r
+        if isinstance(r, list) and len(r) == 4 and all(type(v) is int and v >= 0 for v in r) and r[2] and r[3]:
+            return r
+        return None
+
+    @property
     def mime(self) -> str:
         return "image/jpeg"
 

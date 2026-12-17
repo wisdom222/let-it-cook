@@ -1768,8 +1768,8 @@ class Brain:
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        if replan and not self.cfg.guide:
-            replan_task = asyncio.create_task(self._replan_watch(request_t))
+        if replan and not self.cfg.guide and self.decider is not None:
+            replan_task = asyncio.create_task(self._replan_watch(frame))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
@@ -1873,6 +1873,7 @@ class Brain:
         finally:
             if replan_task:
                 replan_task.cancel()
+                await asyncio.gather(replan_task, return_exceptions=True)
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -1947,31 +1948,30 @@ class Brain:
             )
         return False
 
-    async def _replan_watch(self, request_t: float) -> None:
-        """Mid-stream stale-plan detection: an unexpected screen change (not
-        right after our own action) triggers a `needs_replan` question."""
-        checked_seq = 0
-        base = self.ring.newest()  # what the planner was shown
+    async def _replan_watch(self, base: Frame) -> None:
+        """Watch from the planner's actual frame, including changes during AX lookup."""
+        checked_seq = base.seq
+
+        def unexpected(f: Frame) -> bool:
+            return not self.ring.current(base) or (
+                f.seq > checked_seq
+                and (self._last_dispatch_t is None or f.t - self._last_dispatch_t >= 1.0)
+                and not self._small_change(f, base)
+            )
+
         while True:
-            await asyncio.sleep(0.1)
-            f = self.ring.newest()
-            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
-                continue
-            if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
-                continue
+            f = await self.ring.wait_for(unexpected, metadata="client_ts" in base.meta, newest=True)
+            if not self.ring.current(base) or self._stopping():
+                return
             checked_seq = f.seq
-            if self._small_change(f, base):
-                continue  # a caret, a counter, the pointer: not a stale plan
             if self._already_changing(f) and await self._same_elements(f, base):
-                # The area that changed was already changing (a video, a
-                # ticker) and accessibility sees nothing new: the plan still
-                # holds, and no frame goes to a model. A change in a new area
-                # always gets its frame asked about: a dialog drawn only in
-                # pixels, a window of another app or a table past its caps
-                # leaves the table as it was.
+                # A known animation can stay local. A new area can hide a
+                # pixel-only dialog even if the same AX table is still valid.
                 self.replans_skipped += 1
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
+            if self._stopping() or not self.ring.current(base):
+                return
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
@@ -1981,14 +1981,15 @@ class Brain:
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
+            await asyncio.sleep(0.1)  # keep the upload cap, coalescing bursts after a decision
 
     def _already_changing(self, f: Frame, margin: int = 8) -> bool:
         """True when the area that changed in `f` lies inside an area that
         already changed on its own earlier in this task. Records the area
         either way. False for a first change anywhere, or when the client
         did not say where the frame changed."""
-        rect = f.meta.get("changed_rect")
-        if not (isinstance(rect, list) and len(rect) == 4 and all(isinstance(v, (int, float)) for v in rect)):
+        rect = f.changed_rect
+        if not rect:
             return False
         x, y, w, h = rect
         known = any(
@@ -2000,13 +2001,7 @@ class Brain:
         return known
 
     async def _same_elements(self, f: Frame, base: Frame | None) -> bool:
-        """True when the accessibility table read for frame `f` is the one
-        this turn planned on: the same elements, names, values, places and
-        states. The client reads the tree again after every frame it sends,
-        so this costs a short wait (at most 200 ms), not an upload. False
-        whenever it cannot tell: no table this turn (full-screen sessions
-        send none), no read for this frame yet, a window that opened or
-        closed, or a frame of another size."""
+        """Reuse the planned table only after a fresh AX read in the same viewport."""
         planned = self.table
         if planned is None or self.elements is None or base is None:
             return False
@@ -2015,7 +2010,7 @@ class Brain:
         now = await self.elements.wait_for(f.seq, f.width, f.height, timeout=0.2)
         if now is None or now.frame_seq < f.seq:
             return False
-        return now is planned or now.table == planned.table or now.elements == planned.elements
+        return now is planned or (now.truncated == planned.truncated and now.elements == planned.elements)
 
     def _small_change(self, f: Frame, base: Frame | None = None) -> bool:
         """True when the client says only a small region changed ([] = none).
@@ -2025,14 +2020,12 @@ class Brain:
         dialog or sheet matters however few pixels it covers."""
         if base is not None and (f.meta.get("windows") != base.meta.get("windows") or f.viewport != base.viewport):
             return False
-        rect = f.meta.get("changed_rect")
-        if not isinstance(rect, list):
-            return False
-        if not rect:
-            return True
-        if len(rect) != 4:
-            return False
-        return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
+        rect = f.changed_rect
+        return (
+            not f.changed
+            or rect == []
+            or (rect is not None and rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height)
+        )
 
     async def _settle(self) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
