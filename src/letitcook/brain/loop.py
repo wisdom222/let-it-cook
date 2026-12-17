@@ -429,14 +429,14 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
-        self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
-        self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
+        self._last_posted_client_t: float | None = None  # Mac clock for the last successful action
         self._last_mutating_cmd: Command | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
-        self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
+        self._watchers: set[asyncio.Task] | None = None  # only during a planner run
+        self._response: asyncio.Task[bool] | None = None  # last input of this turn
+        self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
-        self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self.last_point = None  # PointResult of the last `point` line
@@ -1299,7 +1299,8 @@ class Brain:
                 send = replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd
                 before = self.ring.mark() if cmd.verb in MUTATING else None
                 res = await self.executor.execute(send, frame)
-            if not error and (res.injected or res.posted_t is not None or res.posted_client_t is not None):
+            posted = res.injected or res.posted_t is not None or res.posted_client_t is not None
+            if posted:
                 break  # never retry a command that might have posted input
             if res.error not in (STOPPED_BEFORE_SEND, AX_FOCUS_FAILED, TARGET_NOT_IN_FRONT):
                 break
@@ -1321,12 +1322,17 @@ class Brain:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
-        if cmd.verb in MUTATING:
+        if cmd.verb in MUTATING and (res.error is None or posted):
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
-            self._last_dispatch_client_t = res.posted_client_t
+            if self._watchers is not None:
+                self._response = asyncio.create_task(
+                    self._watch_app_response(timing, res.posted_client_t, frame.generation)
+                )
+                self._watchers.add(self._response)
+                self._response.add_done_callback(self._watchers.discard)
             if res.error is None:
                 self._last_mutating_cmd = cmd
                 self._seq_at_mutation, self._changes_at_mutation = res.before_send or before
@@ -1524,13 +1530,21 @@ class Brain:
                 self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
-    async def _watch_app_response(self, timing: ActionTiming) -> None:
-        if timing.dispatched_t is None:
-            return
-        f = await self.ring.wait_change_after(timing.dispatched_t, self.cfg.app_response_timeout_s)
-        if f is not None:
-            timing.app_response_t = f.t
-            timing.extra["app_frame_seq"] = f.seq
+    def _clock_changed(self, timing: ActionTiming) -> None:
+        """Sessions send updates to the Mac. The CLI reads the timings at the end."""
+
+    async def _watch_app_response(self, timing: ActionTiming, client_t: float | None, generation: int) -> bool:
+        """Share the first matching frame between the clock and the next planner turn."""
+        f = await self.ring.wait_change_after(timing.dispatched_t, self.cfg.app_response_timeout_s, client_t=client_t)
+        if f is None or f.generation != generation:
+            return False
+        # A Mac can deliver the result before the acknowledgement. It is
+        # already visible at dispatch on the service clock in that case.
+        timing.app_response_t = max(f.t, timing.dispatched_t)
+        timing.extra["app_frame_seq"] = f.seq
+        self._awaiting_feedback.append((f.generation, timing))
+        self._clock_changed(timing)
+        return True
 
     # ------------------------------------------------------------------- turn
     async def _wait_frames(self) -> str | None:
@@ -1589,14 +1603,16 @@ class Brain:
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
-        # feedback clock: this request includes the frames that showed earlier effects
-        for t in self.timings:
-            if (
-                t.app_response_t is not None
-                and t.feedback_t is None
-                and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
-            ):
+        # Capture can restart at frame 1. Never carry feedback across a hold.
+        pending, self._awaiting_feedback = self._awaiting_feedback, []
+        for generation, t in pending:
+            if generation != frame.generation:
+                continue
+            if t.extra["app_frame_seq"] <= frame.seq:
                 t.feedback_t = request_t
+                self._clock_changed(t)
+            else:
+                self._awaiting_feedback.append((generation, t))
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
@@ -1664,7 +1680,6 @@ class Brain:
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
-        watchers: list[asyncio.Task] = []
 
         async def dispatcher() -> None:
             while True:
@@ -1675,15 +1690,6 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
-                if cmd.verb not in MUTATING or self.killswitch.stopped or timing.extra.get("skipped"):
-                    continue
-                if timing.extra.get("verdict") not in ("allow", "confirm"):
-                    continue  # No action to time. A skipped stroke has no Mac command ID.
-                self._turn_mutated = True
-                if not self.cfg.dry_run:
-                    w = asyncio.create_task(self._watch_app_response(timing))
-                    watchers.append(w)
-                    self._watchers.append(w)
 
         assessments = []
         disp_task = asyncio.create_task(dispatcher())
@@ -1784,7 +1790,7 @@ class Brain:
                 detail = error_text(exc, limit=500)
                 self.print(f"provider error: {detail[:300]}")
                 self._log("provider_error", error=detail)
-            children = [disp_task, *assessments, *watchers]
+            children = [disp_task, *assessments]
             for child in children:
                 child.cancel()
             await asyncio.gather(*children, return_exceptions=True)
@@ -1821,8 +1827,6 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
-        # App-response watchers keep running into the next turn: they only
-        # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
@@ -1956,29 +1960,22 @@ class Brain:
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
-        no_change = False
-        if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            changed = await self.ring.wait_change_after(
-                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+        if self._response is None:
+            return False
+        cmd, self._last_mutating_cmd = self._last_mutating_cmd, None
+        if await self._response or cmd is None or self._moved_since_mutation(self._last_posted_client_t):
+            return False
+        if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+            hint = (
+                "In web browsers or background mode, Return may not submit the form: "
+                "try clicking the Search or Submit button or focusing the field first."
             )
-            moved = self._moved_since_mutation(self._last_posted_client_t)
-            if changed is None and not moved and self._last_mutating_cmd is not None:
-                cmd = self._last_mutating_cmd
-                if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
-                    no_change = True
-                    self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
-                        "In web browsers or background mode, Return may not submit the form: "
-                        "try clicking the Search or Submit button or focusing the field first."
-                    )
-                elif cmd.verb in ("click", "double", "el_press"):
-                    no_change = True
-                    self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
-                        "Verify the target position or try a different control."
-                    )
-            self._last_mutating_cmd = None
-        return no_change
+        elif cmd.verb in ("click", "double", "el_press"):
+            hint = "Verify the target position or try a different control."
+        else:
+            return False
+        self.feedback.append(f"No visible screen change after {cmd.as_written}. {hint}")
+        return True
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.
@@ -2111,17 +2108,23 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         with self.acting():
+            if not self.cfg.dry_run:
+                self._watchers = set()
             try:
                 return await self._run(task)
             except BaseException:
-                for w in self._watchers:
-                    w.cancel()
-                self._watchers = []
                 await self._let_go_bounded("run ended with an error or a cancel")
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 raise
+            finally:
+                if self._watchers:
+                    for w in self._watchers:
+                        w.cancel()
+                    await asyncio.gather(*self._watchers, return_exceptions=True)
+                self._watchers = self._response = None
+                self._awaiting_feedback.clear()
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
@@ -2173,18 +2176,17 @@ class Brain:
             turn += 1
             early = None
             if (
-                self._turn_mutated
+                self._response is not None
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
-                and not self.cfg.dry_run
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
-            self._turn_mutated = False
+            self._response = None
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
@@ -2319,11 +2321,6 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
-        # Clocks still waiting for a screen change are not worth waiting for.
-        for w in self._watchers:
-            w.cancel()
-        await asyncio.gather(*self._watchers, return_exceptions=True)
-        self._watchers = []
         await self._let_go_before_exit(f"run ended: {result.status}")
         released = self.executor.release_all()
         if released:

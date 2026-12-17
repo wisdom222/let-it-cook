@@ -377,6 +377,7 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._clock_updates: dict[str, ActionTiming] = {}
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
@@ -568,15 +569,14 @@ class SessionBrain(Brain):
             fb=c["feedback"],
         )
 
+    def _clock_changed(self, timing):
+        self._clock_updates[timing.extra["cmd_id"]] = timing
+
     async def report_updates(self):
-        """Re-send clocks that gained app response or feedback since."""
-        for t in self.timings:
-            if t.app_response_t is not None and t.extra.get("reported") != (
-                t.app_response_t,
-                t.feedback_t,
-            ):
-                await self.report(t)
-                t.extra["reported"] = (t.app_response_t, t.feedback_t)
+        """Send only changed clocks in command order. A later frame may arrive during emit."""
+        for cmd_id in sorted(self._clock_updates):
+            await self.report(self._clock_updates[cmd_id])
+            del self._clock_updates[cmd_id]
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

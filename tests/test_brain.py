@@ -93,6 +93,24 @@ def test_cancelled_run_releases_held_input():
     assert [(e.kind, e.key) for e in backend.posted][-1] == ("key_up", "shift")
 
 
+def test_cancel_during_settle_releases_keys_and_all_frame_waiters():
+    brain, _, backend, _ = make(
+        "click 12 12\nhold shift\n", dry_run=False, app_response_timeout_s=60, replan_check=False
+    )
+
+    async def go():
+        run = asyncio.create_task(brain.run("hold for selection"))
+        async with asyncio.timeout(2):
+            while not brain.executor.held.keys or len(brain.ring._waiters) < 2:
+                await asyncio.sleep(0)
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        assert run.cancelled() and not brain.ring._waiters
+        assert not brain.executor.held.keys and backend.posted[-1].kind == "key_up"
+
+    asyncio.run(go())
+
+
 def test_context_carries_held_modifiers_and_confirmed_commands():
     scripts = ["hold shift\nclick 5 5\n", 'release shift\ndone "ok"\n']
     brain, provider, backend, _ = make(scripts)
@@ -461,6 +479,23 @@ def test_press_return_with_no_screen_change_gives_actionable_feedback():
     assert result.status == "done" and len(provider.calls) == 2
     assert "No visible screen change after press return" in provider.calls[1]["messages"][1].content
     assert "Submit button" in provider.calls[1]["messages"][1].content
+
+
+def test_each_input_has_one_response_wait_even_with_more_planner_turns():
+    script = ["click 10 10\n", 'note "checking"\n', "click 20 20\n", 'note "looking again"\n', 'done "ready"\n']
+    brain, provider, backend, _ = _live(
+        script, decider=FakeDecider({"risk": 0, "step_done": 0.9}), early_done_threshold=None
+    )
+    with patch.object(brain.ring, "wait_change_after", wraps=brain.ring.wait_change_after) as wait:
+        result = asyncio.run(brain.run("review the two results"))
+    assert result.status == "done" and result.verified_p == 0.9
+    assert [call.args[0] for call in wait.await_args_list] == [
+        t.dispatched_t for t in result.timings if "click" in t.command
+    ]
+    assert _clicks(backend) == 2
+    for i in (1, 3):
+        assert f"No visible screen change after {script[i - 1].strip()}" in provider.calls[i]["messages"][1].content
+    assert not brain.ring._waiters
 
 
 def test_no_change_feedback_sends_no_extra_frames():

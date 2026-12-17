@@ -247,6 +247,14 @@ Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tre
 
 The mid-turn watch also starts from the exact image in the planner prompt. It waits for frame notifications and gives Mac JPEGs up to 50 ms for delayed metadata. A decision still imposes a 100 ms pause before another upload. In 50 alternating pairs with an already described synthetic dialog arriving 1, 3, …, 99 ms after the watch started, the interval from pushing the frame to entering a fake decider was 50.03 / 95.63 ms with the upstream watch and 0.108 / 0.224 ms here (median / p95). This measures scheduling only. [Regression cases](../tests/test_replan_ax.py) cover changes during AX reads, capture holds, caret blinks and incomplete bounds.
 
+### Waiting for a planner action
+
+The planner now shares each action's response wait with the Mac latency report. The wait starts after dispatch and can overlap the remaining model output. A frame captured before input cannot count just because its JPEG arrived late. If a qualifying frame arrives before the Mac acknowledgement, the service reports zero additional wait at acknowledgement. The app may already have spent time responding on the Mac.
+
+With an unchanged synthetic screen and the default 1.5 s timeout, a click followed by two note turns and a completion check took about 6.01 s at [dde058e](https://github.com/wisdom222/let-it-cook/commit/dde058e8a777b759b1163e34509a92fa6ab6003d) and 1.50 s with a single wait. Adding another click took the revised run to 3.01 s. Both builds used a scripted planner, a simulated input backend and the final check. These cases deliberately exhaust the timeout. A screen that reacts promptly has little delay to remove.
+
+A second simulation delivered a changed frame after every click for 120 turns of 12 clicks, then a completion turn. Across six alternating pairs of processes, the median of four-run medians fell from 130 to 109 ms. Peak Python allocations measured separately with tracemalloc fell from 3,963 to 3,074 KiB. Both builds emitted 4,321 timing reports. The revised run discarded all 1,440 completed wait tasks as it went. The probe excludes speech, real inference, transport and macOS input. [Timing tests](../tests/test_settle_race.py) cover reordered frames and interrupted capture.
+
 ### Session task updates
 
 A local Python 3.12 probe created finished tasks with one note each, then added an active task. It timed 40 cycles of creating a task, publishing, adding a note, completing and publishing again, after two warm-ups. The sink accepted the encoded events immediately. Two blocks per build ran in A–B–B–A order. Ranges below are the two block medians. This excludes planning, speech, network delivery and rendering.

@@ -184,6 +184,8 @@ def test_frame_captured_after_the_click_but_before_the_ack_is_a_change_for_done(
     # the client clock (captured 1.6 vs posted 1.5, as _settle judges it) it is.
     result, provider = click_then_done_brain(captured=1.6)
     assert result.status == "done" and result.summary == "submitted" and len(provider.calls) == 1
+    assert result.timings[0].clocks()["app_response"] == 0  # already visible at acknowledgement
+    assert result.timings[0].extra["app_frame_seq"] == 2
 
 
 def test_frame_captured_at_the_clicks_own_time_is_a_change_for_done():
@@ -198,8 +200,76 @@ def test_frame_captured_before_the_click_is_no_change_for_done():
     # is refused and the model is told, as for a click that changed nothing.
     result, provider = click_then_done_brain(captured=1.4)
     assert len(provider.calls) == 2, result
+    assert result.timings[0].app_response_t is None
     assert "No visible screen change after click 746 519" in provider.calls[1]["messages"][1].content
     assert result.status == "done" and result.summary == "already submitted"
+
+
+def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
+    async def run(restart):
+        async with client("background") as (_, session):
+            script = ["click 10 10\nclick 20 20\n", 'note "checking"\n', 'done "read"\n']
+            brain = session.brain(model=FakeProvider(script=script))
+            brain.cfg.early_done_threshold = None
+            reports, clicks = {}, []
+
+            async def emit(kind, **data):
+                if kind == "clock.report":
+                    updates = reports.setdefault(data["cmd_id"], [])
+                    updates.append((data["app"], data["fb"]))
+                    if restart and data["app"] is not None and len(updates) == 2 and data["cmd_id"] == clicks[-1]:
+                        session.ring.set_held(True)
+                        session.ring.set_held(False)
+                        session.ring.push(Frame(b"new", 128, 96, session.clock.now()), seq=50)
+
+            async def request(key, kind, timeout, *, cmds):
+                cmd = cmds[0]
+                if cmd["line"].startswith("click"):
+                    clicks.append(cmd["cmd_id"])
+                    at = len(clicks)
+                    session.ring.push(
+                        Frame(b"moved", 128, 96, session.clock.now(), meta={"display": 7, "captured": at + 0.1})
+                    )
+                    return {"ok": True, "at": at}
+                return {"ok": True}
+
+            session.emit, session.request = emit, request
+            result = await brain.run("read both results")
+            assert result.status == "done" and len(clicks) == 2, (
+                result.summary,
+                result.error,
+                brain.confirmed,
+                reports,
+            )
+            assert not brain._clock_updates and not session.ring._waiters
+            for key in clicks:
+                history = reports[key]
+                assert history[0] == (None, None) and history[-1][0] == 0
+                assert len(history) == len(set(history))
+                assert (history[-1][1] is None) == restart
+            assert all(row == [(None, None)] for key, row in reports.items() if key not in clicks)
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+
+
+def test_capture_restarted_in_flight_is_not_the_old_commands_response():
+    from test_brain import _live
+
+    brain, *_ = _live(["click 10 10\n", 'done "checked"\n'], early_done_threshold=None, max_turns=2)
+    post = brain.executor.execute
+
+    async def execute(cmd, frame):
+        result = await post(cmd, frame)
+        if cmd.verb == "click":
+            brain.ring.set_held(True)
+            brain.ring.set_held(False)
+            brain.ring.push(Frame(b"another window", 1280, 831, brain.clock.now()), seq=1)
+        return result
+
+    brain.executor.execute = execute
+    click = asyncio.run(brain.run("check the result")).timings[0]
+    assert click.app_response_t is None and click.feedback_t is None
 
 
 def test_ring_waits_for_the_metadata_before_judging_by_arrival():
