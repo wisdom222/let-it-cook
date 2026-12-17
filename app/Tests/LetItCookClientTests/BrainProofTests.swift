@@ -20,12 +20,13 @@ import Testing
         #expect(BrainLaunch.proofsMatch("ab", "ab") && !BrainLaunch.proofsMatch("ab", "ac") && !BrainLaunch.proofsMatch("ab", "abc"))
     }
 
-    func session(owner: Bool) -> (ClientSession, Box<[Envelope]>) {
+    func session(owner: Bool, retry: ((Data) async -> String?)? = nil) -> (ClientSession, Box<[Envelope]>) {
         var cfg = SessionConfig()
         cfg.mode = .dryRun
         cfg.captureEnabled = false
         cfg.inputTap = false
         cfg.ownerToken = owner ? Self.token : nil
+        cfg.localRetry = retry
         let s = ClientSession(config: cfg)
         let sent = Box<[Envelope]>([])
         s.connection.sentTap = { sent.value.append($0) }
@@ -36,6 +37,63 @@ import Testing
         var data: [String: JSONValue] = ["session": "s_fake", "brain": "letitcook/0.1", "provider": "fake:demo"]
         if let proof { data["owner_proof"] = .string(proof) }
         return Envelope(type: EventType.sessionCreated, ts: 0, data: .object(data))
+    }
+
+    @Test func localRecognitionRequiresWholeAudioAndNeverRequestsServerSpeech() throws {
+        #expect(MacSpeech.request(Data()) == nil)
+        #expect(MacSpeech.request(Data([0])) == nil)
+        #expect(MacSpeech.request(Data(count: MacSpeech.limit + 2)) == nil)
+        let request = try #require(MacSpeech.request(Data(count: 4800)))
+        #expect(request.requiresOnDeviceRecognition && !request.shouldReportPartialResults)
+        #expect(!session(owner: true).0.capabilities.contains(EventType.speechLocal))
+    }
+
+    @MainActor @Test(arguments: ["match", "stop", "expired", "another", "oversize", "pause", "external", "cancel", "lateError"])
+    func retryOnlyRecognizesTheCurrentOwnersCompleteRecording(_ scenario: String) async throws {
+        let calls = Box<[Data]>([])
+        let (s, sent) = session(owner: scenario != "external") { data in
+            calls.value.append(data)
+            await Task.yield()
+            return "scroll down"
+        }
+        defer { s.close() }
+        #expect(s.capabilities.contains(EventType.speechLocal) == (scenario != "external"))
+        s.opened()
+        s.handle(created(proof: s.expectedBrainProof))
+        s.stateTimer?.invalidate()
+        s.beginAudio()
+        s.sendAudio(Data([1, 2]), seq: 1)
+        if scenario == "lateError" {
+            s.handle(Envelope(type: EventType.error, session: "s_fake", ts: 0,
+                              data: ["code": "audio", "message": "Previous recording failed"]))
+        }
+        s.sendAudio(scenario == "oversize" ? Data(count: MacSpeech.limit) : Data([3, 4]), seq: 2)
+        s.endAudio()
+        let id = try #require(sent.value.last?.id)
+        func ask(_ session: String = "s_fake", retry: Bool = true) {
+            s.handle(Envelope(type: EventType.speechLocal, session: session, ts: 0,
+                              data: ["request_id": .string(id), "retry": .bool(retry)]))
+        }
+        ask("different")
+        if scenario == "expired" { ask(retry: false) }
+        if scenario == "another" { s.beginAudio() }
+        if scenario == "cancel" { s.cancelAudio() }
+        ask()
+        ask()
+        let pending = s.retryAudio?.job
+        if scenario == "stop" { s.userStop() }
+        if scenario == "pause" { s.heldFrames(.noBounds, since: 1) }
+        await pending?.value
+        #expect(s.retryAudio?.pcm.isEmpty != false)
+        let answers = sent.value.filter { $0.type == EventType.speechResult && $0.data["text"] != .string("") }
+        if scenario == "match" || scenario == "lateError" {
+            #expect(calls.value == [Data([1, 2, 3, 4])])
+            #expect(answers.count == 1 && answers.first?.data == ["request_id": .string(id), "text": "scroll down"])
+        } else {
+            #expect(answers.isEmpty)
+            if scenario != "stop", scenario != "pause" { #expect(calls.value.isEmpty) }
+        }
+        #expect(!sent.value.contains { $0.type == EventType.inputTextAppend })
     }
 
     let commands = Envelope(type: EventType.commands, ts: 0,

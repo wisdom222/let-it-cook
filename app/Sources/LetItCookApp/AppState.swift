@@ -544,6 +544,13 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var appleSpeechRetry: Bool {
+        didSet {
+            guard appleSpeechRetry != oldValue else { return }
+            defaults.set(appleSpeechRetry, forKey: "appleSpeechRetry")
+            if session != nil { connect() }
+        }
+    }
     /// Empty means automatic. Only a deliberate cloud choice overrides local defaults.
     @Published var speechModel: String {
         didSet {
@@ -657,6 +664,7 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
+        appleSpeechRetry = d.bool(forKey: "appleSpeechRetry")
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -1010,6 +1018,9 @@ final class AppState: ObservableObject {
         cfg.suggestRoutines = suggestRoutines && forcedMode == nil
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
+        if appleSpeechRetry, cfg.ownerToken != nil, !quietSessions, forcedMode == nil {
+            cfg.localRetry = { [language = voiceLanguage] in await MacSpeech.recognize($0, language: language) }
+        }
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         if quietSessions {
@@ -1311,6 +1322,7 @@ final class AppState: ObservableObject {
         }
         guard openMicrophone() else { return }
         session.resumeInput()
+        session.beginAudio()
         if pointing { session.beginPointing() }
         listening = true
     }

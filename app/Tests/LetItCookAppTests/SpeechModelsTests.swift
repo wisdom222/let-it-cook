@@ -82,10 +82,14 @@ extension SpeechModelsTests {
         store.set(true, forKey: "voiceLocal")
         store.set("zh", forKey: "voiceLanguage")
         let server = AppState(store: store)
+        #expect(!server.appleSpeechRetry)
+        server.appleSpeechRetry = true
         #expect(server.voiceKeptLocal)
         #expect(server.brainArguments == ["--stt", "whisper-local", "--stt-language", "zh"])
         store.set("whisper:small", forKey: "speechModel")
         let downloaded = AppState(store: store)
+        #expect(downloaded.appleSpeechRetry)
+        downloaded.appleSpeechRetry = false
         #expect(downloaded.brainArguments == ["--stt", "whisper:small", "--stt-language", "zh"])
         downloaded.speechModel = ""
         #expect(!AppState(store: store).voiceKeptLocal)
@@ -93,6 +97,7 @@ extension SpeechModelsTests {
         #expect(AppState(store: store).brainArguments == ["--stt-language", "zh"])
         downloaded.speechModel = BrainLaunch.Voice.cloudSTT
         let explicit = AppState(store: store)
+        #expect(!explicit.appleSpeechRetry)
         #expect(!explicit.voiceKeptLocal)
         #expect(explicit.brainArguments == ["--stt", BrainLaunch.Voice.cloudSTT, "--stt-language", "zh"])
         downloaded.speechModel = BrainLaunch.Voice.localSTT

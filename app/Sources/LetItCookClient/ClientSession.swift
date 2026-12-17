@@ -16,7 +16,7 @@ public struct SessionConfig {
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
-    /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
+    /// Ask before sending, deleting, paying or entering credentials. Quit and close still ask.
     public var confirmations = true
     /// How long the confirmation pill waits before answering no. The brain's
     /// countdown is a backstop (it keeps the request open longer); Settings
@@ -50,6 +50,7 @@ public struct SessionConfig {
     public var speakLive = false
     /// Spoken `say` lines (Settings > Voice). nil = silent (let-it-cook-client default).
     public var speech: SpeechSettings?
+    public var localRetry: ((Data) async -> String?)?
     /// The OpenAI key for the optional cloud voice, read only when it is picked.
     public var speechKey: () -> String? = { nil }
     /// Install the listen-only takeover tap. Drive always installs it; only
@@ -289,6 +290,7 @@ public final class ClientSession {
 
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() {
+        discardAudioRetry()
         pendingLookup = nil
         clearPoint()
         speaker?.stop()
@@ -306,6 +308,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = LetItCook.capabilities
+        if config.ownerToken != nil, config.localRetry != nil { c.append(EventType.speechLocal) }
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
         if config.ownerToken != nil, events.memoryReview != nil { c.append(EventType.memoryReview) }
         if config.suggestRoutines, config.isPrivate, config.ownerToken != nil { c.append("routines") }
@@ -578,7 +581,13 @@ public final class ClientSession {
     func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
         guard brainVerified, let data = try? JSONValue.from(payload) else { return }
         let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
-        if type == EventType.liveStart { liveRequest = event.id }
+        if type == EventType.liveStart { discardAudioRetry(); liveRequest = event.id }
+        if type == EventType.inputAudioEnd, let take = retryAudio {
+            take.id = event.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, id = event.id] in
+                if self?.retryAudio?.id == id { self?.discardAudioRetry() }
+            }
+        }
         if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
             pendingLookup = (event.id, .now + .seconds(30))
         } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
@@ -609,7 +618,56 @@ public final class ClientSession {
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
         guard brainVerified else { return }
+        if let take = retryAudio, take.id == nil {
+            if live != nil || !chunk.count.isMultiple(of: 2) || chunk.count > MacSpeech.limit - take.pcm.count {
+                retryAudio = nil  // never recognize a truncated instruction
+            } else { take.pcm.append(chunk) }
+        }
         connection.send(media: MediaFrame(kind: microphoneKind, ts: clock.now(), seq: seq, payload: chunk))
+    }
+
+    final class AudioRetry {
+        var id: String?
+        var pcm = Data()
+        var job: Task<Void, Never>?
+        deinit { job?.cancel() }
+    }
+    private(set) var retryAudio: AudioRetry?
+
+    public func beginAudio() {
+        discardAudioRetry()
+        if brainVerified, !stopped, live == nil, config.ownerToken != nil, config.localRetry != nil {
+            retryAudio = AudioRetry()
+        }
+    }
+
+    private func discardAudioRetry() {
+        let old = retryAudio
+        retryAudio = nil
+        if let id = old?.id, old?.job != nil {
+            send(EventType.speechResult, ["request_id": id, "text": ""])
+        }
+    }
+
+    private func localSpeech(_ request: SpeechLocal) {
+        let id = request.request_id
+        guard let take = retryAudio, take.id == id else {
+            if request.retry { send(EventType.speechResult, ["request_id": id, "text": ""]) }
+            return
+        }
+        guard request.retry else { retryAudio = nil; return }
+        guard take.job == nil, let recognize = config.localRetry else { return }
+        if let model = overlay?.model, model.state == .thinking, model.confirm == nil {
+            model.set(state: .thinking, text: "Retrying speech on this Mac")
+        }
+        take.job = Task { @MainActor [weak self, weak take, data = take.pcm] in
+            guard !Task.isCancelled else { return }
+            let text = await recognize(data) ?? ""
+            guard let self, let take, retryAudio === take, !Task.isCancelled, !stopped, live == nil else { return }
+            retryAudio = nil
+            send(EventType.speechResult, ["request_id": id, "text": text.unicodeScalars.count <= 2000 ? text : ""])
+        }
+        take.pcm = Data()
     }
 
     // Only the global talk shortcut supplies a point. A toolbar click is
@@ -642,6 +700,7 @@ public final class ClientSession {
 
     /// Discard a partial utterance without asking the service to transcribe it.
     public func cancelAudio() {
+        discardAudioRetry()
         pendingLookup = nil
         clearPoint()
         if canCancelAudio {
@@ -914,6 +973,7 @@ public final class ClientSession {
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
         guard why != framesHeld?.why else { return }
         if why != nil && framesHeld == nil {
+            discardAudioRetry()
             heldThrough = lastFrameSeq
             latest = nil
             if inputUnfinished { halt(nack: .userInput) }
@@ -1001,6 +1061,9 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.speechLocal:
+            if config.ownerToken != nil, config.localRetry != nil, !stopped, live == nil, env.session == sessionID,
+               let message = try? env.payload(SpeechLocal.self) { localSpeech(message) }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation

@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup", "memory.review", "search.edit"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup", "memory.review", "search.edit", "speech.local"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -73,7 +73,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "memory.lookup", "memory.review", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "speech.local", "speech.result"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -86,6 +86,8 @@
         {"if": {"properties": {"type": {"const": "selection.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioEnd"}}}},
+        {"if": {"properties": {"type": {"const": "speech.local"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SpeechLocal"}}}},
+        {"if": {"properties": {"type": {"const": "speech.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SpeechResult"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -127,6 +129,20 @@
       "type": "object", "additionalProperties": false,
       "properties": {"pointer": {"$ref": "#/$defs/ClientState/properties/pointer"}},
       "examples": [{}, {"pointer": {"x": -12.5, "y": 171}}]
+    },
+    "SpeechLocal": {
+      "x-events": ["speech.local"], "x-direction": "brain-to-client", "x-swift": "SpeechLocal",
+      "description": "Only the verified Mac and its own service. For the named input.audio.end, retry once on device or discard the recording. Never retransmit audio.",
+      "type": "object", "additionalProperties": false, "required": ["request_id", "retry"],
+      "properties": {"request_id": {"type": "string", "minLength": 1, "maxLength": 128}, "retry": {"type": "boolean"}},
+      "examples": [{"request_id": "evt_1", "retry": true}, {"request_id": "evt_1", "retry": false}]
+    },
+    "SpeechResult": {
+      "x-events": ["speech.result"], "x-direction": "client-to-brain",
+      "description": "One final local transcription, or empty on failure. Only answers a pending request.",
+      "type": "object", "additionalProperties": false, "required": ["request_id", "text"],
+      "properties": {"request_id": {"type": "string", "minLength": 1, "maxLength": 128}, "text": {"type": "string", "maxLength": 2000}},
+      "examples": [{"request_id": "evt_1", "text": "scroll down"}]
     },
     "Empty": {
       "x-events": ["live.stop", "input.audio.cancel"], "x-direction": "client-to-brain",

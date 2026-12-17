@@ -1,6 +1,7 @@
 """Push-to-talk errors should say which part failed, even in the 40-character overlay."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -19,6 +20,77 @@ def session():
     s.emit = AsyncMock()
     yield s
     asyncio.run(s.close())
+
+
+@pytest.mark.parametrize("reply", ["scroll down", "停止", "open Notes, no wait", "[music]", "", None])
+def test_mac_retry_uses_the_same_utterance_and_speech_checks(session, monkeypatch, reply):
+    session.owner = True
+    session.capabilities.add("speech.local")
+    session.cfg.stt = "openai:missing"
+    session.mode = "background"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: False)
+    session.start, session.stop = AsyncMock(), AsyncMock()
+
+    async def client(kind, **data):
+        if kind != "speech.local" or not data["retry"]:
+            return
+        assert data == {"request_id": "ptt1", "retry": True}
+        for key, text in (("old", "click here"), ("ptt1", reply), ("ptt1", "click here")):
+            await session.receive(json.dumps(dict(type="speech.result", data=dict(request_id=key, text=text))))
+
+    session.emit.side_effect = client
+    asyncio.run(session.listen(SPEECH, point=(4, 6), request_id="ptt1"))
+    session.emit.assert_any_await("speech.local", request_id="ptt1", retry=False)
+    assert not session.pending
+    if reply == "scroll down":
+        session.start.assert_awaited_once_with(reply, user=True, point=(4, 6))
+    else:
+        session.start.assert_not_awaited()
+    assert session.stop.await_count == int(reply == "停止")
+
+
+@pytest.mark.parametrize("owner,enabled", [(False, True), (True, False)])
+def test_mac_retry_needs_owner_and_opt_in(session, monkeypatch, owner, enabled):
+    session.owner = owner
+    if enabled:
+        session.capabilities.add("speech.local")
+    session.cfg.stt = "openai:missing"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: False)
+    asyncio.run(session.listen(SPEECH, request_id="ptt1"))
+    assert [c.args for c in session.emit.await_args_list] == [("error",)]
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_speech_result_on_the_local_socket_cannot_create_another_request(monkeypatch, stop):
+    from test_server import HEADER, ack, client, send, until
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: False)
+
+    async def run():
+        display = dict(id=7, width_pt=64, height_pt=48, origin=[-64, 50], scale=2)
+        async with client(capabilities=["speech.local"], displays=[display]) as (ws, s):
+            s.cfg.stt = "openai:missing"
+            await ws.send(HEADER.pack(2, 0, 1) + SPEECH * 20)
+            await ws.send(json.dumps(dict(type="input.audio.end", id="talk", data=dict(pointer=dict(x=-54, y=70)))))
+            assert await until(ws, "speech.local") == {"request_id": "talk", "retry": True}
+            if stop:
+                await send(ws, "computer.input.nack", scope="escape", cmd_ids=[], released=[])
+            await send(ws, "speech.result", request_id="talk", text="click")
+            assert await until(ws, "speech.local") == {"request_id": "talk", "retry": False}
+            if not stop:
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == "click 20 40" and cmd["mode"] == "dry-run"
+                await ack(ws, cmd)
+                await until(ws, "task.updated", state="done")
+            await send(ws, "speech.result", request_id="talk", text="click here")
+            await send(ws, "input.audio.end")
+            await until(ws, "error", code="audio_empty")
+            assert not s.pending and not s.turn_busy()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -146,14 +218,19 @@ def test_offline_recovery_still_checks_speech_before_acting(session, monkeypatch
 
 @pytest.mark.parametrize("status,data", [(403, {}), (200, {}), (200, {"text": ""}), (200, {"text": "[music]"})])
 def test_rejected_or_empty_transcripts_are_not_reinterpreted(session, monkeypatch, status, data):
+    session.owner = True
+    session.capabilities.add("speech.local")
+    session.request = AsyncMock()
+
     async def run():
         client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(status, json=data)))
         async with client:
             monkeypatch.setattr(stt, "client", lambda _: client)
             monkeypatch.setattr(local_speech, "installed", lambda _: True)
             with patch.object(local_speech, "_run", return_value="click here") as local:
-                await session.listen(SPEECH)
+                await session.listen(SPEECH, request_id="ptt")
                 local.assert_not_called()
+                session.request.assert_not_awaited()
 
     asyncio.run(run())
 
@@ -207,13 +284,17 @@ def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
 
 def test_disabled_silent_and_long_recordings_never_start_a_backup(session, monkeypatch):
     async def run():
+        session.owner = True
+        session.capabilities.add("speech.local")
+        session.request = AsyncMock()
         session.start = AsyncMock()
         session.cfg.stt = "off"
-        await session.listen(SPEECH)
+        await session.listen(SPEECH, request_id="ptt")
         session.cfg.stt = "openai:missing"
-        await session.listen(bytes(48000))
-        await session.listen(SPEECH * 3751)  # just over 25 seconds
+        await session.listen(bytes(48000), request_id="ptt")
+        await session.listen(SPEECH * 3751, request_id="ptt")  # just over 25 seconds
         session.start.assert_not_awaited()
+        session.request.assert_not_awaited()
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with patch("letitcook.server.session.local_backup") as backup:

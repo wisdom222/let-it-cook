@@ -50,6 +50,8 @@ In **Settings → Voice**, choose a downloaded model or connect your own Whisper
 
 When the selected recognizer is unavailable, the built-in service can try one compatible model already installed on your Mac for recordings up to 25 seconds. Automatic language detection uses a multilingual Whisper backup. Choose Chinese, English, Japanese or Korean to make an installed SenseVoice model eligible. The original service may already have received the audio. Recovery uses no additional upload or download and leaves your selection unchanged. Turning off push-to-talk disables recovery.
 
+For an optional last attempt, turn on **Settings → Voice → Retry with Apple Speech on this Mac** and grant Speech Recognition access. This requires a language that macOS can recognize on device. Automatic uses the Mac’s locale for this attempt. The original target and confirmation checks still apply.
+
 **Automatic** follows service settings. Demo and planners on this Mac (Ollama, LM Studio, vLLM or a loopback OpenAI-compatible endpoint) default to offline safety checks and typing. Choose a speech model to enable push to talk. **OpenAI (cloud)** explicitly sends audio to OpenAI. With a hosted planner, automatic speech can use OpenAI or DeepSeek. Live has separate controls and consent.
 
 Quiet audio is valid. If the microphone stops delivering samples, push-to-talk warns after two seconds and closes after twelve. Repeat the full request if a partial recording was discarded. An active Live stream stops after a two-second microphone gap, a full audio queue or a failed connection. Check what already happened before starting Live again.

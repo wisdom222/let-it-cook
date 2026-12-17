@@ -22,7 +22,15 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import SHORT_AUDIO_S, LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, local_backup, make_stt, voice_stays_local
+from ..audio.stt import (
+    AudioTooLong,
+    MissingSTTKey,
+    SpeechOff,
+    can_retry_locally,
+    local_backup,
+    make_stt,
+    voice_stays_local,
+)
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -690,22 +698,33 @@ class Session:
             await self.emit("memory.review", statement=draft, request_id=request_id)
         return True
 
-    async def transcribe(self, pcm, early=None):
+    def mac_retry(self, request_id):
+        return (
+            self.owner
+            and "speech.local" in self.capabilities
+            and self.live is None
+            and isinstance(request_id, str)
+            and 0 < len(request_id) <= 128
+        )
+
+    async def transcribe(self, pcm, early=None, request_id=None):
         """Recover short push-to-talk requests locally without another upload."""
-        if self.cfg.ptt_disabled or not heard_speech(pcm, 24000):
-            if early:
-                early.cancel()
-            if self.cfg.ptt_disabled:
-                raise SpeechOff()
-            return ""
+        short = len(pcm) <= SHORT_AUDIO_S * 24000 * 2
+        native = short and self.mac_retry(request_id)
         try:
+            if self.cfg.ptt_disabled or not heard_speech(pcm, 24000):
+                if early:
+                    early.cancel()
+                if self.cfg.ptt_disabled:
+                    raise SpeechOff()
+                return ""
             if early and (text := await early.take(final=True)) is not None:
                 if self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
                 return text
             return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
         except Exception as exc:
-            if self.stopping or len(pcm) > SHORT_AUDIO_S * 24000 * 2:
+            if self.stopping or not short or not can_retry_locally(self.cfg, exc):
                 raise
             try:
                 local = await asyncio.to_thread(local_backup, self.cfg, exc)
@@ -715,14 +734,23 @@ class Session:
                     return text
             except Exception:
                 pass  # keep the original setup or connection error
+            if native and not self.stopping and self.live is None:
+                # Ask the verified Mac to use its own recording. A reply can
+                # resolve only this utterance, never an approval or command.
+                text = await self.request(("speech", request_id), "speech.local", 12, request_id=request_id, retry=True)
+                if text:
+                    return text
             raise
+        finally:
+            if native:
+                await self.emit("speech.local", request_id=request_id, retry=False)
 
     async def listen(self, pcm, early=None, point=None, request_id=None):
         try:
             failure = None
             mode, generation = self.mode, self.ring.generation
             app = self.target_app or self.state.get("frontmost_app")
-            text = clean_transcript(await self.transcribe(pcm, early))
+            text = clean_transcript(await self.transcribe(pcm, early, request_id))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -835,40 +863,40 @@ class Session:
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
+            case "speech.result":
+                key, text = d.get("request_id"), d.get("text")
+                if self.owner and isinstance(key, str):
+                    self.resolve(("speech", key), text if isinstance(text, str) and len(text) <= MAX_TYPE_CHARS else "")
             case "input.audio.cancel":
                 self.drop_audio()
                 self.audio_overflow = False
             case "input.audio.end":
-                if self.cfg.ptt_disabled:
-                    self.drop_audio()
-                    await self.audio_error(SpeechOff.hint, SpeechOff.reason)
+                request_id = event.get("id")
+                busy = self.transcription and not self.transcription.done()
+                overflow, self.audio_overflow = self.audio_overflow, False
+                if self.audio and not (self.cfg.ptt_disabled or busy or overflow):
+                    # Keep the point and the recording bound to this utterance.
+                    early, self.early = self.early, None
+                    self.transcription = asyncio.create_task(
+                        self.listen(bytes(self.audio), early, _point(d.get("pointer")), request_id)
+                    )
+                    self.audio.clear()
                     return
-                if self.audio_overflow:
-                    self.audio_overflow = False
-                    self.drop_audio()
+                self.drop_audio()  # never prepend a rejected take to the next one
+                if self.mac_retry(request_id):
+                    await self.emit("speech.local", request_id=request_id, retry=False)
+                if self.cfg.ptt_disabled:
+                    await self.audio_error(SpeechOff.hint, SpeechOff.reason)
+                elif overflow:
                     await self.audio_error(
                         f"Over {MAX_TALK_S} s. Say it in parts.",
                         f"That push to talk ran past {MAX_TALK_S} s, the most Let it Cook transcribes at a "
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
-                    return
-                # Both are ordinary at the talk keys, not protocol errors: a
-                # tap shorter than the mic's start-up sends no PCM, and a
-                # second utterance can end while the first is transcribing.
-                if self.transcription and not self.transcription.done():
-                    self.drop_audio()  # never prepend it to the next utterance
+                elif busy:
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
-                    return
-                if not self.audio:
+                else:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
-                    return
-                # Keep the point with its utterance, even if another request
-                # arrives during transcription or while waiting for a frame.
-                early, self.early = self.early, None
-                self.transcription = asyncio.create_task(
-                    self.listen(bytes(self.audio), early, _point(d.get("pointer")), event.get("id"))
-                )
-                self.audio.clear()
             case "selection.ask":
                 self.idle()
                 if not self.owner:

@@ -23,48 +23,24 @@ import Testing
         return spec?["$defs"] as? [String: [String: Any]] ?? [:]
     }
 
-    static let decoders: [String: (Data) throws -> Void] = [
-        "SessionCreate": { _ = try JSONDecoder().decode(SessionCreate.self, from: $0) },
-        "DisplayInfo": { _ = try JSONDecoder().decode(DisplayInfo.self, from: $0) },
-        "CommandResults": { _ = try JSONDecoder().decode(CommandResults.self, from: $0) },
-        "CommandResult": { _ = try JSONDecoder().decode(CommandResult.self, from: $0) },
-        "InputNack": { _ = try JSONDecoder().decode(InputNack.self, from: $0) },
-        "ConfirmReply": { _ = try JSONDecoder().decode(ConfirmReply.self, from: $0) },
-        "DrawEvent": { _ = try JSONDecoder().decode(DrawEvent.self, from: $0) },
-        "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
-        "ClientState": { _ = try JSONDecoder().decode(ClientState.self, from: $0) },
-        "FrameMeta": { _ = try JSONDecoder().decode(FrameMeta.self, from: $0) },
-        "LiveStart": { _ = try JSONDecoder().decode(LiveStart.self, from: $0) },
-        "AXElementInfo": { _ = try JSONDecoder().decode(AXElementInfo.self, from: $0) },
-        "AXResult": { _ = try JSONDecoder().decode(AXResult.self, from: $0) },
-        "AXElements": { _ = try JSONDecoder().decode(AXElements.self, from: $0) },
-        "MemoryLookup": { _ = try JSONDecoder().decode(MemoryLookup.self, from: $0) },
-        "MemoryReview": { _ = try JSONDecoder().decode(MemoryReview.self, from: $0) },
-        "SessionCreated": { _ = try JSONDecoder().decode(SessionCreated.self, from: $0) },
-        "LabelUpdated": { _ = try JSONDecoder().decode(LabelUpdated.self, from: $0) },
-        "CommandsEvent": { _ = try JSONDecoder().decode(CommandsEvent.self, from: $0) },
-        "WireCommand": { _ = try JSONDecoder().decode(WireCommand.self, from: $0) },
-        "SafetyEvent": { _ = try JSONDecoder().decode(SafetyEvent.self, from: $0) },
-        "ConfirmRequest": { _ = try JSONDecoder().decode(ConfirmRequest.self, from: $0) },
-        "InkDraw": { _ = try JSONDecoder().decode(InkDraw.self, from: $0) },
-        "SayEvent": { _ = try JSONDecoder().decode(SayEvent.self, from: $0) },
-        "TaskUpdated": { _ = try JSONDecoder().decode(TaskUpdated.self, from: $0) },
-        "ClockReport": { _ = try JSONDecoder().decode(ClockReport.self, from: $0) },
-        "ErrorEvent": { _ = try JSONDecoder().decode(ErrorEvent.self, from: $0) },
-        "LiveState": { _ = try JSONDecoder().decode(LiveState.self, from: $0) },
-        "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
-        "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
-        "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+    static let types: [any Decodable.Type] = [
+        SessionCreate.self, DisplayInfo.self, CommandResults.self, CommandResult.self, InputNack.self,
+        ConfirmReply.self, DrawEvent.self, InputTextAppend.self, ClientState.self, FrameMeta.self,
+        LiveStart.self, AXElementInfo.self, AXResult.self, AXElements.self, MemoryLookup.self, MemoryReview.self,
+        SessionCreated.self, LabelUpdated.self, CommandsEvent.self, WireCommand.self, SafetyEvent.self,
+        ConfirmRequest.self, InkDraw.self, SayEvent.self, TaskUpdated.self, ClockReport.self, ErrorEvent.self,
+        LiveState.self, LiveTranscript.self, LiveActivity.self, AXQuery.self, SpeechLocal.self,
     ]
+    static let decoders = Dictionary(uniqueKeysWithValues: types.map { (String(describing: $0), $0) })
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {
         let defs = try Self.defs()
         var decoded = 0
         for (name, def) in defs {
             guard let swift = def["x-swift"] as? String else { continue }
-            let decode = try #require(Self.decoders[swift], "no Swift decoder registered for \(swift) (\(name))")
+            let type = try #require(Self.decoders[swift], "no Swift decoder registered for \(swift) (\(name))")
             for example in def["examples"] as? [Any] ?? [] {
-                try decode(JSONSerialization.data(withJSONObject: example))
+                _ = try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: example))
                 decoded += 1
             }
         }

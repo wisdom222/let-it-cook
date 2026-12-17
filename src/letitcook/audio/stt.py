@@ -420,13 +420,18 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
-def local_backup(config: Config, error: Exception) -> LocalTranscription | None:
-    """One installed, language-compatible recognizer. Never retry a refused or unreadable answer."""
-    if config.ptt_disabled or not (
+def can_retry_locally(config: Config, error: Exception) -> bool:
+    """Never reinterpret a refusal, silence or an unreadable answer."""
+    return not config.ptt_disabled and (
         isinstance(error, (SpeechUnavailable, httpx.TransportError))
         or isinstance(error, LocalSpeechError)
         and is_local(config.stt)
-    ):
+    )
+
+
+def local_backup(config: Config, error: Exception) -> LocalTranscription | None:
+    """One installed, language-compatible recognizer."""
+    if not can_retry_locally(config, error):
         return None
     code = normalize_language(config.stt_language)
     for spec, model in local_speech.MODELS.items():

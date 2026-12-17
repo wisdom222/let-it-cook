@@ -117,6 +117,20 @@ final class SpeechModels: ObservableObject {
 struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
     @StateObject private var models = SpeechModels()
+    @State private var requesting = false
+    @State private var refused = false
+
+    private func setRetry(_ enabled: Bool) {
+        refused = false
+        guard enabled else { state.appleSpeechRetry = false; return }
+        requesting = true
+        Task { @MainActor in
+            let allowed = await MacSpeech.authorize()
+            requesting = false
+            refused = !allowed
+            if allowed { state.appleSpeechRetry = true }
+        }
+    }
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
@@ -135,10 +149,19 @@ struct SpeechRecognitionSection: View {
                 ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
-            if state.remoteBrain == nil && state.voiceSession?.ptt_disabled != true &&
-                LocalSpeechModel.all.contains(where: { $0.id != state.speechModel && models.state($0.id) == .ready }) {
-                Text("If recognition is unavailable, a compatible model on this Mac can retry up to 25 seconds of speech. The selected service may already have received the audio. The retry stays on this Mac.")
-                    .font(T.callout).foregroundStyle(P.ink2)
+            if state.remoteBrain == nil && state.voiceSession?.ptt_disabled != true {
+                if state.autoStartBrain {
+                    Toggle("Retry with Apple Speech on this Mac", isOn: Binding(get: { state.appleSpeechRetry }, set: setRetry))
+                        .disabled(requesting || state.live || state.listening || state.current != nil)
+                    if refused {
+                        Text("Allow Let it Cook in System Settings → Privacy & Security → Speech Recognition.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                if state.appleSpeechRetry || LocalSpeechModel.all.contains(where: { $0.id != state.speechModel && models.state($0.id) == .ready }) {
+                    Text("If your service is unavailable, an installed model can retry up to 25 seconds of speech. Apple Speech can help next when enabled and supported on this Mac. Your service may already have received the audio. The planner can receive the transcript.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
         }
         .onAppear { models.refresh() }
