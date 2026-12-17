@@ -11,7 +11,7 @@ import pytest
 from letitcook.brain import RunResult
 from letitcook.config import Config
 from letitcook.providers import get_provider
-from letitcook.providers.base import Message, ProviderError
+from letitcook.providers.base import Message, ProviderError, retry_delay
 from letitcook.redact import error_text
 from letitcook.server.session import failure_message
 from letitcook.types import Frame
@@ -146,6 +146,80 @@ def test_a_failure_outside_the_model_is_not_blamed_on_it(monkeypatch):
     result = run_failing(monkeypatch, provider_fails=False)
     assert result.status == "error" and result.failed_model == ""
     assert failure_message(result) == "Task failed: RuntimeError: executor went away"
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504, 401, 403, 404, 501])
+def test_only_temporary_http_status_retries_the_same_screen_once(key, responses, status):
+    calls = []
+
+    def handler(request):
+        calls.append(request.content)
+        if len(calls) == 1:
+            return httpx.Response(status, headers={"retry-after": "0"}, text="HTTP 503: XML syntax error")
+        events = [
+            {"type": "response.output_text.delta", "delta": 'done "ok"\n'},
+            {"type": "response.completed", "response": {}},
+        ]
+        return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events))
+
+    brain, *_ = test_brain.make("", verify_done=False, max_turns=1)
+    brain.provider = responses(handler)
+    result = asyncio.run(brain.run("read"))
+    if status in (429, 500, 502, 503, 504):
+        assert result.status == "done" and len(calls) == 2 and calls[1] == calls[0]
+    else:
+        assert result.status == "error" and len(calls) == 1
+
+
+@pytest.mark.parametrize("wait", ["-1", "NaN", "Infinity", "5.1", "unknown", "Wed, 21 Oct 2099 07:28:00 GMT"])
+def test_invalid_or_long_retry_after_never_resends_early(wait):
+    assert retry_delay(ProviderError("rate limited", status=429, retry_after=wait)) is None
+
+
+def test_retry_after_handles_dates_and_seconds(monkeypatch):
+    monkeypatch.setattr("time.time", lambda: 1_445_412_479.5)
+    for value in ("0.5", "Wed, 21 Oct 2015 07:28:00 GMT"):
+        assert retry_delay(ProviderError("busy", status=503, retry_after=value)) == 0.5
+
+
+@pytest.mark.parametrize("statuses", [(400, 503), (503, 400)])
+def test_gemini_thinking_fallback_and_network_retry_share_the_same_budget(monkeypatch, statuses):
+    from letitcook.providers import _http
+    from letitcook.providers.gemini import GeminiProvider
+
+    requests = []
+
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(statuses[(len(requests) - 1) % 2], headers={"Retry-After": "0"})
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            monkeypatch.setattr(_http, "client", lambda url: client)
+            brain, *_ = test_brain.make("", max_turns=1)
+            brain.provider = GeminiProvider("gemini-4-neon", FAKE_KEY, "https://example.invalid")
+            return await brain.run("read")
+
+    assert asyncio.run(check()).status == "error"
+    assert len(requests) == 2
+    assert ("thinkingConfig" in json.loads(requests[1])["generationConfig"]) == (statuses[0] == 503)
+
+
+def test_local_model_404_names_the_requested_model_but_never_the_key(monkeypatch):
+    from letitcook.providers import _http
+    from letitcook.providers.openai_compatible import OpenAICompatibleProvider
+
+    async def check():
+        transport = httpx.MockTransport(lambda _: httpx.Response(404, text="missing " + FAKE_KEY))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda url: client)
+            provider = OpenAICompatibleProvider("vision:tiny", FAKE_KEY, "http://localhost:11434/v1")
+            with pytest.raises(ProviderError) as exc:
+                await anext(provider.stream([]))
+            assert "vision:tiny" in str(exc.value) and "Settings > Models" in str(exc.value)
+            assert exc.value.status == 404 and FAKE_KEY not in str(exc.value)
+
+    asyncio.run(check())
 
 
 def test_without_verification_only_for_a_done_claim():

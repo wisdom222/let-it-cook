@@ -1,20 +1,14 @@
-"""A reply the model server cannot read is planned once more (public #1060).
-
-Ollama runs its Qwen tool-call parser over every reply, even when Let it Cook
-sends no tools. When the model starts a line that looks like `<tool_call>`
-XML, Ollama ends the stream with an error event such as "XML syntax error on
-line 3: unexpected EOF", and the task used to stop there. Nothing of that
-turn ran, so the brain now plans the same turn once more with a note to
-answer in plain command lines. Never twice for one turn, never after a line
-of the turn went out, and never for any other provider error. Offline: a
-fake provider, a recording input backend, no model or real input.
-"""
+"""Ollama parse failures (#1060) and service outages share one retry before output."""
 
 import asyncio
 
+import httpx
+import pytest
+
 from letitcook.decide.fake import FakeDecider
-from letitcook.providers.base import ProviderError, unreadable_reply
+from letitcook.providers.base import Delta, ProviderError, unreadable_reply
 from letitcook.providers.fake import FakeProvider
+from letitcook.types import Frame
 from test_brain import _clicks, _live
 
 # What providers/openai_compatible.py raises on Ollama's error event.
@@ -30,7 +24,7 @@ class Planner(FakeProvider):
         self.replies = list(replies)
 
     async def stream(self, messages, **kw):
-        self.calls.append({"messages": messages, "images": 0})
+        self.calls.append({"messages": messages, "images": kw["images"]})
         reply = self.replies.pop(0) if self.replies else 'done "nothing left"\n'
         parts = reply if isinstance(reply, list) else [reply]
         for part in parts:
@@ -109,3 +103,70 @@ def test_once_per_turn_a_later_turn_may_be_planned_again_too():
     assert _clicks(backend) == 2
     assert result.status != "error", result.error
     assert result.turns == 2
+
+
+def test_transient_failure_recovers_with_feedback_and_one_copy_of_inspected_pixels():
+    brain, _, backend, _ = _live("", max_turns=1)
+    brain.provider = Planner(httpx.ConnectError("test outage"), "click 100 200\n")
+    brain.feedback.append("The app refused Save.")
+    zoom = Frame(b"crop", 40, 20, 0.0, label="previous zoom")
+    brain.extra_images.append(zoom)
+    result = asyncio.run(brain.run("open the report"))
+    assert result.status != "error" and result.turns == 1 and _clicks(backend) == 1
+    first, second = brain.provider.calls
+    assert first["images"] == second["images"] == [brain.ring.newest(), zoom]
+    for call in (first, second):
+        context = call["messages"][1].content
+        assert context.count("The app refused Save.") == context.count("previous zoom") == 1
+
+
+@pytest.mark.parametrize("output", ["click 10", "click 10 20\n", Delta("click", 9), " "])
+def test_a_dropped_stream_after_any_output_never_replays_the_request(output):
+    result, provider, backend = run([output, httpx.ReadError("dropped")], "click 10 20\n")
+    assert result.status == "error" and len(provider.calls) == 1 and _clicks(backend) <= 1
+
+
+@pytest.mark.parametrize("parse_first", [True, False])
+def test_network_and_parse_errors_share_one_retry(parse_first):
+    failures = [ProviderError(PARSE), httpx.RemoteProtocolError("dropped")]
+    result, provider, backend = run(*(failures if parse_first else reversed(failures)), "click 10 20\n")
+    assert result.status == "error" and len(provider.calls) == 2 and not backend.posted
+    assert "twice in a row" not in result.error
+
+
+@pytest.mark.parametrize(
+    "reason", ["stop", "interrupted", "hold", "target", "deadline", "keys", "app", "clear", "speech"]
+)
+def test_waiting_to_retry_can_never_resend_to_a_different_target_or_after_stop(reason):
+    async def check():
+        brain, _, backend, _ = _live("", max_seconds=0.05 if reason == "deadline" else 10)
+        brain.provider = Planner(httpx.ReadTimeout("test timeout"), "click 10 20\n")
+        brain.recall = lambda: ["Temporary context"]
+        brain.notes_app = lambda: "Fixture"
+        if reason == "keys":
+            brain.gate.held.add("shift")
+        call = asyncio.create_task(brain.run("open the report"))
+        while not brain.provider.calls and not call.done():
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
+        if reason == "stop":
+            brain.killswitch.trigger("user stop")
+        if reason == "interrupted":
+            brain.interrupted.set()
+        if reason == "hold":
+            brain.ring.set_held(True)
+            brain.ring.set_held(False)
+        if reason == "target":
+            brain.ring.push(Frame(b"other display", 1920, 1080, brain.clock.now()))
+        if reason == "app":
+            brain.notes_app = lambda: "Other app"
+        if reason == "clear":
+            brain.recall = lambda: []
+        if reason == "speech":
+            brain.task_from_partial = True
+            brain.add_utterance("open the report from yesterday")
+        result = await call
+        assert len(brain.provider.calls) == 1 and _clicks(backend) == 0
+        assert result.status == ("stopped" if reason in ("stop", "interrupted") else "error")
+
+    asyncio.run(check())

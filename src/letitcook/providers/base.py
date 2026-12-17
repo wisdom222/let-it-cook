@@ -62,10 +62,12 @@ class ProviderError(RuntimeError):
     configured keys and token shapes (`letitcook.redact`) as a backstop;
     adapters should still never put a key in it."""
 
-    def __init__(self, *args: object) -> None:
+    def __init__(self, *args: object, status: int | None = None, retry_after: str | None = None) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+        self.status = status
+        self.retry_after = retry_after
 
 
 class ReplyCut(ProviderError):
@@ -73,17 +75,36 @@ class ReplyCut(ProviderError):
 
 
 def unreadable_reply(exc: BaseException) -> bool:
-    """The model server ended the stream because it could not parse the
-    model's own reply (public #1060): Ollama runs its Qwen tool-call parser
-    over every reply, even with no tools sent, and a line that looks like
-    `<tool_call>` XML ends the stream with an error event such as "XML syntax
-    error on line 3: unexpected EOF" ("qwen tool call parsing failed" in its
-    log). The request itself was fine, so planning the turn once more can
-    work. Any other provider error is not this."""
-    if not isinstance(exc, ProviderError):
+    """Ollama can reject Qwen's tool markup even without tools (#1060)."""
+    if not isinstance(exc, ProviderError) or exc.status is not None:
         return False
     text = str(exc).lower()
     return "xml syntax error" in text or "tool call parsing failed" in text
+
+
+def retry_delay(exc: Exception) -> float | None:
+    """Only transport failures or real HTTP status codes qualify. Respect long backoffs by stopping."""
+    import httpx
+
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)):
+        return 0.3
+    if not isinstance(exc, ProviderError) or exc.status not in (429, 500, 502, 503, 504):
+        return None
+    if exc.retry_after is None:
+        return 1.0 if exc.status == 429 else 0.5
+    try:
+        delay = float(exc.retry_after)
+    except ValueError:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            date = parsedate_to_datetime(exc.retry_after)
+            if date.tzinfo is None:
+                return None
+            delay = max(0.0, date.timestamp() - time.time())
+        except (ValueError, OverflowError, OSError):
+            return None
+    return delay if 0 <= delay <= 5 else None
 
 
 @dataclass

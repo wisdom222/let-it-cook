@@ -42,6 +42,8 @@ In Private mode, point at a static label and say “Read this label” or “读
 
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
 
+If the planner is briefly unavailable before its first output, the built-in service can send the same screen and request to that planner once more. This can incur another charge. It checks the target and screen again and skips the retry if input is held, you interrupt or the service asks to wait longer than five seconds.
+
 ## Voice that stays on your Mac
 
 In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. For a spoken interruption, try “Stop now”, “停止” or “请停止”. Recognition can miss a single word or confuse “stock” with “stop”. Double-press Esc to interrupt a task directly.

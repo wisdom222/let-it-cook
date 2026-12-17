@@ -62,15 +62,6 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     return payload
 
 
-def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
-    """Retry a bad request once, reusing the frames encoded for this turn."""
-    # Only the prefix comes from the HTTP status. The error body or an SSE
-    # error on a successful response can also mention "HTTP 400".
-    if not str(exc).startswith("HTTP 400 from "):
-        return False
-    return payload["generationConfig"].pop("thinkingConfig", None) is not None
-
-
 def visible_parts(event: dict):
     """One answer shared by speech, text and computer use."""
     candidate = first_choice(event.get("candidates", []), "Gemini")
@@ -90,6 +81,7 @@ def visible_parts(event: dict):
 
 
 class GeminiProvider:
+    supports_retry_check = True
     supports_images = True
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
     # Gemini writes points on a 0-1000 grid whatever the prompt asks; the brain
@@ -134,6 +126,7 @@ class GeminiProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        allow_retry=None,
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
@@ -149,7 +142,13 @@ class GeminiProvider:
                     yielded = yielded or not retry or not chunk.isspace()
                     yield chunk
             except ProviderError as exc:
-                if not retry and not yielded and _drop_thinking_for_retry(payload, exc):
+                if (
+                    not retry
+                    and not yielded
+                    and exc.status == 400
+                    and payload["generationConfig"].pop("thinkingConfig", None)
+                    and (allow_retry is None or await allow_retry())
+                ):
                     continue
                 raise
             if retry and yielded:

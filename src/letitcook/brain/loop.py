@@ -42,7 +42,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, ProviderError, ReplyCut, unreadable_reply
+from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -415,7 +415,7 @@ class Brain:
         self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._model_failed = False  # the last turn ended because the model call failed
-        self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
+        self._deadline = float("inf")
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -1556,6 +1556,31 @@ class Brain:
     def _frames_held_now(self) -> bool:
         return (self.frames_held is not None and self.frames_held() is not None) or self._waiting_for_frame()
 
+    async def _retry_ready(self, delay: float, frame: Frame, target: str | None) -> bool:
+        """A brief outage may outlast the user's intent. Reuse only an unchanged observation."""
+        until = self.clock.now() + delay
+        if until >= self._deadline:
+            return False
+        while True:
+            if self._stopping() or not self.ring.current(frame) or self.gate.held_keys() or self.gate.mouse_held():
+                return False
+            if (left := until - self.clock.now()) <= 0:
+                break
+            await asyncio.sleep(min(left, 0.05))
+        if await self.front_bundle() != self._plan_app:
+            return False
+        current = self.ring.visible()
+        return bool(
+            current
+            and current.layout == frame.layout
+            and current.jpeg == frame.jpeg
+            and self.notes_app() == target
+            and (not self.elements or self.elements.for_frame(current) is self.table)
+            and (not self.frame_ready or self.frame_ready(frame))
+            and not self._stopping()
+            and self.clock.now() < self._deadline
+        )
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         self.draw_budget.new_turn()
@@ -1598,6 +1623,9 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        target = self.notes_app()
+        hints = self.hints
+        notes = self.app_notes.for_app(target) if self.app_notes else None
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1611,13 +1639,13 @@ class Brain:
             transcript=self.transcript,
             cursor_px=cursor_px,
             pointed_px=self.pointed(frame) if self.pointed and turn == 1 else None,
-            hints=self.hints,
+            hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=notes,
         )
         context = build_context(**parts)
         self.feedback = []
@@ -1671,7 +1699,26 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide and self.decider is not None:
             replan_task = asyncio.create_task(self._replan_watch(frame))
-        stream = aiter(self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens))
+
+        retried = parse_retry = False
+
+        async def allow_retry(delay=0):
+            nonlocal retried
+            if retried or not await self._retry_ready(delay, frame, target):
+                return False
+            if self.feedback or self.task != parts["task"] or self.hints != hints:
+                return False  # an updated request or revoked context supersedes the old prompt
+            if self.app_notes and self.app_notes.for_app(target) != notes:
+                return False
+            retried = True
+            return True
+
+        def request():
+            # A provider's own compatibility fallback spends the same single retry.
+            options = {"allow_retry": allow_retry} if getattr(self.provider, "supports_retry_check", False) else {}
+            return aiter(self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens, **options))
+
+        stream = request()
         line_start: float | None = None
         stopped = broken = done_queued = False
 
@@ -1694,7 +1741,6 @@ class Brain:
                     self._log("rejected", raw=name, reason=reason)
                     return
                 n_cmds += 1
-                self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1734,6 +1780,26 @@ class Brain:
                     else:
                         handle(parser.flush(), self.clock.now(), line_start)
                     break
+                except Exception as exc:
+                    if guard or guard.missing or n_cmds:
+                        raise
+                    unreadable = unreadable_reply(exc)
+                    if unreadable and parse_retry:
+                        raise ProviderError(
+                            "the model server could not read the model's reply twice in a row, so the task "
+                            f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
+                        ) from None
+                    delay = 0 if unreadable else retry_delay(exc)
+                    if delay is None or not await allow_retry(delay):
+                        raise
+                    if unreadable:
+                        parse_retry = True
+                        note = "Your last reply could not be read by the model server. Answer in plain command lines without XML or tool markup."
+                        messages = [messages[0], Message("user", f"{context}\n{note}")]
+                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=delay)
+                    self.print(f"model call failed ({error_text(exc, limit=200)}); retrying once")
+                    stream = request()
+                    continue
                 now = self.clock.now()
                 if self.frame_ready and not self.frame_ready(frame):
                     self.killswitch.trigger("screen capture paused during planning")
@@ -2119,7 +2185,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
-        start = self.clock.now()
+        self._deadline = self.clock.now() + self.cfg.max_seconds
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -2136,13 +2202,12 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
-        reread = False  # this turn was already planned again after an unreadable reply (#1060)
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
+            if self.clock.now() >= self._deadline:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
@@ -2180,7 +2245,6 @@ class Brain:
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
-            self._turn_commands = 0
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2203,31 +2267,13 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
-                unreadable = self._model_failed and unreadable_reply(exc)
-                if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
-                    # Public #1060: the model server could not read the
-                    # reply (Ollama's Qwen tool-call parser) and nothing of
-                    # this turn ran, so planning it once more is safe. Once
-                    # per turn; a second failure ends the run below.
-                    reread = True
-                    self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
-                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
-                    self.feedback.append(
-                        "Your last reply could not be read by the model server. Answer in plain command "
-                        "lines only, one per line, with no XML or tool-call markup."
-                    )
-                    turn -= 1  # the same turn again
-                    continue
+                if self._stopping():
+                    result.status, result.summary = "stopped", self.killswitch.reason or "interrupted"
+                    break
                 result.status, result.error = "error", error_text(exc)
-                if unreadable and reread:
-                    result.error = (
-                        "the model server could not read the model's reply twice in a row, so the task "
-                        f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
-                    )
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
-            reread = False
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"

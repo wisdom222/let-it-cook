@@ -80,6 +80,25 @@ def _safe_error_text(body: bytes, limit: int = 400, *, extra=()) -> str:
     return redact_provider_text(text, extra)[:limit]
 
 
+def _http_error(resp, headers, payload) -> ProviderError:
+    keys = [
+        v.removeprefix("Bearer ")
+        for k, v in headers.items()
+        if k.lower() in ("authorization", "x-api-key", "x-goog-api-key")
+    ]
+    try:
+        detail = _safe_error_text(resp.content, extra=keys)
+    except httpx.ResponseNotRead:
+        detail = "could not read the error response"
+    if resp.status_code == 404 and _is_loopback(resp.url.host) and (model := payload.get("model")):
+        detail = f"Check the model name ({redact_provider_text(str(model), keys)[:80]}) in Settings > Models. {detail}"
+    return ProviderError(
+        f"HTTP {resp.status_code} from {resp.url.host}: {detail}",
+        status=resp.status_code,
+        retry_after=resp.headers.get("retry-after"),
+    )
+
+
 def first_choice(items, vendor: str) -> dict | None:
     """Only one plan can drive a turn. Some servers omit every index."""
     if not isinstance(items, list):
@@ -142,14 +161,11 @@ async def sse_json(
         if timing:
             timing.mark_headers()
         if not resp.is_success:
-            body = await resp.aread()
-            keys = [
-                v.removeprefix("Bearer ")
-                for k, v in headers.items()
-                if k.lower() in ("authorization", "x-api-key", "x-goog-api-key")
-            ]
-            detail = _safe_error_text(body, extra=keys)
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}")
+            try:
+                await resp.aread()
+            except httpx.HTTPError:
+                pass  # a dropped error body must never turn a 401 into a retry
+            raise _http_error(resp, headers, payload)
         pending: list[str] = []
         lines = resp.aiter_lines()
         seen = False
@@ -194,6 +210,6 @@ async def post_json(
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=c.timeout if timeout is None else timeout)
-    if resp.status_code >= 400:
-        raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
+    if not resp.is_success:
+        raise _http_error(resp, headers, payload)
     return resp.json()
