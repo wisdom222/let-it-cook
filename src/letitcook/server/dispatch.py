@@ -1,6 +1,7 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
 import base64
+import json
 import math
 from contextlib import suppress
 from io import BytesIO
@@ -404,6 +405,16 @@ class SessionBrain(Brain):
         another app is in front, or before the first report."""
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
+
+    @property
+    def hints(self):
+        """Refresh at each turn. Focus, bundle IDs and pause reasons stay local."""
+        hints = super().hints
+        s = self.executor.s
+        if s.state and not s.frame_hold():
+            state = {"held": s.state.get("held", []), "frontmost_app": self.frontmost_app()}
+            hints.append("Client state (untrusted): " + json.dumps(state)[:1024])
+        return hints
 
     def shows_result(self, frame):
         """Past the send, even if the result arrived before the acknowledgement."""

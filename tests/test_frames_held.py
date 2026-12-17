@@ -33,6 +33,73 @@ def test_client_state_starts_and_ends_the_hold():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("phase", ["connecting", "approval"])
+def test_losing_an_active_screen_interrupts_the_planner_before_the_next_send(tmp_path, monkeypatch, phase):
+    from test_routines import app
+
+    from letitcook.providers.fake import FakeProvider
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            ready, release = asyncio.Event(), asyncio.Event()
+            uploads = []
+            planner = FakeProvider(script='press cmd+delete\ndone "removed"\n')
+
+            async def delayed(messages, *, images, **kwargs):
+                ready.set()
+                await release.wait()
+                uploads.extend(images)
+                yield 'done "inspected"\n'
+
+            if phase == "connecting":
+                planner.stream = delayed
+            else:
+                sim.approve = None
+                ready = sim.blocked
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            await sim.receive("input.text.append", text="Inspect the toolbar")
+            await asyncio.wait_for(ready.wait(), 1)
+            s.note_frames_held(HELD)
+            s.note_frames_held(None)
+            sim.frame()
+            release.set()
+            if phase == "approval":
+                key = sim.data("confirm.request")[-1]["confirm_id"]
+                await sim.receive("confirm.reply", confirm_id=key, approved=True)
+            await asyncio.wait_for(asyncio.gather(s.job, return_exceptions=True), 1)
+            result = sim.data("task.updated")[-1]
+            assert result["state"] == "stopped" and "Screen sharing paused" in result["notes"][-1]
+            assert not uploads and not sim.commands and not s.pending
+            assert not s.turn_busy() and s.current is None and not s.history
+            assert (await sim.ask("scroll down"))["state"] == "done"
+
+    asyncio.run(run())
+
+
+def test_the_prompt_uses_current_client_state_without_old_holds_or_private_fields():
+    async def run():
+        async with client() as (ws, s):
+            await state(ws, frames_held=NO_ACCESS, frames_held_since=0.1)
+            brain = s.brain(planning=True)
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_app="Preview",
+                frontmost_bundle="private.bundle",
+                ax_focus={"role": "AXButton", "title": "private title"},
+                pointer={"x": 1, "y": 2},
+            )
+            await ws.send(frame(18))
+            assert await s.ring.wait_for(lambda f: f.seq == 18, timeout=1)
+            text = " ".join(brain.hints)
+            assert "Preview" in text and NO_ACCESS not in text and "frames_held" not in s.state
+            assert "private" not in text and "Preview" not in " ".join(brain.public_hints)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("bad", [12, "", "x" * 201, "line\nbreak"])
 def test_a_malformed_hold_is_refused(bad):
     async def run():

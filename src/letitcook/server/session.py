@@ -339,10 +339,7 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.owner = False
-        # (reason, brain time it was reported) while the client holds screen
-        # frames because it cannot hide a password field or has no
-        # Accessibility access (client.state frames_held). Turns and Live
-        # actions wait: the newest frame may be stale.
+        # (reason, service time) while the Mac cannot safely share a frame.
         self.frames_held: tuple[str, float] | None = None
         # The brain's half of the owner proof (Hub.owner_proof), sent back in
         # session.created so the app knows this is the brain it started.
@@ -902,20 +899,13 @@ class Session:
                     routine_only=required,
                 )
             case "client.state":
-                held = d.get("held", [])
+                held = d.setdefault("held", self.state.get("held", []))
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
-                # A report without ax_focus means nothing is focused (or the
-                # client cannot tell): never keep an older focus.
-                # Checked first: a malformed hold rejects the whole report,
-                # never half of it.
+                # One snapshot. An omitted focus, app or pause is no longer
+                # current. Only held keys need an explicit release report.
                 self.note_frames_held(d.get("frames_held"))
-                self.state.pop("ax_focus", None)
-                # The Mac omits optional fields when the front app changes or
-                # is no longer visible to this session. Drop the old identity.
-                self.state.pop("frontmost_app", None)
-                self.state.pop("frontmost_bundle", None)
-                self.state.update(d)
+                self.state = d
                 if self.last_scroll and self.last_scroll[0] != self.scroll_target():
                     self.last_scroll = None
                 self.state_t = time.monotonic()
@@ -1152,12 +1142,6 @@ class Session:
         if planning and self.draw_notes:
             b.public_hints.extend(self.draw_notes)
             self.draw_notes = []
-        # ax_focus (app text: a name and dialog text) is for the safety gate
-        # only; the planner sees the app through the screenshot and the
-        # element table. drive_consent is not the planner's business either.
-        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent", "pointer")}
-        if state_hint:
-            b.public_hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning:
             b.recall = lambda: self.recall(query, guide)
         return b
@@ -1356,22 +1340,31 @@ class Session:
         return self.describe(t)
 
     def note_frames_held(self, reason):
-        """client.state's frames_held: a short reason while the client holds
-        frames, absent once they flow again. Frames that arrived before now
-        (brain time) may be stale."""
+        """Revoke visible frames before any work that can yield or fail."""
         if reason is None:
-            self.frames_held = None
-            self.ring.set_held(False)
+            if self.frames_held:
+                self.frames_held = None
+                self.ring.set_held(False)
             return
         if not isinstance(reason, str) or not reason or len(reason) > 200 or not reason.isprintable():
             raise ValueError("invalid frames_held")
-        if not self.frames_held:
-            self.elements.clear()
-            self.last_scroll = None
-            self.ring.set_held(True)
-            if self.live:
-                self.live.refs.clear()
-        self.frames_held = (reason, self.frames_held[1] if self.frames_held else self.clock.now())
+        if self.frames_held:
+            self.frames_held = reason, self.frames_held[1]
+            return
+        visible = self.ring.visible()
+        self.frames_held = reason, self.clock.now()
+        self.ring.set_held(True)
+        self.elements.clear()
+        self.last_scroll = None
+        if self.live:
+            self.live.refs.clear()
+        # Stop an active upload or review. Requests waiting for a first frame can still wait.
+        if visible and self.planning and self.job and not self.job.cancelling():
+            note = "Screen sharing paused. Check the app before trying again."
+            self.planning.killswitch.trigger(note)
+            if self.job is not asyncio.current_task():  # inline dispatch observes the stop directly
+                self.job.cancel()
+            self.tasks.note(note, self.current)
 
     def frame_hold(self, frame=None):
         if self.frames_held or not self.ring.generation:

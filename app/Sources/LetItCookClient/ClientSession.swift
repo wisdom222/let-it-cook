@@ -919,14 +919,15 @@ public final class ClientSession {
             if inputUnfinished { halt(nack: .userInput) }
         }
         framesHeld = why.map { ($0, since) }
+        lastState = nil
+        publishState(force: true)  // revoke the screen before any confirmation reply
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
+            overlay?.model.answerConfirm(false)
             if !stopped && why != .movingDisplay { overlay?.model.showError(why.overlayText) }
         } else {
             events.log("frames flow again")
         }
-        lastState = nil  // report the change now
-        publishState(force: true)
     }
 
     func publishState(force: Bool = false) {
@@ -1145,8 +1146,12 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        guard framesHeld == nil, !stopped else {
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+            return
+        }
         if let o = overlay {
-            let editable = r.cmd_id == nil && brainVerified && !stopped && capabilities.contains("search.edit")
+            let editable = r.cmd_id == nil && brainVerified && capabilities.contains("search.edit")
             o.model.onSearchEdit = { [weak self, expected = r.confirm_id] id, term in
                 guard let self, editable, !self.stopped, id == expected else { return }
                 self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: false, correction: term))

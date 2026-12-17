@@ -104,6 +104,27 @@ import LetItCookCore
         }
     }
 
+    @MainActor @Test(arguments: [SecureFieldMask.Hold.movingDisplay, .noAccess, .captureStopped])
+    func losingTheScreenDeclinesOpenAndLateApprovals(_ reason: SecureFieldMask.Hold) {
+        let overlay = OverlayController()
+        let s = verifiedSession(config: SessionConfig(), overlay: overlay)
+        defer { s.close() }
+        var sent = [Envelope]()
+        s.connection.sentTap = { sent.append($0) }
+        overlay.model.onConfirm = { id, ok in
+            s.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+        }
+        defer { overlay.model.onConfirm = nil }
+        for id in ["open", "late"] {
+            s.confirm(ConfirmRequest(confirmID: id, cmdID: id, summary: "Send", countdown: 10))
+            s.heldFrames(reason, since: 0)
+            #expect(overlay.model.confirm == nil)
+        }
+        #expect(sent.map(\.type) == [EventType.clientState, EventType.confirmReply, EventType.confirmReply])
+        let answers = sent.compactMap { try? $0.payload(ConfirmReply.self) }
+        #expect(answers == ["open", "late"].map { ConfirmReply(confirmID: $0, approved: false) })
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4
