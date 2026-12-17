@@ -25,8 +25,8 @@ public struct SelectedText: Sendable {
 
 extension ClientSession {
     private func permitsSelection(from owner: ProcessIdentity) -> Bool {
-        guard brainVerified, config.ownerToken != nil, config.captureEnabled, framesHeld == nil,
-              !busy, !stopped, AXPermission.trusted, !IsSecureEventInputEnabled(),
+        guard brainVerified, config.ownerToken != nil, config.captureEnabled, !config.capture.includeOwnWindows,
+              framesHeld == nil, !busy, !stopped, AXPermission.trusted, !IsSecureEventInputEnabled(),
               ProcessIdentity.of(owner.pid) == owner else { return false }
         return config.captureMode == .screen && config.targetApp == nil
             || config.isPrivate && capturer?.bound == owner
@@ -34,6 +34,7 @@ extension ClientSession {
 
     /// Called only on the configured open shortcut, before our panel takes focus.
     public func selectedText() -> SelectedText? {
+        if let pendingLookup, .now < pendingLookup.until { return nil }
         guard let sessionID, let app = Apps.frontmost, app.processIdentifier != getpid(),
               let owner = ProcessIdentity.of(app.processIdentifier), permitsSelection(from: owner) else { return nil }
         let root = AXNode.application(pid: owner.pid)

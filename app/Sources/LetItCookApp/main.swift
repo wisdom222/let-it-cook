@@ -131,8 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func openAtPointer() {
         guard BuddyModel.liveInjectedReason() == nil else { return }
         if commandPanel?.isVisible == true || popover.isShown { openCommandBox(); return }
-        if state.attachSelection, state.status == .connected, state.disclosureAccepted,
-           state.draft.isEmpty, !state.live, !state.listening, state.current == nil {
+        if state.canPreviewSelection {
             state.quote = state.session?.selectedText()
         }
         showCommandPanel(near: NSEvent.mouseLocation)
@@ -172,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Watches the shown popover's window; AppKit can move or grow it after
     /// it opens (the opening animation, content that grows).
     private var popoverWatch: [NSObjectProtocol] = []
+    private var movingToPanel = false
 
     func popoverDidShow(_ notification: Notification) {
         guard let w = popover.contentViewController?.view.window else { return }
@@ -185,7 +185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        state.discardMemoryCard()
+        if !movingToPanel { state.discardMemoryCard() }
+        movingToPanel = false
         popoverWatch.forEach(NotificationCenter.default.removeObserver)
         popoverWatch = []
     }
@@ -198,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
               let screen = w.screen ?? statusItem?.button?.window?.screen else { return }
         let content = w.convertToScreen(v.convert(v.bounds, to: nil))
         if CommandBox.fits(content, in: screen.visibleFrame) { return }
-        popover.performClose(nil)
+        movingToPanel = true  // The same command box remains open.
         showCommandPanel(on: screen)
     }
 

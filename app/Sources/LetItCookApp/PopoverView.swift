@@ -113,6 +113,7 @@ struct PopoverView: View {
         guard BuddyModel.liveInjectedReason() == nil else { return }
         let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.lowercased().hasPrefix("/search") else { state.submitDraft(); return }
+        state.discardMemoryCard()
         let suffix = text.dropFirst(7)
         guard suffix.first?.isWhitespace == true, let q = WebLookup(.wikipedia, query: String(suffix)) else {
             state.showProblem("Enter /search followed by up to 256 characters. Leave out passwords and keys.")

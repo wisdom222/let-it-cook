@@ -34,6 +34,9 @@ import LetItCookCore
         return s
     }
     let session = attach()
+    state.attachSelection = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    #expect(state.canPreviewSelection)
     let before = state.tasks
     session.events.memoryLookup?(.name)
     #expect(state.answer?.contains("off") == true)
@@ -94,10 +97,11 @@ import LetItCookCore
     current.events.memoryReview?("Call me Lynn")
     let old = try #require(state.nameReview)
     #expect(state.answer == "Call me Lynn" && old.scope == "Mail")
+    #expect(!state.canPreviewSelection)
     #expect(state.tasks == before && !state.overlay.model.labelText.contains("Lynn"))
     state.copyAnswer()
     state.dismissAnswer()
-    #expect(state.nameReview == nil)
+    #expect(state.nameReview == nil && state.canPreviewSelection)
     current.events.memoryReview?("Call me Lynn")
     let draft = try #require(state.nameReview)
     #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Other", scope: "Mail", review: old) }
@@ -116,6 +120,8 @@ import LetItCookCore
     let visible = attach(visible: true)
     #expect(state.nameReview == nil)
     #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Lee", scope: "Mail", review: disconnected) }
+    #expect(state.sharesOwnWindows && !state.canPreviewSelection)
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Other", scope: "Mail") }
     visible.events.memoryReview?("Call me Lynn")
     #expect(state.nameReview == nil && state.answer?.contains("hidden") == true)
     state.clearMemory()
@@ -137,6 +143,23 @@ import LetItCookCore
     #expect(state.answer?.contains("2 matching runs") == true && state.answer?.contains("Jev") == false)
     #expect(state.answerNote?.contains("Mail") == true)
     #expect(state.memory.contents.isEmpty && !state.companion.memoryEnabled)
-    state.discardMemoryCard()
-    #expect(state.answer == nil && state.answerNote == nil)
+    #expect(!state.canPreviewSelection)
+    // No disclosure for a replacement connection. Changing capture must still
+    // close the old session and remove its local answer immediately.
+    state.consent = Disclosure.Consent()
+    state.letModelSeeLetItCook = true
+    #expect(state.session == nil && state.status == .off && state.answer == nil && state.answerNote == nil)
+    #expect(!state.sharesOwnWindows)
+    state.status = .connecting
+    #expect(state.sharesOwnWindows)
+    let included = attach(visible: true)
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    #expect(!state.canPreviewSelection)
+    state.consent = Disclosure.Consent()
+    included.events.disconnected("Offline")
+    #expect(!state.sharesOwnWindows && !state.canPreviewSelection)
+    state.letModelSeeLetItCook = false
+    #expect(state.session == nil && state.status == .off)
+    included.events.memoryLookup?(.name)
+    #expect(state.answer == nil)
 }

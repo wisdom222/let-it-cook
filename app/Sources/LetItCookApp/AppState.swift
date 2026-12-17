@@ -360,7 +360,12 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
-    @Published var letModelSeeLetItCook: Bool { didSet { defaults.set(letModelSeeLetItCook, forKey: "seeLetItCook") } }
+    @Published var letModelSeeLetItCook: Bool {
+        didSet {
+            defaults.set(letModelSeeLetItCook, forKey: "seeLetItCook")
+            captureChanged(oldValue != letModelSeeLetItCook)
+        }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -868,7 +873,7 @@ final class AppState: ObservableObject {
                 let why = BrainLaunch.foreignListenerNote(url: url.absoluteString)
                 self.brainNote = why
                 self.discardQuote()
-            self.status = .unreachable(why)
+                self.status = .unreachable(why)
                 self.failPending(why)
                 self.endLiveWithoutSession()
             case .alreadyRunning:
@@ -877,7 +882,7 @@ final class AppState: ObservableObject {
             case .failed(let why):
                 self.brainNote = why
                 self.discardQuote()
-            self.status = .unreachable(why)
+                self.status = .unreachable(why)
                 self.failPending(why)
                 self.endLiveWithoutSession()
                 if self.reconnectAttempt > 0 { self.recover(after: why) }  // a retry that failed: the next one
@@ -1092,6 +1097,16 @@ final class AppState: ObservableObject {
         s.events.log = { NSLog("Let it Cook: %@", $0) }
     }
 
+    var sharesOwnWindows: Bool {
+        guard status == .connected || status == .connecting else { return false }
+        return session?.config.capture.includeOwnWindows ?? letModelSeeLetItCook
+    }
+
+    var canPreviewSelection: Bool {
+        attachSelection && !sharesOwnWindows && status == .connected && disclosureAccepted &&
+            draft.isEmpty && !live && !listening && current == nil && (answer == nil || answerKind != .memory)
+    }
+
     func discardQuote() {
         if quote != nil { draft = ""; quote = nil }
     }
@@ -1100,6 +1115,7 @@ final class AppState: ObservableObject {
         guard BuddyModel.liveInjectedReason() == nil else { return }
         guard let quote else { ask(draft); return }
         guard !draft.allSatisfy(\.isWhitespace) else { return }
+        discardMemoryCard()
         guard status == .connected, disclosureAccepted, !live, !listening, current == nil,
               session?.askAbout(quote, question: draft) == true else {
             showProblem("Could not use this selection. Select up to 2,000 characters and try again.")
@@ -1317,7 +1333,7 @@ final class AppState: ObservableObject {
             text = "Memory is off. You can turn it on in Settings."
         } else if !matchesMemoryScope(s) {
             text = "Connect to the app you want to check first."
-        } else if s.config.capture.includeOwnWindows {
+        } else if sharesOwnWindows {
             text = "Memory is hidden while sharing Let it Cook’s windows."
         } else if let draft {
             guard MemoryStore.isNameStatement(draft) else { return }
@@ -1457,10 +1473,10 @@ final class AppState: ObservableObject {
         if let review {
             guard let current = nameReview, review.id == current.id, ContinuousClock.now < current.until,
                   scope == current.scope, status == .connected, let session, matchesMemoryScope(session),
-                  !session.config.capture.includeOwnWindows, !live, !listening, MemoryStore.isNameStatement(text)
+                  !live, !listening, MemoryStore.isNameStatement(text)
             else { throw MemoryError.invalidPreference }
         }
-        guard companion.memoryEnabled, scope == memoryScope, captureMode == .screen || scope != nil else {
+        guard companion.memoryEnabled, !sharesOwnWindows, scope == memoryScope, captureMode == .screen || scope != nil else {
             throw MemoryError.invalidPreference
         }
         try memory.addPreference(text, scope: scope)

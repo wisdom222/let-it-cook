@@ -267,13 +267,15 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Preview selected text on the open shortcut", isOn: $state.attachSelection)
-                Text("With the built-in brain connected, open the box over selected text to preview up to 2,000 characters. Return sends the quote and your question to your model for a read-only answer. The clipboard is never used.")
+                    .disabled(state.letModelSeeLetItCook)
+                Text(state.letModelSeeLetItCook ? "Hide Let it Cook from capture to preview selected text."
+                     : "With the built-in brain connected, open the box over selected text to preview up to 2,000 characters. Return sends the quote and your question to your model for a read-only answer. The clipboard is never used.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Let the model see Let it Cook", isOn: $state.letModelSeeLetItCook)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
-            appNotesSection
+            if !state.sharesOwnWindows { appNotesSection }
             Section(header: FormHeader("Permissions")) {
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
                     PermissionsModel.open("Privacy_ScreenCapture")
@@ -447,6 +449,7 @@ struct SettingsView: View {
                 Text(Date() < end ? "Expires \(date)" : "Expired \(date)").font(T.caption).foregroundStyle(P.ink3)
             }
             Button {
+                guard BuddyModel.liveInjectedReason() == nil else { return }
                 state.clearMemory(entry)
             } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless).accessibilityLabel("Forget \(entry.text)")
@@ -466,22 +469,27 @@ struct SettingsView: View {
                 .disabled(state.current != nil || state.live || state.listening)
             Text("In Private mode, ask “What do I usually do here?” to check the last 30 days. Review each repeat in History. Turning this off removes saved plans.")
                 .font(T.callout).foregroundStyle(P.ink2)
-            if state.companion.memoryEnabled {
-                if state.captureMode == .app && state.memoryScope == nil {
-                    Text("Choose an app in Private mode to add a preference.").font(T.callout)
+            if state.sharesOwnWindows {
+                Text("Hide Let it Cook from capture to view or edit memory and app notes.").font(T.callout)
+            } else {
+                if state.companion.memoryEnabled {
+                    if state.captureMode == .app && state.memoryScope == nil {
+                        Text("Choose an app in Private mode to add a preference.").font(T.callout)
+                    } else {
+                        PreferenceField(state: state, scope: state.memoryScope).id(state.memoryScope)
+                        Text("Ask “What’s my name?” or “What language do I prefer?” to check what you saved here.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                if memoryContents.isEmpty {
+                    Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
                 } else {
-                    PreferenceField(state: state, scope: state.memoryScope).id(state.memoryScope)
-                    Text("Ask “What’s my name?” or “What language do I prefer?” to check what you saved here.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+                    ForEach(memoryContents.preferences) { entry in memoryRow(entry, preference: true) }
+                    ForEach(memoryContents.tasks) { entry in memoryRow(entry, preference: false) }
                 }
             }
-            if memoryContents.isEmpty {
-                Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
-            } else {
-                ForEach(memoryContents.preferences) { entry in memoryRow(entry, preference: true) }
-                ForEach(memoryContents.tasks) { entry in memoryRow(entry, preference: false) }
-            }
             Button("Clear memory") {
+                guard BuddyModel.liveInjectedReason() == nil else { return }
                 state.clearMemory()
             }
             .disabled(memoryContents.isEmpty && !FileManager.default.fileExists(atPath: state.memory.url.path))
@@ -571,9 +579,10 @@ struct PreferenceField: View {
             Text(review == nil ? "New preference for \(scope ?? "Screen")" : "Check your name for \(scope ?? "Screen")").font(T.body)
             HStack {
                 TextField("Preference", text: $text, prompt: Text("For example, “Reply in English”"))
-                    .labelsHidden().textFieldStyle(.roundedBorder).privacySensitive()
+                    .labelsHidden().textFieldStyle(.roundedBorder).privacySensitive().autocorrectionDisabled()
                     .onChange(of: text) { error = nil }
                 Button("Save") {
+                    guard BuddyModel.liveInjectedReason() == nil else { return }
                     do {
                         try state.addPreference(text, scope: scope, review: review)
                         text = ""
