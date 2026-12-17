@@ -103,6 +103,20 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
+    def search_ref(self, before, current: ElementTable, after) -> dict | None:
+        """Only the field value and row numbers may change. The Mac also checks both AX handles."""
+        field, button = before
+        for n, updated in zip(before, after, strict=True):
+            old, new = self.elements[n], current.elements[updated]
+            # Older tables can omit the identifier. Never lose or replace a known one.
+            if "id" not in old and "id" in new:
+                old = dict(old, id=new["id"])
+            if n == field and "value" in new:
+                old = dict(old, value=new["value"])
+            if old != new:
+                return None
+        return dict(table=self.table, field=field, button=button, current_field=after[0])
+
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
@@ -174,6 +188,9 @@ def parse_table(data: dict) -> ElementTable:
             v = _clean_text(e.get(k))
             if v:
                 el[k] = v
+        # A sanitized display string cannot prove the field contains the exact query.
+        if role in ("AXSearchField", "AXTextField") and (e.get("value") or "") != el.get("value", ""):
+            el["inexact"] = True
         if e.get("enabled") is False:
             el["enabled"] = False
         if e.get("layer") in LAYERS:

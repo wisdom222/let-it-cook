@@ -123,5 +123,20 @@ public struct ElementTableStore<Ref> {
         return rows.last { $0.info.n == n }
     }
 
+    /// A row may move when typing changes the list. Both original handles must survive.
+    public func searchField(_ ref: WireCommand.ElementRef, button: ElementEntry<Ref>,
+                            sameRef: (Ref, Ref) -> Bool) -> ElementEntry<Ref>? {
+        guard let search = ref.search, latest == ref.table, search.table != ref.table,
+              button.info.role == "AXButton",
+              let field = lookup(table: ref.table, n: search.current_field),
+              field.info.role == "AXSearchField" || field.info.role == "AXTextField",
+              field.info.value?.isEmpty == false else { return nil }
+        for (n, row) in [(search.field, field), (search.button, button)] {
+            guard let original = lookup(table: search.table, n: n),
+                  original.snapshot == row.snapshot, sameRef(original.ref, row.ref) else { return nil }
+        }
+        return field
+    }
+
     public mutating func removeAll() { tables.removeAll() }
 }

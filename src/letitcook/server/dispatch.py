@@ -217,6 +217,7 @@ class WireSink(Executor):
         self.scripted = scripted
         self.clipboard_said = False
         self.scroll_target = None  # only a repeat of the user’s direct scroll
+        self.bound_table = self.search = None  # reviewed controls and direct named actions
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -260,6 +261,8 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if self.search and cmd.verb == "el_press":
+                item["element"]["search"] = self.search
             if cmd.args.get("ax_only"):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
@@ -272,7 +275,11 @@ class WireSink(Executor):
         if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame):
             return ExecResult(cmd, error=s.held_message())
         # The label can yield long enough for a new display or crop to arrive.
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()) or (
+        latest = s.ring.newest()
+        if self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS:
+            if s.current_table() is not self.bound_table or latest.layout != frame.layout:
+                return ExecResult(cmd, error="stale_target")
+        if stale(cmd, frame, latest, s.clock.now()) or (
             self.scroll_target is not None and self.scroll_target != s.scroll_target()
         ):
             return ExecResult(cmd, error="stale_target")
@@ -514,7 +521,7 @@ class SessionBrain(Brain):
             self.interrupt("command rejected")
             # Only the planner can use a fresh frame to recover. Direct
             # commands stop on a refusal without spending five seconds here.
-            if error == "stale_target" and s.planning is self:
+            if error == "stale_target" and s.planning is self and self.executor.bound_table is None:
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:

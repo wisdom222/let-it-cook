@@ -54,6 +54,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
     if not await brain.ring.wait_first():
         return RunResult("error", error="No screen frame for this routine")
     generation = brain.ring.generation
+    search = None
     for index, step in enumerate(routine.steps, 1):
         if session.guard_tripped() or session.stopping or brain.killswitch.stopped or brain.interrupted.is_set():
             return RunResult("stopped")
@@ -83,6 +84,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
         if cmd is None:
             return None
         if strict:
+            brain.executor.bound_table = table
             el = cmd.args["element"]
             if not visible_control(el, table) or (step.action == "type" and el.get("value")):
                 return None
@@ -92,6 +94,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
                 button = routine.steps[1].resolve(table, routine.request)
                 if not button or not visible_control(button.args["element"], table):
                     return None
+                search = table, (cmd.args["el"], button.args["el"])
             if index > 1 and not brain.cfg.dry_run and routine.steps[index - 2].action == "type":
                 prior = routine.steps[index - 2].resolve(table, routine.request)
                 if (
@@ -100,6 +103,11 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
                     or prior.args["element"].get("value") != prior.args["text"]
                 ):
                     return None
+                if search:
+                    original, controls = search
+                    brain.executor.search = original.search_ref(controls, table, (prior.args["el"], cmd.args["el"]))
+                    if not brain.executor.search:
+                        return None
         brain.table = table
         now = brain.clock.now()
         timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
@@ -117,7 +125,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
             return RunResult("stopped", "routine action failed")
         if index < len(routine.steps) and not brain.cfg.dry_run:
             if strict and step.action == "type":
-                if await session.after_typing(table, frame.seq) is None:
+                if await session.after_typing(table, frame) is None:
                     return None
                 continue
             # A changed or unchanged table must correspond to a subsequent frame.

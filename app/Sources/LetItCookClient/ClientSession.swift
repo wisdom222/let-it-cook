@@ -1330,7 +1330,12 @@ public final class ClientSession {
                 finish(cmd, .staleTarget)
                 return
             }
-            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, entry: entry)
+            let field = ref.search == nil ? nil : tables.searchField(ref, button: entry) { CFEqual($0.element, $1.element) }
+            if ref.search != nil && (field == nil || command != .pressElement(n: n)) {
+                finish(cmd, .staleTarget)
+                return
+            }
+            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, entry: entry, field: field)
             return
         }
         if case .copyRegion = command {
@@ -1374,7 +1379,7 @@ public final class ClientSession {
     /// Run pixel and accessibility actions on one serial queue. A move while
     /// waiting invalidates the target even if the window has since moved back.
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
-                         ticket: UUID, entry: ElementEntry<AXNode>? = nil) {
+                         ticket: UUID, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil) {
         let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
@@ -1387,7 +1392,7 @@ public final class ClientSession {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true)
+                                             axOnly: cmd.ax_only == true, searchField: field)
             } else {
                 out = backend.execute(command, mapping: mapping)
             }

@@ -5,6 +5,17 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct AXSearchTests {
+    @Test func sharingIndicatorRequiresTheNonmodalTitleBarPanel() {
+        let window = CGRect(x: -840, y: 30, width: 420, height: 368)
+        let panel = CGRect(x: -830, y: 34, width: 66, height: 20)
+        let button = panel.insetBy(dx: -1, dy: -1)
+        #expect(AXSearch.sharingIndicator(button, panel: panel, modal: false, over: window))
+        #expect(!AXSearch.sharingIndicator(button, panel: panel, modal: true, over: window))
+        #expect(!AXSearch.sharingIndicator(button, panel: panel, modal: nil, over: window))
+        #expect(!AXSearch.sharingIndicator(button, panel: window, modal: false, over: window))
+        #expect(!AXSearch.sharingIndicator(button, panel: panel, modal: false, over: window.offsetBy(dx: 0, dy: -60)))
+    }
+
     @Test func targetSetButNotFoundReadsNoApp() {
         // Whatever app is frontmost, a missing target never falls back to it.
         let missing = "letitcook-no-such-app-\(UUID().uuidString)"

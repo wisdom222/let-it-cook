@@ -536,8 +536,16 @@ public struct WireCommand: Codable, Equatable, Sendable {
     }
     /// Element commands: the table the id was taken from.
     public struct ElementRef: Codable, Equatable, Sendable {
+        /// Previous table and the two controls checked there, plus the field's new row.
+        public struct Search: Codable, Equatable, Sendable {
+            public var table: String
+            public var field: Int
+            public var button: Int
+            public var current_field: Int
+        }
         public var table: String
         public var n: Int
+        public var search: Search?
         public init(table: String, n: Int) {
             self.table = table
             self.n = n

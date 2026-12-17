@@ -663,23 +663,52 @@ def test_missing_label_stops_without_a_planner(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("saved", [False, True])
-def test_capture_gap_between_typing_and_submission_never_replays_or_submits(tmp_path, monkeypatch, saved):
+@pytest.mark.parametrize("change", ["pause", "crop", "field", "button", "move", "late", "hidden", "renumber"])
+def test_search_binds_both_controls_through_submission(tmp_path, monkeypatch, saved, change):
     from test_routines import app
 
     def resume(sim):
-        sim.session.note_frames_held("paused")
-        sim.session.note_frames_held(None)
-        sim.frame(dict(FIELD, value="Jev"), SEARCH)
+        field, button = dict(FIELD, value="Jev"), dict(SEARCH)
+        if change == "pause":
+            sim.session.note_frames_held("paused")
+            sim.session.note_frames_held(None)
+        if change == "field":
+            field["id"] = "other-field"
+        if change == "button":
+            button["id"] = "other-button"
+        if change == "hidden":
+            field["value"] = "J\u200bev"
+        if change == "move":
+            button["x"] -= 5
+        if change == "renumber":
+            field["n"], button["n"] = 5, 4
+        sim.frame(field, button)
+        if change == "crop":
+            sim.session.ring.newest().meta["region"] = [100, 0, 128, 96]
 
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as sim:
+            sim.frame(FIELD, SEARCH)
             sim.after = resume
+            label = sim.session.label
+
+            async def change_during_dispatch(value):
+                if change == "late" and value == "Working" and sim.lines:
+                    sim.frame(dict(FIELD, value="changed"), SEARCH)
+                await label(value)
+
+            sim.session.label = change_during_dispatch
             if saved:
                 await sim.register()
                 result = await sim.ask(routine_only=True)
             else:
                 result = await sim.ask("Type Jev into the search field, then press the Search button.")
-            assert sim.lines == ['type #1 "Jev"']
-            assert result["state"] == "stopped"
+            if change == "renumber":
+                assert sim.lines == ['type #1 "Jev"', "press #4"]
+                assert result["state"] == "done"
+                assert sim.commands[-1]["element"]["search"] == dict(table="table2", field=1, button=2, current_field=5)
+            else:
+                assert sim.lines == ['type #1 "Jev"']
+                assert result["state"] == "stopped"
 
     asyncio.run(run())

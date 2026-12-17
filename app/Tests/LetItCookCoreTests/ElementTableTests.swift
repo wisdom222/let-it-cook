@@ -111,6 +111,35 @@ import Testing
         #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
     }
 
+    @Test func searchFollowsTheTwoHandlesAcrossRenumberingOnly() {
+        let field = entry("AXTextField", 10, 0, actionable: true, ref: 1)
+        let button = entry("AXButton", 70, 0, actionable: true, ref: 2)
+        var store = ElementTableStore<Int>(capacity: 2)
+        let original = store.add(ElementOrdering.numbered([field, button]).0)
+        var current = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 3), field, button]).0
+        current[1].info.value = "Peach"
+        func check(_ rows: [ElementEntry<Int>]) -> Int? {
+            var tables = store
+            var ref = WireCommand.ElementRef(table: tables.add(rows), n: 3)
+            ref.search = .init(table: original, field: 1, button: 2, current_field: 2)
+            return tables.searchField(ref, button: rows[2], sameRef: ==)?.ref
+        }
+        #expect(check(current) == 1)
+        for i in [1, 2] {
+            var copy = current
+            copy[i].ref += 100
+            #expect(check(copy) == nil)
+            copy = current
+            copy[i].snapshot.pid += 1
+            #expect(check(copy) == nil)
+        }
+        var empty = current
+        empty[1].info.value = nil
+        #expect(check(empty) == nil)
+        _ = store.add(current)
+        #expect(check(current) == nil) // original evicted
+    }
+
     @Test func layerWinsAndEqualKeysKeepTreeOrderEvenAtTheLimit() {
         var rows = [4, 3, 2, 1].map { entry("AXButton", 5, 10, actionable: true, ref: $0) }
         rows[2].info.layer = "sheet"

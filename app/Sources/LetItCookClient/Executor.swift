@@ -862,7 +862,7 @@ public final class Executor {
     /// refuse with `ax_focus_failed` instead, so the brain checks the line
     /// the normal way before it is sent again.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false) -> ExecOutcome {
+                               axOnly: Bool = false, searchField: ElementEntry<AXNode>? = nil) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -914,6 +914,15 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
+            // A reviewed search must still contain the verified text. Never fall
+            // back to an unbound pixel click or retry an uncertain press.
+            if let field = searchField {
+                guard field.snapshot.pid == pid, field.snapshot.enabled, now == expected,
+                      ElementReader.snapshot(field.ref) == field.snapshot, field.ref.value == field.info.value,
+                      node.actions.contains(kAXPressAction) else { return .staleTarget }
+                guard node.perform(kAXPressAction) else { return fail("search_press_failed") }
+                return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
+            }
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {

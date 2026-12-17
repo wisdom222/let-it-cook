@@ -1450,17 +1450,18 @@ class Session:
         table = self.elements.for_frame(frame.width, frame.height)
         return table if table and table.frame_seq == frame.seq else None
 
-    async def after_typing(self, previous, seq):
+    async def after_typing(self, previous, frame):
         """A heartbeat may arrive before the field update, or during its AX read."""
         try:
             async with asyncio.timeout(self.cfg.app_response_timeout_s):
                 updated = await self.elements.next_table(previous)
-                if updated.frame_seq <= seq:
+                if updated.frame_seq <= frame.seq:
                     return None
-                frame = self.ring.newest()
-                if frame and frame.seq > updated.frame_seq:
-                    await self.elements.wait_for(frame.seq, frame.width, frame.height)
-                return self.current_table()
+                latest = self.ring.newest()
+                if latest and latest.seq > updated.frame_seq:
+                    await self.elements.wait_for(latest.seq, latest.width, latest.height)
+                latest = self.ring.newest()
+                return self.current_table() if latest and latest.layout == frame.layout else None
         except TimeoutError:
             return None
 
@@ -1520,6 +1521,7 @@ class Session:
                     table = self.current_table()
                     if not table or table.table != intent.table or instant.named(t.title, table) != intent:
                         raise instant.InstantError("The target changed. Please point or ask again.")
+                    b.executor.bound_table = table
                 if reading:
                     value = instant.read_value(intent.text, self.current_table(), px)
                     if not value or self.guard_tripped() or self.stopping:
@@ -1535,24 +1537,23 @@ class Session:
                 ):
                     # A retry could append the same term twice. Submit only once,
                     # on a new table that shows exactly the acknowledged value.
-                    expected = ""
-                    if not b.cfg.dry_run:
-                        expected = json.loads(intent.text.split(" ", 2)[2])
-                        table = await self.after_typing(table, frame.seq)
-                    same = instant.named(t.title, table, typed=expected)
-                    button = instant.named(intent.submit, table)
+                    current = table if b.cfg.dry_run else await self.after_typing(table, frame)
+                    expected = "" if b.cfg.dry_run else json.loads(intent.text.split(" ", 2)[2])
+                    same = instant.named(t.title, current, typed=expected)
+                    ref = same and table.search_ref(intent.controls, current, same.controls)
                     if (
-                        not same
-                        or not button
+                        not ref
                         or not self.frame_ready(frame)
-                        or same.text != intent.text
                         or b.interrupted.is_set()
                         or self.guard_tripped()
                         or self.stopping
                     ):
                         raise instant.InstantError("Search was not submitted. Check the field and try again.")
-                    lines.append(button.text)
-                    await b.raw([button.text])
+                    b.executor.bound_table = current
+                    if not b.cfg.dry_run:
+                        b.executor.search = ref
+                    lines.append(f"press #{same.controls[1]}")
+                    await b.raw(lines[-1:])
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
             self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)

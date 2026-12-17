@@ -164,6 +164,7 @@ class Intent:
     count: int = 1
     table: str = ""  # element ids only have meaning in this exact table
     submit: str = ""  # verify the field value before pressing a search button
+    controls: tuple[int, ...] = ()  # field and submit button in that table
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
@@ -250,6 +251,7 @@ def label_request(text: str) -> Intent | None:
 def visible_control(el, table):
     return (
         el.get("enabled") is not False
+        and not el.get("inexact")
         and 0 <= el["x"] < el["x"] + el["w"] <= table.width
         and 0 <= el["y"] < el["y"] + el["h"] <= table.height
         and all(fast_name_ok(name) for name in element_names(el))
@@ -353,6 +355,7 @@ def named(text, table, *, typed="") -> Intent | None:
     )
     field = _FIELD.fullmatch(s)
     submit = ""
+    target = None
     if button:
         label = (button[1] or button[2]).strip()
         roles = {"AXButton"}
@@ -366,7 +369,7 @@ def named(text, table, *, typed="") -> Intent | None:
             submit = field[5] or "Click Search button"
             if value is None and field[1] and quoted.isalpha() and fast_name_ok(quoted):
                 value = quoted
-            if not named(submit, table):
+            if not (target := named(submit, table)):
                 return None
         if not value or not value.strip() or not plain_line(value):
             return None
@@ -389,7 +392,8 @@ def named(text, table, *, typed="") -> Intent | None:
         if not SafetyGate.fast_field(el) or el.get("value", "") != typed:
             return None
         line = f"type #{n} " + quote(value)
-    return Intent("element", text=line, table=table.table, submit=submit)
+    controls = (n, *target.controls) if target else (n,)
+    return Intent("element", text=line, table=table.table, submit=submit, controls=controls)
 
 
 def match(

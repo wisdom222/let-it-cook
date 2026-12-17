@@ -49,6 +49,14 @@ public enum AXSearch {
         collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) { _, info, _ in info }
     }
 
+    /// macOS exposes its window-sharing indicator as a nonmodal, one-button
+    /// dialog over the traffic lights. It is never an app command target.
+    static func sharingIndicator(_ button: CGRect, panel: CGRect?, modal: Bool?, over window: CGRect) -> Bool {
+        guard modal == false, let panel, panel.insetBy(dx: -1, dy: -1) == button,
+              button.width <= 100, button.height <= 30 else { return false }
+        return window.contains(button) && button.minX - window.minX <= 24 && button.minY - window.minY <= 8
+    }
+
     /// Build either wire rows or actionable entries directly from the same AX read.
     static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
                              row: (AXNode, AXElementInfo, CGRect) -> Row) -> (String?, [Row]) {
@@ -88,6 +96,13 @@ public enum AXSearch {
                 let placeholder = n.string("AXPlaceholderValue") ?? ""
                 let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
                 let value = String((n.value ?? "").prefix(120))
+                if role == "AXButton", title == "WindowSharingSessionButton", layer == "dialog",
+                   id.isEmpty, label.isEmpty, help.isEmpty, value.isEmpty, n.children.isEmpty,
+                   let panel = n.parent, panel.role == "AXWindow", panel.subrole == "AXDialog", panel.children.count == 1,
+                   windows.contains(where: { w in
+                       guard w.subrole == "AXStandardWindow", let frame = w.frame else { return false }
+                       return sharingIndicator(f, panel: panel.frame, modal: panel.attr(kAXModalAttribute) as? Bool, over: frame)
+                   }) { continue }
                 let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
                 if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
                     let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
