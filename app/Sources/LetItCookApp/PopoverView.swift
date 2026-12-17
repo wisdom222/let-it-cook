@@ -352,7 +352,9 @@ struct PopoverView: View {
         return VStack(alignment: .leading, spacing: 8) {
             SectionHeader(text: memory ? "Memory" : state.answerIsProblem ? "What happened" : "Answer",
                           trailing: AnyView(Button("Dismiss") { state.dismissAnswer() }.buttonStyle(LinkButton())))
-            if memory { body.privacySensitive() }
+            if let review = state.nameReview {
+                PreferenceField(state: state, scope: review.scope, review: review, text: text).id(review.id)
+            } else if memory { body.privacySensitive() }
             else { body.lineLimit(state.answerKind == .quote ? nil : 6).textSelection(.enabled) }
             HStack(spacing: 8) {
                 if !memory { Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton()) }

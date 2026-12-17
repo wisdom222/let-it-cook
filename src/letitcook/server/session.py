@@ -41,7 +41,7 @@ from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
-from .recall import Recall, is_repeat, is_subject, memory_question
+from .recall import Recall, is_repeat, is_subject, memory_question, proposed_name
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -617,9 +617,14 @@ class Session:
                 raise instant.InstantError("The search target changed. Try again.")
             return text, intent
 
-    async def local_question(self, text, request_id):
-        """Only an authenticated Mac can resolve a user question against its own records."""
-        if not self.owner or "memory.lookup" not in self.capabilities or not (slot := memory_question(text)):
+    async def local_memory(self, text, request_id):
+        """A local question or an editable suggestion is never a planner task."""
+        if not self.owner:
+            return False
+        slot = "memory.lookup" in self.capabilities and memory_question(text)
+        if not slot and not (
+            "memory.review" in self.capabilities and isinstance(self.memory, Recall) and (draft := proposed_name(text))
+        ):
             return False
         self.idle()
         if (
@@ -631,7 +636,10 @@ class Session:
             raise ValueError("memory lookup unavailable")
         self.break_continuity()
         await self.label("Listening")
-        await self.emit("memory.lookup", slot=slot, request_id=request_id)
+        if slot:
+            await self.emit("memory.lookup", slot=slot, request_id=request_id)
+        else:
+            await self.emit("memory.review", statement=draft, request_id=request_id)
         return True
 
     async def listen(self, pcm, early=None, point=None, request_id=None):
@@ -660,7 +668,7 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
-            if await self.local_question(text, request_id):
+            if await self.local_memory(text, request_id):
                 return
             review = None
             if self.confirmations and self.mode in ("background", "drive"):
@@ -821,7 +829,7 @@ class Session:
                     required and (replay or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
-                if not replay and not required and await self.local_question(d["text"], event.get("id")):
+                if not replay and not required and await self.local_memory(d["text"], event.get("id")):
                     return
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.

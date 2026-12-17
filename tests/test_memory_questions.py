@@ -151,3 +151,57 @@ def test_only_direct_user_input_to_an_idle_session_with_capability_can_request_a
             await s.close()
 
     asyncio.run(run())
+
+
+def test_names_require_local_review_without_a_planner_or_historical_response(monkeypatch):
+    async def run():
+        s = connection()
+        s.memory = Recall(dict(preferences=["Call me Lin"], tasks=[]))
+        s.capabilities.add("memory.review")
+        stt = SimpleNamespace(transcribe=AsyncMock(return_value="Call me Lynn"))
+        monkeypatch.setattr("letitcook.server.session.make_stt", lambda *_: stt)
+        monkeypatch.setattr(s, "require_key", lambda *_: pytest.fail("tried to use a planner"))
+        try:
+            await s.receive(json.dumps(dict(type="input.text.append", id="a", data=dict(text="请记住：请叫我小陈"))))
+            await s.receive(HEADER.pack(2, 0.6, 1) + b"\x00\x20" * 2400)
+            await s.receive(json.dumps(dict(type="input.audio.end", id="b", data={})))
+            await s.transcription
+            events = [json.loads(c.args[0]) for c in s.ws.send.await_args_list]
+            assert [e["data"] for e in events if e["type"] == "memory.review"] == [
+                {"request_id": "a", "statement": "请叫我小陈"},
+                {"request_id": "b", "statement": "Call me Lynn"},
+            ]
+            assert {e["type"] for e in events} <= {"memory.review", "computer.label.updated"}
+            assert not s._history and not s.user_tasks and s._interrupted and s.memory.preferences == ["Call me Lin"]
+            s.start.assert_not_awaited()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_no_proposal_for_an_untrusted_or_ambiguous_input():
+    async def run():
+        s = connection()
+        try:
+            request = "Remember that my name is Lee"
+            s.capabilities.add("memory.review")
+            assert not await s.local_memory(request, "a")  # disabled
+            s.memory = Recall(dict(preferences=[], tasks=[]))
+            s.owner = False
+            assert not await s.local_memory(request, "a")
+            s.owner = True
+            for text in ["Call me Friday", "Call me back", "我的名字是小林然后打开邮件", "Please remember my calendar"]:
+                assert not await s.local_memory(text, "a")
+            for text, request_id in [(request, None), ("Call me Secret", "a")]:
+                with pytest.raises(ValueError):
+                    await s.local_memory(text, request_id)
+            await s.receive(json.dumps(dict(type="input.text.append", id="a", data=dict(text=request, replay=True))))
+            assert s.start.await_args.kwargs["user"] is False
+            s.capabilities.discard("memory.review")
+            assert not await s.local_memory(request, "a")
+            s.ws.send.assert_not_awaited()
+        finally:
+            await s.close()
+
+    asyncio.run(run())

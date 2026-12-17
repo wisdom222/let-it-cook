@@ -487,6 +487,12 @@ final class AppState: ObservableObject {
     @Published private(set) var answerNote: String?
     var answerIsProblem: Bool { answerKind == .problem }
     private var answerExpiry: DispatchWorkItem?
+    struct NameReview: Identifiable {
+        let id = UUID()
+        let until = ContinuousClock.now + .seconds(30)
+        let scope: String?
+    }
+    private(set) var nameReview: NameReview?
     /// Tries the brain again by itself after the connection drops.
     let reconnectPolicy = ReconnectPolicy()
     /// The try in progress after a drop; 0 when connected or not recovering.
@@ -1056,15 +1062,17 @@ final class AppState: ObservableObject {
             self.showAnswer(text)
         }
         s.events.selectionAnswer = { current()?.showAnswer($0, kind: .quote) }
-        s.events.memoryLookup = { slot in
+        func memoryCard(_ slot: MemoryTopic, draft: String? = nil) {
             guard let self = current(), let s = self.session, self.status == .connected, s.config.ownerToken != nil,
                   self.forcedMode == nil, !self.live, !self.listening, self.overlay.model.confirm == nil else { return }
             guard self.quote == nil else {
                 self.overlay.model.showError("Close the selection and ask again")
                 return
             }
-            self.showMemoryCard(slot, in: s)
+            self.showMemoryCard(slot, in: s, draft: draft)
         }
+        s.events.memoryLookup = { memoryCard($0) }
+        s.events.memoryReview = { memoryCard(.name, draft: $0) }
         s.events.label = { current()?.label = BuddyState(label: $0.label) }
         s.events.task = { current()?.taskUpdated($0) }
         s.events.commandDone = { c, out in
@@ -1285,6 +1293,7 @@ final class AppState: ObservableObject {
     func dismissAnswer() {
         answerExpiry?.cancel()
         answerExpiry = nil
+        nameReview = nil
         insertPending = false
         answer = nil
         answerNote = nil
@@ -1295,10 +1304,11 @@ final class AppState: ObservableObject {
         if answerKind == .memory { dismissAnswer() }
     }
 
-    private func showMemoryCard(_ slot: MemoryTopic, in s: ClientSession) {
+    private func showMemoryCard(_ slot: MemoryTopic, in s: ClientSession, draft: String? = nil) {
         overlay.model.set(state: .done, text: "See memory in Let it Cook")
         let now = Date()
         var duration = 30.0
+        var review: NameReview?
         let text: String
         var note: String?
         if slot == .routines && !suggestRoutines {
@@ -1309,6 +1319,11 @@ final class AppState: ObservableObject {
             text = "Connect to the app you want to check first."
         } else if s.config.capture.includeOwnWindows {
             text = "Memory is hidden while sharing Let it Cook’s windows."
+        } else if let draft {
+            guard MemoryStore.isNameStatement(draft) else { return }
+            text = draft
+            review = NameReview(scope: memoryScope)
+            overlay.model.set(state: .done, text: "Check your name in Let it Cook")
         } else if slot == .routines {
             let mode = s.config.mode
             if let target = memoryScope, mode == .background || mode == .drive {
@@ -1330,6 +1345,7 @@ final class AppState: ObservableObject {
             text = "No current preference saved for this question in \(memoryScope ?? "Screen")."
         }
         showAnswer(text, kind: .memory)
+        nameReview = review
         answerNote = note
         let expiry = DispatchWorkItem { [weak self] in self?.dismissAnswer() }
         answerExpiry = expiry
@@ -1416,7 +1432,8 @@ final class AppState: ObservableObject {
     func remember(task: String) {
         guard let session, session.config.ownerToken != nil, matchesMemoryScope(session) else { return }
         do {
-            try memory.record(task: task, scope: session.config.targetApp)
+            // Names can be misheard. Only a user-reviewed edit may change one.
+            try memory.record(task: task, scope: session.config.targetApp, allowName: false)
             sendMemory()
         } catch {
             session.setMemory("")
@@ -1436,12 +1453,19 @@ final class AppState: ObservableObject {
 
     var memoryScope: String? { captureMode == .app ? sharedApp : nil }
 
-    func addPreference(_ text: String, scope: String?) throws {
+    func addPreference(_ text: String, scope: String?, review: NameReview? = nil) throws {
+        if let review {
+            guard let current = nameReview, review.id == current.id, ContinuousClock.now < current.until,
+                  scope == current.scope, status == .connected, let session, matchesMemoryScope(session),
+                  !session.config.capture.includeOwnWindows, !live, !listening, MemoryStore.isNameStatement(text)
+            else { throw MemoryError.invalidPreference }
+        }
         guard companion.memoryEnabled, scope == memoryScope, captureMode == .screen || scope != nil else {
             throw MemoryError.invalidPreference
         }
         try memory.addPreference(text, scope: scope)
         sendMemory()
+        if review != nil, let session { showMemoryCard(.name, in: session) }
         objectWillChange.send()
     }
 

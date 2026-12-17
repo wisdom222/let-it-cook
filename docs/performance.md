@@ -65,6 +65,8 @@ A separate development probe used 24 English and 24 Mandarin statements with two
 
 The sample informed the rules. Each recording counts once. Categorization rose from 116/192 to 183/192. Only 23/32 name transcripts matched the original words after ignoring punctuation, spaces and capitalization. Examples include Lin becoming Lynn and 小林 becoming 小玲. These data cover synthetic speech and a narrow vocabulary. A correct category gives no guarantee about the spelling of a saved fact.
 
+A separate authenticated loopback check replayed the Samantha 155 and Meijia 215 clips for those two errors. In both cases the old preference stayed on disk until the test explicitly saved a correction in the Mac app state. Reloading the temporary file and asking again both produced the corrected spelling. Screen capture, input monitoring and planner access were disabled. This exercised the review path with simulated user decisions.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

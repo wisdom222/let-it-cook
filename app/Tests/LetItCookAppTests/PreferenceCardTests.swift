@@ -87,6 +87,37 @@ import LetItCookCore
     state.discardQuote()
     current.events.memoryLookup?(.name)
     #expect(state.answer == "Call me Lin")
+
+    // A new transcription does not displace a reviewed spelling.
+    state.remember(task: "Remember that my name is Lynn")
+    #expect(state.memory.preference(.name, scope: "Mail")?.text == "Call me Lin")
+    current.events.memoryReview?("Call me Lynn")
+    let old = try #require(state.nameReview)
+    #expect(state.answer == "Call me Lynn" && old.scope == "Mail")
+    #expect(state.tasks == before && !state.overlay.model.labelText.contains("Lynn"))
+    state.copyAnswer()
+    state.dismissAnswer()
+    #expect(state.nameReview == nil)
+    current.events.memoryReview?("Call me Lynn")
+    let draft = try #require(state.nameReview)
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Other", scope: "Mail", review: old) }
+    for text in ["Open Calendar", "Reply in Italian", "Call me Secret", "Call me Friday"] {
+        #expect(throws: MemoryError.invalidPreference) { try state.addPreference(text, scope: "Mail", review: draft) }
+    }
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Lin", scope: nil, review: draft) }
+    #expect(state.memory.preference(.name, scope: "Mail")?.text == "Call me Lin")
+    try state.addPreference("Call me Xin", scope: "Mail", review: draft)
+    #expect(state.nameReview == nil && state.answer == "Call me Xin")
+    #expect(state.memory.preference(.name, scope: "Mail")?.text == state.answer)
+    #expect(state.memory.preference(.name, scope: nil)?.text == "Call me Chris")
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Lee", scope: "Mail", review: draft) }
+    current.events.memoryReview?("Call me Lynn")
+    let disconnected = try #require(state.nameReview)
+    let visible = attach(visible: true)
+    #expect(state.nameReview == nil)
+    #expect(throws: MemoryError.invalidPreference) { try state.addPreference("Call me Lee", scope: "Mail", review: disconnected) }
+    visible.events.memoryReview?("Call me Lynn")
+    #expect(state.nameReview == nil && state.answer?.contains("hidden") == true)
     state.clearMemory()
     #expect(state.answer == nil && state.answerNote == nil)
     state.showAnswer("New reply")

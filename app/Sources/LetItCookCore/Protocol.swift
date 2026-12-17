@@ -29,6 +29,7 @@ public enum EventType {
     public static let drawEvent = "draw.event"
     // brain -> client
     public static let memoryLookup = "memory.lookup"
+    public static let memoryReview = "memory.review"
     public static let selectionAnswer = "selection.answer"
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -482,6 +483,11 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public enum MemoryTopic: String, Codable, Sendable { case name, language, appearance, routines }
+
+public struct MemoryReview: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var statement: String
+}
 
 public struct MemoryLookup: Codable, Equatable, Sendable {
     public var request_id: String

@@ -94,6 +94,7 @@ public struct SessionEvents {
     public var say: (String) -> Void = { _ in }
     public var selectionAnswer: (String) -> Void = { _ in }
     public var memoryLookup: ((MemoryTopic) -> Void)?
+    public var memoryReview: ((String) -> Void)?
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
@@ -287,6 +288,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = LetItCook.capabilities
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
+        if config.ownerToken != nil, events.memoryReview != nil { c.append(EventType.memoryReview) }
         if config.suggestRoutines, config.isPrivate, config.ownerToken != nil { c.append("routines") }
         if overlay != nil {
             if config.isPrivate, config.ownerToken != nil, !config.capture.includeOwnWindows { c.append("search.edit") }
@@ -529,7 +531,7 @@ public final class ClientSession {
     func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
         guard mayTalk, let data = try? JSONValue.from(payload) else { return }
         let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
-        if lookup, config.ownerToken != nil, events.memoryLookup != nil {
+        if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
             pendingLookup = (event.id, .now + .seconds(30))
         } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
             pendingLookup = nil
@@ -984,12 +986,19 @@ public final class ClientSession {
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
-        case EventType.memoryLookup:
+        case EventType.memoryLookup, EventType.memoryReview:
             guard brainVerified, config.ownerToken != nil, !stopped, live == nil, env.session == sessionID,
-                  let pending = pendingLookup, .now < pending.until,
-                  let lookup = try? env.payload(MemoryLookup.self), lookup.request_id == pending.id else { return }
-            pendingLookup = nil
-            events.memoryLookup?(lookup.slot)
+                  let pending = pendingLookup, .now < pending.until else { return }
+            if env.type == EventType.memoryReview {
+                guard let review = try? env.payload(MemoryReview.self), review.request_id == pending.id,
+                      MemoryStore.isNameStatement(review.statement) else { return }
+                pendingLookup = nil
+                events.memoryReview?(review.statement)
+            } else {
+                guard let lookup = try? env.payload(MemoryLookup.self), lookup.request_id == pending.id else { return }
+                pendingLookup = nil
+                events.memoryLookup?(lookup.slot)
+            }
         case EventType.selectionAnswer:
             if !stopped, let s = try? env.payload(SayEvent.self) {
                 overlay?.model.say(s.text)

@@ -151,6 +151,20 @@ def memory_question(text):
     return None
 
 
+def proposed_name(text):
+    """Return only a complete name statement from the current request."""
+    if not isinstance(text, str) or len(text) > 200:
+        return None
+    statement = re.sub(
+        r"^(?:(?:please )?remember(?: that)?[ :]+|[请請]?[记記]住[ ，,:：]*)", "", " ".join(text.split()), flags=re.I
+    )
+    if _slot(statement) != "name":
+        return None
+    if not retainable(text):
+        raise ValueError("private name statement")
+    return statement
+
+
 def is_repeat(text):
     return bool(_REPEAT.fullmatch(text.strip().rstrip(".。!！?？")))
 

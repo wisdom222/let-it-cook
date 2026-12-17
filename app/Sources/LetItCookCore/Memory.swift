@@ -79,10 +79,10 @@ public final class MemoryStore {
 
     /// An explicit preference is stored once. A correction replaces only a
     /// known, single-valued preference in the same sharing scope.
-    public func record(task: String, scope: String? = nil, at now: Date = Date()) throws {
+    public func record(task: String, scope: String? = nil, at now: Date = Date(), allowName: Bool = true) throws {
         guard let t = Self.clean(task) else { return }
         if let preference = Self.statedPreference(in: t) {
-            guard task.unicodeScalars.count <= Self.maxEntryChars else { return }
+            guard task.unicodeScalars.count <= Self.maxEntryChars, allowName || Self.slot(preference) != .name else { return }
             return try addPreference(preference, scope: scope, at: now)
         }
         var next = contents
@@ -142,6 +142,10 @@ public final class MemoryStore {
         let t = preference.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
         let range = NSRange(t.startIndex..., in: t)
         return slots.first { $0.1.firstMatch(in: t, range: range) != nil }?.0
+    }
+
+    package static func isNameStatement(_ text: String) -> Bool {
+        text.unicodeScalars.count <= maxEntryChars && clean(text) == text && slot(text) == .name
     }
 
     /// Read the original entry, independent of the planner's smaller prompt budget.

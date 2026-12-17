@@ -559,25 +559,27 @@ struct SettingsView: View {
     }
 }
 
-private struct PreferenceField: View {
+struct PreferenceField: View {
     let state: AppState
     let scope: String?
-    @ViewState private var text = ""
-    @ViewState private var error: String?
+    var review: AppState.NameReview? = nil
+    @ViewState var text = ""
+    @ViewState var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("New preference for \(scope ?? "Screen")").font(T.body)
+            Text(review == nil ? "New preference for \(scope ?? "Screen")" : "Check your name for \(scope ?? "Screen")").font(T.body)
             HStack {
                 TextField("Preference", text: $text, prompt: Text("For example, “Reply in English”"))
-                    .labelsHidden().textFieldStyle(.roundedBorder)
+                    .labelsHidden().textFieldStyle(.roundedBorder).privacySensitive()
                     .onChange(of: text) { error = nil }
                 Button("Save") {
                     do {
-                        try state.addPreference(text, scope: scope)
+                        try state.addPreference(text, scope: scope, review: review)
                         text = ""
                     } catch MemoryError.invalidPreference {
-                        error = "Use up to 200 characters. Leave out private details and dictation."
+                        error = review == nil ? "Use up to 200 characters. Leave out private details and dictation."
+                            : "Use a name like “Call me Lee” or “请叫我小林”."
                     } catch {
                         self.error = "Could not save. Check the permissions of ~/.letitcook."
                     }
