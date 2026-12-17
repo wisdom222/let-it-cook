@@ -581,6 +581,7 @@ def test_live_agent_end_to_end_with_fake_backend():
         s, seen = local_session()
         await s.live_start()
         assert isinstance(s.live.backend, FakeLiveBackend)
+        s.live.trace = []
         # utterance 1, pause, utterance 2, pause: sent like a client mic
         for chunk in (tone(0.6), silence(0.5), tone(0.6), silence(0.5)):
             for i in range(0, len(chunk), 1920):
@@ -711,6 +712,33 @@ def test_frame_pacing_fast_when_speaking_slow_when_idle():
     assert idle == 3.0 and talking == 1.0
 
 
+def test_live_keeps_only_the_display_tail_and_bounded_diagnostics_by_default():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        s.emit = AsyncMock()
+        try:
+            for i in range(12):
+                for kind in ("transcript_in", "transcript_out"):
+                    await agent._on_event(LiveEvent(kind, text=str(i) * 500))
+                    assert s.emit.await_args.kwargs["text"] == (str(i) * 500)[-400:]
+                await agent._on_event(LiveEvent("error", text=str(i)))
+            assert len(agent.agent_text) == len(agent.user_text) == 400
+            await agent._on_event(LiveEvent("transcript_in", text="final words", final=True))
+            await agent._on_event(LiveEvent("turn_complete"))
+            assert not agent.user_text and not agent.agent_text
+            await agent._tool(LiveEvent("tool_call", name="say", args={"text": "an ephemeral reply"}))
+            assert agent.trace is None and agent.metrics.tool_calls == 1
+            assert len(agent.metrics.errors) == 5
+            assert agent.summary()["errors"] == ["7", "8", "9", "10", "11"]
+            assert "ephemeral" not in repr(agent.metrics)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_late_live_audio_cannot_reach_push_to_talk_or_early_transcription():
     async def run():
         s, _ = local_session()
@@ -807,6 +835,7 @@ def test_live_interruption_discards_the_unfinished_reply(complete_after_interrup
     async def run():
         s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
         agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.trace = []
         try:
             await agent._on_event(LiveEvent("transcript_out", text="I was going to "))
             await agent._on_event(LiveEvent("interrupted"))
@@ -862,6 +891,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
 
         s.live_act = live_act
         agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.trace = []
         try:
             await agent._on_event(LiveEvent("transcript_out", text='click 10 10\ntype "rm -rf ~"\n'))
             await agent._on_event(LiveEvent("interrupted"))
@@ -869,7 +899,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
                 await agent._on_event(LiveEvent("turn_complete"))
             await asyncio.gather(*list(agent.tasks))
             assert agent.agent_text == ""
-            assert acted == [] and assessed == [] and agent.metrics.tool_calls == []
+            assert acted == [] and assessed == [] and agent.metrics.tool_calls == 0
 
             # Next turn: a real tool call and a fresh reply.
             await agent._on_event(LiveEvent("tool_call", name="act", args={"lines": ["press tab"]}, call_id="c1"))
@@ -884,7 +914,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     assert acted == [["press tab"]]
     # The spy is live on the act path: the real tool call is assessed, alone.
     assert assessed == ["press tab"]
-    assert [c["name"] for c in agent.metrics.tool_calls] == ["act"]
+    assert agent.metrics.tool_calls == 1 and [c["tool"] for c in agent.trace if "tool" in c] == ["act"]
     finals = [e["data"]["text"] for e in events if e["type"] == "live.transcript" and e["data"].get("final")]
     assert finals == ["Done."]
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Done."]
@@ -1415,6 +1445,7 @@ def test_gemini_text_on_the_interrupted_message_does_not_start_the_next_reply():
         backend_events = [e async for e in b.events()]
         s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
         agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.trace = []
         try:
             for e in backend_events:
                 if e.kind in ("transcript_out", "interrupted", "turn_complete"):

@@ -18,6 +18,7 @@ import asyncio
 import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -126,13 +127,12 @@ class LiveMetrics:
     frames_skipped: int = 0
     crops_sent: int = 0
     audio_s: float = 0.0
-    tool_calls: list[dict] = field(default_factory=list)
+    tool_calls: int = 0
     usage: Usage = field(default_factory=Usage)
     decisions: int = 0
     decision_tokens: int = 0
     interrupts: int = 0
-    errors: list[str] = field(default_factory=list)
-    speech_events: list[tuple[float, bool]] = field(default_factory=list)
+    errors: deque[str] = field(default_factory=lambda: deque(maxlen=5))
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -272,7 +272,7 @@ class LiveAgent:
         self._activity = asyncio.Event()
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
-        self.trace: list[dict[str, Any]] = []
+        self.trace: list[dict[str, Any]] | None = None  # Only the benchmark opts into a detailed transcript.
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.ref_serial = 0
@@ -440,7 +440,8 @@ class LiveAgent:
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
                 self.repeated_calls += 1
-                self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
+                if self.trace is not None:
+                    self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
                 if ev.call_id in self._answered:
                     await self._reply(ev, self._answered[ev.call_id])
                 return
@@ -467,18 +468,20 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
-            await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            text = (ev.text if ev.final else self.user_text + ev.text)[-400:]
+            self.user_text = "" if ev.final else text
+            if self.trace is not None:
+                self.trace.append({"t": round(s.clock.now(), 3), "user": text[-200:]})
+            await s.emit("live.transcript", role="user", text=text, final=ev.final)
         elif ev.kind == "transcript_out":
-            self.agent_text += ev.text
-            await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
+            self.agent_text = (self.agent_text + ev.text)[-400:]
+            await s.emit("live.transcript", role="agent", text=self.agent_text, final=False)
         elif ev.kind == "audio_out":
             if self.speak:
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
-            self.metrics.speech_events.append((s.clock.now(), ev.active))
-            self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            if self.trace is not None:
+                self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
@@ -489,8 +492,9 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
-                await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
+                if self.trace is not None:
+                    self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                await s.emit("live.transcript", role="agent", text=self.agent_text, final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
@@ -525,12 +529,11 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
-        self.metrics.tool_calls.append(
-            {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
-        )
-        self.trace.append(
-            {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
-        )
+        self.metrics.tool_calls += 1
+        if self.trace is not None:
+            self.trace.append(
+                {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
+            )
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -768,11 +771,11 @@ class LiveAgent:
             "frames_per_min": round(m.frames_sent / mins, 1),
             "crops_sent": m.crops_sent,
             "audio_s": round(m.audio_s, 1),
-            "tool_calls": len(m.tool_calls),
+            "tool_calls": m.tool_calls,
             "usage": json.loads(json.dumps(m.usage.__dict__)),
             "cost_usd": round(m.usage.cost(self.backend.model), 5),
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,
-            "errors": m.errors[-5:],
+            "errors": list(m.errors),
         }

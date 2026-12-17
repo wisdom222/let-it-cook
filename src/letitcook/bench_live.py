@@ -355,6 +355,7 @@ class Bench:
             else:
                 await s.live_start(live_provider)
                 agent = s.live  # Keep this run's metrics even if the provider disconnects.
+                agent.trace = []  # Only the synthetic benchmark writes a detailed trace.
                 await asyncio.sleep(1.5)  # let the first frames reach the model
             stop = asyncio.Event()
             t0 = s.clock.now()
@@ -389,7 +390,7 @@ class Bench:
             if mode == "live":
                 summ = agent.summary()
                 r.frames_to_model = agent.metrics.frames_sent
-                r.model_calls = len(agent.metrics.tool_calls)
+                r.model_calls = agent.metrics.tool_calls
                 g = agent.resolver.grounder
                 r.grounder_calls = g.calls if g else 0
                 r.cost_usd = summ["cost_usd"]

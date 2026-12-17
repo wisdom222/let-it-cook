@@ -27,6 +27,7 @@ A local model on a remote endpoint still sends data off this Mac. Check the shar
 - `~/.letitcook/memory.json` contains opted-in preferences and recent requests. A preference added in Settings goes straight to that file and can be included in later requests. It does not start a task. Disabling memory stops recall. Use **Settings → Privacy** to delete individual entries or clear the file. Expired records stop matching and can remain on disk until replaced or deleted. Clearing memory leaves History and app notes intact.
 - `~/.letitcook/app-notes.json` holds app-specific notes. Downloaded speech weights live under `~/Library/Application Support/Let it Cook/models`. Source installations also store a local path in `brain.json`.
 - Memory and history use owner-only JSON files. They are readable by the Mac account and its backups. Consider FileVault. The memory feature does not archive screenshots or audio.
+- During Live, the service keeps up to 400 characters of each current caption and a small window of tool results for reconnect safety. It counts calls and retains the last five error messages. Ordinary Live sessions do not build a transcript archive. The developer's Live benchmark explicitly writes a trace of its fixture, including tool arguments and results.
 - The local process can write diagnostics under `~/Library/Logs/Let it Cook`. Session JSONL logs are off by default in the app service. CLI runs and explicit logging can save command text in `runs/` or a configured directory. Keep those files private.
 
 ## Boundaries

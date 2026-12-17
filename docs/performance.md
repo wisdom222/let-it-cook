@@ -146,6 +146,12 @@ A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty ro
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.
 
+### Long Live sessions
+
+A Python 3.12 probe fed 5,000 synthetic turns to the Live event handler. Each turn contained speech start and end, 12 user fragments, a final user transcript, 12 answer fragments and a completed turn. All 140,000 emitted events had the same combined SHA-256 digest before and after the change, including roles, final flags and text.
+
+With `tracemalloc` enabled after agent construction, the [earlier implementation](https://github.com/wisdom222/let-it-cook/commit/675be87d8084a2b92aa912abce154e0175f28b89) accumulated 80,000 trace entries. It retained 36,579,250 additional Python bytes after collection. With detailed tracing reserved for the benchmark, two runs retained under 1 KiB each and peaked at 8,463 bytes. This measures allocations during synthetic event processing. It excludes preallocated objects, audio and video, provider connections, model memory and the Mac client. The [regression test](../tests/test_live.py) checks long fragments, tool counts and the five-message error limit.
+
 ### Waking a paused planner
 
 Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), the recovery wait now listens for frame delivery even when it has a 100 ms fallback timer for Stop. In 50 paired trials a second synthetic frame was pushed after 1, 3, …, 99 ms on the same Python event loop. From just before `push` to the waiting coroutine receiving that frame, median / nearest-rank p95 were 50.7 / 102.2 ms upstream and 0.115 / 0.764 ms here. Scheduler load can affect either result. The measurement excludes capture, decoding, recognition, planning and input. Ordinary waits without a poll already used notifications. [Tests](../tests/test_frame_wait_budget.py) check both wake-up paths and the deadline.
