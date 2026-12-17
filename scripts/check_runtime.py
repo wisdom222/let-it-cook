@@ -12,7 +12,11 @@ def check_runtime():
     import letitcook
     import numpy as np
     import onnxruntime as ort
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from google.protobuf.timestamp_pb2 import Timestamp
     from letitcook.audio.local_speech import _wave
+    from letitcook.capture.gate import thumbnail
+    from letitcook.privacy import lit_outside_rects
     from onnxruntime.datasets import get_example
     from PIL import Image
 
@@ -34,8 +38,19 @@ def check_runtime():
         importlib.import_module(name)
     with httpx.Client(trust_env=False) as client:
         client.build_request("GET", "https://example.invalid")
+    key = Ed25519PrivateKey.generate()
+    key.public_key().verify(key.sign(b"check"), b"check")
+    stamp = Timestamp(seconds=123)
+    assert Timestamp.FromString(stamp.SerializeToString()) == stamp
+    image = Image.new("RGB", (64, 64))
+    image.paste("white", (16, 16, 48, 48))
     for fmt in ("JPEG", "PNG"):
-        Image.new("RGB", (16, 16)).save(io.BytesIO(), format=fmt)
+        buf = io.BytesIO()
+        image.save(buf, format=fmt)
+        with Image.open(buf) as decoded:
+            assert thumbnail(decoded).getextrema() == (0, 255)
+        if fmt == "JPEG":
+            assert lit_outside_rects(buf.getvalue(), [[16, 16, 32, 32]]) == 0
     # The optional speech stack is present in every image. Test extreme
     # samples, fractional midpoints, incomplete triples and an odd byte.
     pcm = np.array([1, 32767, 32767, 0, -32768, -32768, 3, -1, 0, 4, 5], np.int16)

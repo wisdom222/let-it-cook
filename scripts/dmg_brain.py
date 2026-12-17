@@ -333,6 +333,27 @@ def prune(py: Path) -> list[str]:
         for name in omitted:
             shutil.rmtree(site / name)
         (site / "isympy.py").unlink(missing_ok=True)
+    # This wheel loads JPEG and PNG through _imaging. Its optional AVIF,
+    # WebP, color, font and Tk extensions have separate native dependencies.
+    if (site / "pillow-13.0.0.dist-info").is_dir():
+        pil = site / "PIL"
+        for name in ("_avif", "_webp", "_imagingcms", "_imagingft", "_imagingtk"):
+            for ext in pil.glob(name + ".*.so"):
+                ext.unlink()
+                omitted.append("PIL." + name)
+        unused = (
+            "libavif.",
+            "libwebp",
+            "libsharpyuv.",
+            "liblcms2.",
+            "libfreetype.",
+            "libharfbuzz.",
+            "libpng16.",
+            "libbrotli",
+        )
+        for lib in (pil / ".dylibs").glob("*.dylib"):
+            if lib.name.startswith(unused):
+                lib.unlink()
     for cache in py.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
     return omitted
@@ -450,6 +471,7 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     }
     (brain / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(work, ignore_errors=True)  # manifest.json keeps what the pip report said
+    slim_libraries(brain)
     smoke(py)
     return brain
 
@@ -566,6 +588,21 @@ def macho_files(brain: Path) -> tuple[list[Path], list[Path]]:
             continue
         (exes if p.parent.name == "bin" else libs).append(p)
     return libs, exes
+
+
+def slim_libraries(brain: Path) -> None:
+    """Keep only Apple silicon and exported symbols in staged native libraries."""
+    libs, _ = macho_files(brain)
+    for path in libs:
+        with path.open("rb") as stream:
+            if stream.read(4) == b"\xca\xfe\xba\xbe":
+                subprocess.run(["lipo", path, "-thin", "arm64", "-output", path], check=True)
+    # strip invalidates wheel signatures. Sign before the staged interpreter
+    # loads the libraries for testing, ahead of the final release signature.
+    for command in (["strip", "-S", "-x"], codesign_args(None)):
+        result = subprocess.run([*command, *libs], capture_output=True, text=True)
+        if result.returncode:
+            raise SystemExit(f"error: {command[0]} failed on staged libraries:\n{result.stderr[-2000:]}")
 
 
 def brain_entitlements(adhoc: bool, out_dir: Path) -> Path:
