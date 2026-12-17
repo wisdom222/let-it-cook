@@ -574,15 +574,9 @@ class DrawBudget:
         self.turn_answers = 0
 
     def check(self, cmd, now: float) -> str | None:
-        """None when the line may go out (and it is counted), else why not."""
+        """Count attempts against rate limits. Only acknowledged lines change the board."""
         verb = base_verb(cmd.verb)
-        if verb == "clear":
-            self.kept.clear()
-            self.kept_anonymous = 0
-            return None
-        if verb == "erase":
-            if "id" in cmd.args:
-                self.kept.discard(cmd.args["id"])
+        if verb in ("clear", "erase"):
             return None
         self.times = [t for t in self.times if now - t < self.window_s]
         if self.turn_count >= self.per_turn:
@@ -591,16 +585,9 @@ class DrawBudget:
             return f"drawing too fast (at most {self.per_window} in {self.window_s:.0f} s)"
         if verb == "answer" and self.turn_answers >= self.answers_per_turn:
             return f"at most {self.answers_per_turn} answer cards per turn"
-        if cmd.args.get("keep"):
-            name = cmd.args.get("id")
-            if (name not in self.kept) and len(self.kept) + self.kept_anonymous >= self.max_kept:
+        if cmd.args.get("keep") and cmd.args.get("id") not in self.kept:
+            if len(self.kept) + self.kept_anonymous >= self.max_kept:
                 return f"at most {self.max_kept} kept drawings; erase or clear first"
-            if name:
-                self.kept.add(name)
-            else:
-                self.kept_anonymous += 1
-        elif cmd.args.get("id"):
-            self.kept.discard(cmd.args["id"])  # redrawn without keep: it fades now
         self.turn_count += 1
         self.turn_answers += verb == "answer"
         self.times.append(now)
@@ -611,15 +598,18 @@ class DrawBudget:
         self.kept.clear()
         self.kept_anonymous = 0
 
-    def release(self, cmd) -> None:
-        """A kept line counted by `check` never stayed on screen (the gate or
-        the client refused it): its kept slot is free again."""
-        if not cmd.args.get("keep") or base_verb(cmd.verb) in ("clear", "erase"):
-            return
-        if cmd.args.get("id"):
-            self.kept.discard(cmd.args["id"])
-        elif self.kept_anonymous:
-            self.kept_anonymous -= 1
+    def applied(self, cmd) -> None:
+        """The Mac accepted this line. The dispatcher waits for each reply in order."""
+        name = cmd.args.get("id")
+        if cmd.verb == "clear":
+            self.cleared()
+        elif name:
+            if cmd.args.get("keep"):
+                self.kept.add(name)
+            else:
+                self.kept.discard(name)  # erased or replaced by a fading mark
+        elif cmd.args.get("keep"):
+            self.kept_anonymous += 1
 
     def dismissed(self, ids: list[str]) -> None:
         """The user dismissed drawings (click, menu): named ones free their

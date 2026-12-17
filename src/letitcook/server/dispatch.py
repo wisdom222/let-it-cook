@@ -478,6 +478,7 @@ class SessionBrain(Brain):
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if not self._releasing and cmd.verb != "release" and self.frame_ready and not self.frame_ready(frame):
+            self._not_run(cmd)
             if assessment:
                 assessment.cancel()
             error = self.executor.s.held_message()
@@ -486,26 +487,20 @@ class SessionBrain(Brain):
             self.confirmed.append(f"{cmd.as_written} (error: {error})")
             self.killswitch.trigger("screen capture paused")
             return
-        if cmd.verb == "point" or self.refuses(cmd):
-            # Not sent to the client: the pointer lane returns lines, and each
-            # one comes back through this method (cmd id, gate, client ack).
-            # Guide mode refuses acting lines before they get a command id.
-            return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
+        await super()._dispatch(cmd, timing, frame, assessment, plan)
+
+    async def _dispatch_checked(self, cmd, timing, frame, assessment, plan):
         s = self.executor.s
-        if self._stopping():
-            self._not_run(cmd)
-            if assessment:
-                assessment.cancel()
-            return
-        if self.refuses_draw(cmd, timing, assessment):
-            return  # over a limit or not drawable on this client: no command id, the run goes on
-        if self.skips_past_stroke_limit(cmd, timing, assessment):
-            return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         preview = await self._begin_attempt(cmd, timing, frame)
         try:
-            await super()._dispatch(cmd, timing, frame, assessment, plan)
+            if self._stopping():
+                if assessment is not None:
+                    assessment.cancel()
+                self._skip_stopped(cmd, timing)
+            else:
+                await super()._dispatch_checked(cmd, timing, frame, assessment, plan)
         finally:
             cmd_id = timing.extra["cmd_id"]  # an AX recheck has its own attempt
             if preview and s.sent_cmd_id != cmd_id:

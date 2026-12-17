@@ -612,10 +612,12 @@ class Brain:
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _not_run(self, cmd: Command) -> None:
-        """A line that did not run (refused, skipped, denied or failed) was
-        planned at stream time as if it would: drop the focus it planned."""
+        """Discard the focus and mouse hold planned for a line that did not run."""
         if moves_focus(cmd):
             self._focus = None
+        if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
+            self._hold_points.pop(id(cmd), None)
+            self._planned_held.discard("mouse")
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -657,58 +659,32 @@ class Brain:
         self._log(f"{mode}_refused", line=cmd.raw)
         self._finish_timing(timing)
 
-    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
-        """Check a draw line once (capability and limits). True: refused here,
-        with feedback for the model; the run goes on (a drawing is not an action)."""
-        if cmd.verb not in draw.ALL_DRAW_VERBS:
-            return False
-        timing.extra["draw_checked"] = True
-        why = self._draw_refusal(cmd)
-        if why is None:
+    def _skip_drawing(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+        """Count limits once, in command order, before a preview or an action."""
+        if why := self._stroke_limit(cmd):
+            self._not_run(cmd)
+            timing.extra["stroke_limit"] = True
+            self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
+            if not self._stroke_capped:
+                self._stroke_capped = True
+                self.feedback.append(
+                    f"{cmd.as_written} and the rest of that turn were skipped: {why}. One turn draws at most "
+                    f"{MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke; "
+                    "look at the new screenshot and draw the rest now."
+                )
+                self.print(f"  SKIPPED {cmd.raw}: {why}")
+                self._log("stroke_limit", line=cmd.raw, reason=why)
+        elif cmd.verb in draw.ALL_DRAW_VERBS and (why := self._draw_refusal(cmd)):
+            self.confirmed.append(f"{cmd.as_written} (not drawn: {why})")
+            self.feedback.append(f"{cmd.as_written} not drawn: {why}")
+            self.print(f"  NOT DRAWN {cmd.raw}: {why}")
+            self._log("draw_refused", line=cmd.raw, reason=why)
+        else:
             return False
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
-        timing.extra["verdict"] = "deny"
-        timing.extra["soft"] = True
-        self.confirmed.append(f"{cmd.as_written} (not drawn: {why})")
-        self.feedback.append(f"{cmd.as_written} not drawn: {why}")
-        self.print(f"  NOT DRAWN {cmd.raw}: {why}")
-        self._log("draw_refused", line=cmd.raw, reason=why)
-        self._finish_timing(timing)
-        return True
-
-    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
-        """Count a line against this turn's mouse-drawing limits, once, in
-        command order. True: it went past a limit, or an earlier line did, so
-        it is skipped. A drawing is otherwise bounded only by the model's
-        reply, and the prompt's limit is only text. Not a denial: the run goes
-        on, and the model finishes the drawing on the next turn."""
-        timing.extra["stroke_checked"] = True
-        why = self._stroke_limit(cmd)
-        if why is None:
-            return False
-        first = not self._stroke_capped
-        self._stroke_capped = True
-        self._not_run(cmd)
-        if assessment is not None:
-            assessment.cancel()
-        if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            self._hold_points.pop(id(cmd), None)
-            self._planned_held.discard("mouse")  # the button never goes down
-        timing.dispatched_t = self.clock.now()
-        timing.extra["verdict"] = "deny"
-        timing.extra["soft"] = True
-        timing.extra["stroke_limit"] = True
-        self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
-        if first:
-            self.feedback.append(
-                f"{cmd.as_written} and the rest of that turn were skipped: {why}. One turn draws at most "
-                f"{MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke; "
-                "look at the new screenshot and draw the rest now."
-            )
-            self.print(f"  SKIPPED {cmd.raw}: {why}")
-            self._log("stroke_limit", line=cmd.raw, reason=why)
+        timing.extra.update(verdict="deny", soft=True)
         self._finish_timing(timing)
         return True
 
@@ -717,6 +693,8 @@ class Brain:
         Counts strokes (`drag`, `hold mouse`) and moves while the button is
         held. Once a line went past, every later line of the turn is skipped,
         except a release: letting go of what is held always runs."""
+        if not self._stroke_capped and cmd.verb not in ("drag", "hold", "move"):
+            return None
         held = self._held_at is not None or self.gate.mouse_held()
         if self._stroke_capped:
             if cmd.verb == "release" and (cmd.args.get("key") != "mouse" or held):
@@ -745,7 +723,7 @@ class Brain:
 
     def draw_event(self, kind: str, ids: list[str] | None = None, by: str = "user") -> None:
         """The client reported something about the drawings (`draw.event`)."""
-        if kind == "cleared":
+        if kind in ("cleared", "paused"):
             self.draw_budget.cleared()
         elif kind == "dismissed":
             self.draw_budget.dismissed(ids or [])
@@ -997,16 +975,12 @@ class Brain:
         the gate's held keys before this line's finalize."""
         timing.dispatched_t = self.clock.now()
         timing.extra["skipped"] = "interrupted"
-        if held is not None and held != self.gate.held:
-            # finalize counted a hold (or a release) that never reached the OS.
-            self.gate.held.clear()
-            self.gate.held.update(held)
-        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
-            self._turn_actions.pop()  # _repeats recorded a line that never ran
-        if cmd.verb in draw.ALL_DRAW_VERBS:
-            self.draw_budget.release(cmd)
-        if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            self._planned_held.discard("mouse")  # the button never went down
+        if held is not None:  # A stop during preview precedes both finalize and _repeats.
+            if held != self.gate.held:
+                self.gate.held.clear()
+                self.gate.held.update(held)
+            if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+                self._turn_actions.pop()
         self._not_run(cmd)
         self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
         self.print(f"  SKIPPED {cmd.raw}: stopped before it was sent")
@@ -1250,10 +1224,18 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
-        if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
+        if self._skip_drawing(cmd, timing, assessment):
             return
-        if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
+        if cmd.verb == "point":
+            self._showed = True
+            if assessment is not None:
+                assessment.cancel()  # each returned line comes back through dispatch
+            await self._point(cmd, timing, frame)
             return
+        await self._dispatch_checked(cmd, timing, frame, assessment, plan)
+
+    async def _dispatch_checked(self, cmd, timing, frame, assessment, plan):
+        """The Mac session can preview this line. Safety decisions still precede input."""
         if cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1273,11 +1255,6 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
-        if cmd.verb == "point":
-            if assessment is not None:
-                assessment.cancel()  # each line the pointer returns is gated on its own
-            await self._point(cmd, timing, frame)
-            return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -1338,7 +1315,7 @@ class Brain:
                 timing.extra["risk"] = round(verdict.risk, 3)
                 timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             if verdict.action == "deny" and not self._stopping():
-                await self._denied(cmd, timing, frame, verdict, mouse)
+                await self._denied(cmd, timing, frame, verdict)
                 return
 
             error = await self._refocus(cmd)
@@ -1369,6 +1346,8 @@ class Brain:
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)
+            if cmd.verb in draw.ALL_DRAW_VERBS:
+                self.draw_budget.applied(cmd)
         if mouse and res.error is None:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
@@ -1401,15 +1380,11 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
-            if cmd.verb in draw.ALL_DRAW_VERBS:
-                self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
-    async def _denied(self, cmd, timing, frame, verdict, mouse) -> None:
-        if cmd.verb in draw.ALL_DRAW_VERBS:
-            self.draw_budget.release(cmd)
+    async def _denied(self, cmd, timing, frame, verdict) -> None:
         timing.dispatched_t = self.clock.now()
         self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
         self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -1419,8 +1394,6 @@ class Brain:
         )
         if lets_go:
             await self._release_where_pressed(cmd, timing, frame)
-        elif mouse and cmd.verb == "hold":
-            self._planned_held.discard("mouse")  # the button never went down
         self._not_run(cmd)  # the planned focus never happened
         self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
 
@@ -1733,11 +1706,12 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
-                if self.killswitch.stopped or timing.extra.get("skipped"):
-                    continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
-                    self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
+                if cmd.verb not in MUTATING or self.killswitch.stopped or timing.extra.get("skipped"):
+                    continue
+                if timing.extra.get("verdict") not in ("allow", "confirm"):
+                    continue  # No action to time. A skipped stroke has no Mac command ID.
+                self._turn_mutated = True
+                if not self.cfg.dry_run:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
                     self._watchers.append(w)

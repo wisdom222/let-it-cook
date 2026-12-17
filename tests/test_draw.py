@@ -1,9 +1,8 @@
 """Drawing on screen: the draw grammar, its limits, the capability gate, soft
 failures, draw.event feedback and the answer card (docs/draw.md).
 
-No model calls, no OS input: the server runs on a unix socket (loopback TCP on
-Windows, ws_test_server.py), the planner is the scripted fake provider and the
-test plays a Mac client: only the Mac client draws so far.
+No model calls or OS input. Tests play a Mac client on a Unix socket with a
+scripted planner.
 """
 
 import asyncio
@@ -161,16 +160,19 @@ def test_grid_lines_are_scaled_like_clicks():
 
 
 # ----------------------------------------------------------------- limits
-class Now:
-    t = 0.0
+def accepted(budget, line, now=0):
+    assert budget.check(line, now) is None
+    budget.applied(line)
 
 
 def test_budget_per_turn_per_window_and_kept():
     b = draw.DrawBudget(per_turn=3, per_window=5, window_s=10, max_kept=2)
     lines = [cmd(f"box 1 1 5 5 @k{i} keep") for i in range(3)]
-    assert b.check(lines[0], 0) is None and b.check(lines[1], 0) is None
+    accepted(b, lines[0])
+    accepted(b, lines[1])
     assert "kept" in b.check(lines[2], 0)
-    assert b.check(cmd("erase @k0"), 0) is None and b.check(lines[2], 0) is None  # erase frees one
+    accepted(b, cmd("erase @k0"))
+    accepted(b, lines[2])
     assert "this turn" in b.check(cmd("box 1 1 5 5"), 0)
     b.new_turn()
     assert b.check(cmd("box 1 1 5 5"), 1) is None and b.check(cmd("box 1 1 5 5"), 1) is None
@@ -180,9 +182,8 @@ def test_budget_per_turn_per_window_and_kept():
     b.new_turn()
     assert b.check(cmd('answer "a"'), 30) is None and b.check(cmd('answer "b"'), 30) is None
     assert "answer cards" in b.check(cmd('answer "c"'), 30)
-    assert b.check(cmd("clear"), 30) is None and not b.kept
-    b.cleared()
-    assert b.kept_anonymous == 0
+    accepted(b, cmd("clear"), 30)
+    assert not b.kept and b.kept_anonymous == 0
 
 
 def test_legacy_lines_go_to_every_client():
@@ -242,14 +243,17 @@ def test_no_system_marks_and_no_invisible_colours():
 def test_kept_slots_free_when_dismissed_or_refused():
     b = draw.DrawBudget(max_kept=2)
     a, n = cmd("box 1 1 5 5 @a keep"), cmd("box 1 1 5 5 keep")
-    assert b.check(a, 0) is None and b.check(n, 0) is None
+    accepted(b, a)
+    accepted(b, n)
     assert "kept" in b.check(cmd("box 1 1 5 5 @c keep"), 0)
     b.dismissed(["a"])  # the user clicked @a away
-    assert b.check(cmd("box 1 1 5 5 @c keep"), 0) is None
-    b.release(n)  # the client refused the unnamed one (draw_secure_field)
-    assert b.kept_anonymous == 0 and b.check(cmd("box 1 1 5 5 @d keep"), 0) is None
-    b.release(cmd("box 1 1 5 5 @x"))  # not kept: nothing to free
-    assert b.kept == {"c", "d"}
+    accepted(b, cmd("box 1 1 5 5 @c keep"))
+    b.dismissed([])
+    assert b.check(n, 0) is None  # no acknowledgement, so no new kept mark
+    accepted(b, cmd("box 1 1 5 5 @d keep"))
+    assert b.kept == {"c", "d"} and not b.kept_anonymous
+    accepted(b, cmd("box 1 1 5 5 @c"))
+    assert b.kept == {"d"}
 
 
 def test_repeated_draw_feedback_is_dropped():
@@ -265,7 +269,7 @@ def test_repeated_draw_feedback_is_dropped():
         draw.feedback_line("moved", ["save"], "client"),
         draw.feedback_line("moved", ["send"], "client"),
     ]
-    b.draw_budget.check(cmd("box 1 1 5 5 @k keep"), 0)
+    accepted(b.draw_budget, cmd("box 1 1 5 5 @k keep"))
     Brain.draw_event(b, "dismissed", ["k"], "user")
     assert not b.draw_budget.kept
 

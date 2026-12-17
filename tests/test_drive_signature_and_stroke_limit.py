@@ -57,27 +57,15 @@ def test_no_signature_is_offered_as_a_place_to_draw():
     assert "signature box)" not in DRAW_IN_APP
 
 
-@pytest.mark.parametrize(
-    "platform",
-    [
-        "macos",
-    ],
-)
 @pytest.mark.parametrize("draw", [True, False])
-def test_the_acting_prompt_never_draws_a_signature_without_confirmation(platform, draw):
+def test_the_acting_prompt_never_draws_a_signature_without_confirmation(draw):
     prompt = system_prompt(app_client=True, draw=draw)
     assert "Never draw a signature or initials" in prompt
     assert "that signs for the user" in prompt
     assert "only after the user explicitly confirms" in prompt
 
 
-@pytest.mark.parametrize(
-    "platform",
-    [
-        "macos",
-    ],
-)
-def test_the_prompt_states_the_limits_the_code_enforces(platform):
+def test_the_prompt_states_the_limits_the_code_enforces():
     prompt = system_prompt(app_client=True)
     assert f"at most {MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke" in prompt
 
@@ -209,15 +197,26 @@ def test_in_the_app_a_skipped_stroke_gets_no_command_id_and_does_not_stop_the_ta
             sent.append(cmds[0]["line"])
             return {"ok": True}
 
+        async def drawing_changes(t, timeout, client_t=None):
+            return s.ring.push(Frame(b"drawn", 80, 60, s.clock.now()))
+
+        s.ring.wait_change_after = drawing_changes
         s.emit, s.request = emit, request
         lines = "".join(f"drag {2 + i} 5 {2 + i} 30\n" for i in range(MAX_STROKES_PER_TURN + 2))
+        lines += "box 1 1 5 5 @status keep\n"
         try:
             brain = s.brain(model=FakeProvider(script=[lines, 'done "drew it"\n']))
+            brain.cfg.draw = True
             result = await brain.run("draw lines")
-            return result, sent, brain
+            return result, sent, brain, events
         finally:
             await s.close()
 
-    result, sent, brain = asyncio.run(run())
+    result, sent, brain, events = asyncio.run(run())
     assert len([line for line in sent if line.startswith("drag")]) == MAX_STROKES_PER_TURN
+    assert not any(line.startswith("box") for line in sent)
+    assert events.count("computer.safety.started") == MAX_STROKES_PER_TURN + 1  # drags and done
+    assert not brain.draw_budget.kept and not brain.draw_budget.times
+    assert sum(t.app_response_t is not None for t in brain.timings) == MAX_STROKES_PER_TURN
+    assert not any(t.app_response_t for t in brain.timings if t.extra.get("stroke_limit"))
     assert result.status == "done" and not brain.killswitch.stopped

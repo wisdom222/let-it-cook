@@ -5,6 +5,8 @@ never reaches the client."""
 import asyncio
 import json
 
+import pytest
+
 from test_server import ack, client, send
 
 from letitcook.providers.fake import FakeProvider
@@ -72,12 +74,14 @@ def test_lines_without_a_point_send_no_target(monkeypatch):
     assert started and all("target" not in d and "frame_seq" not in d for d in started)
 
 
-def test_stopping_during_a_direct_preview_does_not_require_a_completed_line(tmp_path, monkeypatch):
+@pytest.mark.parametrize("line", ["click 4 6", "box 1 1 5 5 @status keep", "box 1 1 5 5 keep"])
+def test_stopping_during_a_direct_preview_does_not_require_a_completed_line(tmp_path, monkeypatch, line):
     from test_routines import app
 
     async def run():
         async with app(tmp_path, monkeypatch) as client:
             b = client.session.brain()
+            b.cfg.draw = True
             emit = client.session.emit
 
             async def interrupt(kind, **data):
@@ -86,10 +90,55 @@ def test_stopping_during_a_direct_preview_does_not_require_a_completed_line(tmp_
                 await emit(kind, **data)
 
             client.session.emit = interrupt
-            await b.raw(["click 4 6", 'type "next"'])
+            await b.raw([line, 'type "next"'])
             assert not client.lines
             assert len(client.data("computer.safety.started")) == 1
-            assert client.data("computer.safety.finished")[-1]["withdrawn"]
+            if line.startswith("click"):
+                assert client.data("computer.safety.finished")[-1]["withdrawn"]
+            else:
+                assert b.draw_budget.turn_count == 1
+                assert not b.draw_budget.kept and b.draw_budget.kept_anonymous == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["box 1 1 6 6 @old keep", "box 1 1 6 6 @old", "erase @old", "clear"])
+def test_failed_redraw_keeps_existing_marks(tmp_path, monkeypatch, line):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            b = client.session.brain()
+            b.cfg.draw = True
+            await b.raw(["box 1 1 5 5 @old keep", "box 1 1 5 5 keep"])
+            client.reply = {"ok": False, "error": "draw_secure_field"}
+            await b.raw([line])
+            assert client.lines[-1] == line
+            assert b.draw_budget.kept == {"old"} and b.draw_budget.kept_anonymous == 1
+            b.draw_event("paused")
+            assert not b.draw_budget.kept and b.draw_budget.kept_anonymous == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["click 4 6", "hold mouse"])
+def test_stop_in_preview_keeps_only_the_first_action(tmp_path, monkeypatch, line):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            b = client.session.brain(model=FakeProvider(script=[f"click 4 6\n{line}\nhold mouse\n"]))
+            emit = client.session.emit
+
+            async def interrupt(kind, **data):
+                if kind == "computer.safety.started" and client.lines:
+                    b.killswitch.trigger("Stop")
+                await emit(kind, **data)
+
+            client.session.emit = interrupt
+            await b.run("test")
+            assert client.lines == b._turn_actions == ["click 4 6"]
+            assert not b._hold_points and "mouse" not in b._planned_held
 
     asyncio.run(run())
 
