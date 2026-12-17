@@ -99,7 +99,7 @@ public final class CGEventPoster: EventPoster {
     private var downStrokes: [String: KeyStroke] = [:]
 
     public func post(_ e: OSEvent, to target: PostTarget) throws {
-        let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
+        lazy var point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
         switch e.kind {
         case .sleep:
             if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }

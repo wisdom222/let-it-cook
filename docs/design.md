@@ -13,6 +13,8 @@ A spoken request goes through a short sequence.
 
 Selection questions and source lookup have their own paths. A selection requires deliberate preview and submission. Only a plain answer is displayed, even when the text resembles a command. Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
 
+The input queue checks for a stop between drag steps, key presses and text chunks, and again before an Accessibility edit, press or app launch. A change of display or crop also interrupts a running action tied to a point or control. Cleanup releases keys and returns a drag to its starting point before lifting the button. An action already handed to macOS can still take effect. Check the target app before repeating an interrupted action.
+
 A still display can stop delivering idle frames. After a full heartbeat of silence, the client requests one fresh image from ScreenCaptureKit. In Private mode it can also request an image immediately after a verified write to a numbered field. A queued older frame cannot cancel that refresh. A newer complete frame wins and triggers an Accessibility read even if the change was too small for the pixel grid. Both paths keep the stream’s filter, crop, process binding and password masking. Changing the crop or filter, suspending the stream or stopping capture invalidates the pending image.
 
 ## Short speech on a Mac

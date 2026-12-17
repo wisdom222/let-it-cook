@@ -38,6 +38,30 @@ import Testing
         return ex
     }
 
+    @Test func aStopDuringAttributeQueriesPreventsSelectionAndTextChanges() throws {
+        let ex = executor(), input = Field(), range = input.range
+        var field = input.field(), stop = false
+        ex.interruption = { stop ? .moved : nil }
+        field.isSettable = { _ in stop = true; return true }
+        #expect(!ex.selectAll(field: field, pid: 42, planned: []) { _ in true }.ok)
+        #expect(input.range == range && ex.selectedAll == nil)
+        stop = false
+        let out = try #require(ex.axType("ignored", field: field, planned: []))
+        #expect(!out.ok && input.writes.isEmpty && ex.postedCount == 0)
+    }
+
+    @Test func aStopDuringWriteVerificationSkipsFurtherPolling() throws {
+        let ex = executor(), input = Field()
+        var field = input.field()
+        field.set = { _, _ in true }
+        ex.axTypeSettleTimeout = 1
+        ex.interruption = { input.reads >= 2 ? .moved : nil }
+        var sleeps = 0
+        ex.axTypeSleep = { _ in sleeps += 1 }
+        let out = try #require(ex.axType("pending", field: field, planned: []))
+        #expect(!out.ok && input.reads == 2 && sleeps == 0 && ex.postedCount == 0)
+    }
+
     @Test func onlyAnExactSelectAllWithoutHeldInputMatches() {
         var held = HeldState()
         #expect(Executor.isSelectAll(["cmd", "a"], held: held))

@@ -307,6 +307,79 @@ import Testing
         #expect(s.executor.postedCount == 0)
     }
 
+    @MainActor @Test(arguments: [true, false]) func interruptAnActiveDrag(takeover: Bool) async throws {
+        final class Drag: EventPoster {
+            let recording = RecordingPoster()
+            let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+            func post(_ event: OSEvent, to target: PostTarget) throws {
+                try recording.post(event, to: target)
+                if event.kind == .sleep && event.ms == 50 {
+                    started.signal()
+                    _ = resume.wait(timeout: .now() + 2)
+                }
+            }
+        }
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        let drag = Drag(), s = ClientSession(config: cfg, poster: drag)
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: 0, changedRect: nil)
+        var result: ExecOutcome?, nack: InputNack?
+        s.connection.sentTap = { if $0.type == EventType.inputNack { nack = try? $0.payload(InputNack.self) } }
+        s.events.commandDone = { _, out in result = out }
+        s.queue = [WireCommand(cmdID: "drag", line: "drag 10 10 300 300", frameSeq: 1, mode: "drive")]
+        s.pump()
+        var started = false
+        await waitUntil { started = drag.started.wait(timeout: .now()) == .success; return started }
+        try #require(started)
+        if takeover {
+            let resume = drag.resume
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { resume.signal() }
+            s.userInput(.interrupt)
+            #expect(nack == InputNack(scope: .userInput, cmdIDs: ["drag"], released: ["mouse_left"]))
+            #expect(result == nil)
+        } else {
+            s.latest?.display.x += 100
+            s.latest?.display.x -= 100
+            drag.resume.signal()
+            await waitUntil { result != nil }
+            #expect(result?.error == "action_unverified" && nack == nil)
+        }
+        let events = drag.recording.log.map(\.0)
+        #expect(events.map(\.kind) == [.mouseMove, .mouseDown, .sleep, .mouseDrag, .mouseUp])
+        #expect(events.suffix(2).allSatisfy { $0.x == events.first?.x && $0.y == events.first?.y })
+        #expect(!s.inputUnfinished && s.executor.pressedAt == nil)
+
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Listening")]))
+        result = nil
+        s.queue = [WireCommand(cmdID: "next", line: "press tab", frameSeq: nil, mode: "drive")]
+        s.pump()
+        await waitUntil { result != nil }
+        #expect(result?.ok == true && drag.recording.log.suffix(2).map(\.0.kind) == [.keyDown, .keyUp])
+    }
+
+    @MainActor @Test func stopWhileResolvingAnAppPreventsTheLaunch() throws {
+        var cfg = SessionConfig()
+        cfg.captureEnabled = false
+        let s = ClientSession(config: cfg)
+        let resolving = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        var launches = 0
+        s.executor.resolveOpen = { _ in
+            resolving.signal()
+            _ = gate.wait(timeout: .now() + 2)
+            return .app(path: "/tmp/FixtureApp.app")
+        }
+        s.executor.performOpen = { _, _ in launches += 1; return "stub" }
+        s.queue = [WireCommand(cmdID: "open", line: "open \"FixtureApp\"", frameSeq: nil, mode: "background")]
+        s.pump()
+        try #require(resolving.wait(timeout: .now() + 2) == .success)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { gate.signal() }
+        s.userStop()
+        #expect(launches == 0 && !s.inputUnfinished)
+    }
+
     /// Every stop path drops a click still waiting on the executor queue, not
     /// only the Stop button: Esc twice, a takeover with the mouse or keyboard,
     /// and a spoken "stop" (the brain answers it with the Paused label).

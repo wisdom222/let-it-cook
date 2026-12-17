@@ -131,6 +131,42 @@ import Testing
         #expect(!typed.isEmpty && typed.count < long.count && long.hasPrefix(typed))
     }
 
+    @Test func interruptedInputReleasesOnlyWhatWasPressed() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, poster: poster)
+        let m = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        e.interruption = { poster.log.last?.0.kind == .mouseDrag ? .moved : nil }
+        let drag = e.execute(line("drag 10 10 300 300"), mapping: m)
+        #expect(!drag.ok && drag.error == "action_unverified" && e.held.isEmpty && e.pressedAt == nil)
+        let events = poster.log.map(\.0)
+        #expect(events.map(\.kind) == [.mouseMove, .mouseDown, .sleep, .mouseDrag, .mouseDrag, .mouseUp])
+        let down = m.toGlobal(10, 10)
+        #expect(events.suffix(2).allSatisfy { $0.x == down.x && $0.y == down.y })
+        #expect(e.lastPoint == CGPoint(x: down.x, y: down.y))
+
+        let (keys, record) = privateDrive(front: { 42 })
+        keys.interruption = { !record.log.isEmpty ? .moved : nil }
+        #expect(!keys.execute(line("press cmd+shift+t"), mapping: nil).ok)
+        #expect(keys.held.isEmpty && record.log.map(\.0.kind) == [.keyDown, .keyUp])
+        #expect(record.log.allSatisfy { $0.0.key == "cmd" && $0.1 == .process(42) })
+        record.clear()
+        #expect(!keys.execute(.type(text: String(repeating: "海", count: 80)), mapping: nil).ok)
+        #expect(record.log.count == 1 && record.log.first?.0.kind == .unicode)
+    }
+
+    @Test func interruptionEndsTheActivationWaitAndPreventsAXActions() {
+        let e = Executor(mode: .drive, poster: RecordingPoster())
+        var checks = 0, presses = 0
+        e.frontmostPID = { checks += 1; return nil }
+        e.interruption = { checks > 0 ? .moved : nil }
+        #expect(!e.waitFrontmost(42) && checks == 1)
+        func press() -> Bool { presses += 1; return true }
+        #expect(!e.axAction(press(), observed: [:]).ok && presses == 0)
+        let out = e.typeIntoElement("hello", pid: 42, mapping: nil, focus: { false }, axOnly: true,
+                                    matchesFocus: { true }, axInsert: { nil }, clickCenter: { .staleTarget })
+        #expect(out.error == "action_unverified" && e.postedCount == 0)
+    }
+
     @Test func privateDriveReleasesHeldKeysWhenTheTargetLeaves() {
         // cmd goes down while the target is in front; before the next key it is not.
         var checks = 0

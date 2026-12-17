@@ -153,9 +153,7 @@ public final class ClientSession {
     }
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
-    /// Changes on every stop. A command checks it on the executor queue right
-    /// before it runs, and `halt` changes it before it waits on that queue,
-    /// so a command still queued when the user stops never posts input.
+    /// Stop invalidates queued and running input before waiting for releases.
     private var generation: UUID {
         get { generationLock.withLock { _generation } }
         set { generationLock.withLock { _generation = newValue } }
@@ -234,12 +232,16 @@ public final class ClientSession {
         return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
     }
 
-    public init(config: SessionConfig, overlay: OverlayController? = nil) {
+    public convenience init(config: SessionConfig, overlay: OverlayController? = nil) {
+        self.init(config: config, overlay: overlay, poster: nil)
+    }
+
+    init(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster?) {
         self.config = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
-        executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
+        executor = Executor(mode: config.mode, targetApp: config.targetApp, poster: poster, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
@@ -1384,11 +1386,18 @@ public final class ClientSession {
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
         }
-        let revision = geometry
+        let revision = geometry, positioned = entry != nil || target != nil
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
+            backend.interruption = { [unowned self] in
+                self.generationLock.withLock {
+                    if self._generation != ticket { return .stopping }
+                    return positioned && self.geometry != revision ? .moved : nil
+                }
+            }
+            defer { backend.interruption = { nil } }
             let out: ExecOutcome
-            if (entry != nil || target != nil) && self.generationLock.withLock({ self.geometry != revision }) {
+            if backend.interrupted {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
@@ -1461,6 +1470,7 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        generation = UUID()
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
@@ -1470,7 +1480,6 @@ public final class ClientSession {
         if scope == .escape { events.stopMicrophone(); escapePressed() }
         inFlight = nil
         busy = false
-        generation = UUID()
         let released = work.sync {
             simulation.releaseAll()
             return executor.releaseAll()

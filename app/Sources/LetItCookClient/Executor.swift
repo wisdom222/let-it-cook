@@ -6,6 +6,7 @@ import LetItCookCore
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
     static let staleTarget = ExecOutcome(ok: false, error: "stale_target", via: "none")
+    static let interrupted = ExecOutcome(ok: false, error: "action_unverified", via: "none")
     public var ok: Bool
     public var error: String?
     /// How it was done: "ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events",
@@ -60,6 +61,10 @@ public final class Executor {
     public var targetApp: String?
     public let poster: EventPoster
     public let clock: SessionClock
+    /// Scoped to one command on the serial input queue. Releases bypass it.
+    enum Interruption { case stopping, moved }
+    var interruption: () -> Interruption? = { nil }
+    var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
     /// button went down (global points). A stop lets go there, not over
@@ -374,6 +379,7 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
+                guard !interrupted else { throw RefusedKeys(message: "action_unverified") }
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
@@ -393,7 +399,8 @@ public final class Executor {
                 if let at { lastPoint = at }
             }
         } catch {
-            releaseAll()
+            // A stop already queues releaseAll and reports its keys to the service.
+            if interruption() != .stopping { releaseAll() }
             throw error
         }
     }
@@ -470,6 +477,7 @@ public final class Executor {
     func axAction(_ perform: @autoclosure () -> Bool, observed: @autoclosure () -> [String: String],
                   via: String = "ax-press", planned: [OSEvent] = [], cursor: CGPoint? = nil,
                   failure: String = "action_unverified") -> ExecOutcome {
+        guard !interrupted else { return .interrupted }
         let t = clock.now()
         guard perform() else { return ExecOutcome(ok: false, error: failure, via: "none") }
         return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed(), planned: planned, cursor: cursor)
@@ -481,6 +489,7 @@ public final class Executor {
         for _ in 0..<4 {
             guard let n = node else { break }
             if n.isText {
+                guard !interrupted else { return .interrupted }
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 var obs = n.summary
@@ -553,7 +562,7 @@ public final class Executor {
             return .staleTarget
         }
         let range = NSRange(location: 0, length: value.utf16.count)
-        guard field.isSettable(kAXSelectedTextRangeAttribute), field.setRange(range), field.readRange() == range else {
+        guard field.isSettable(kAXSelectedTextRangeAttribute), !interrupted, field.setRange(range), field.readRange() == range else {
             return ExecOutcome(ok: false, error: "selection_unverified", via: "none")
         }
         selectedAll = SelectedAll(pid: pid, field: field, matchesFocus: matchesFocus, range: range, valueHash: value.hashValue)
@@ -589,6 +598,7 @@ public final class Executor {
             guard !field.isSecure else { return nil }
             guard let before, field.readValue() == before else { return .staleTarget }
         }
+        guard !interrupted else { return .interrupted }
         let t = clock.now()
         if field.set(attr, insert ? text : expected) {
             let result = ExecOutcome(ok: true, via: insert ? "ax-insert" : "ax-value", postedAt: t, planned: planned)
@@ -596,6 +606,7 @@ public final class Executor {
             lazy var normalized = Self.normalizeAXText(expected)
             let polls = max(0, Int((axTypeSettleTimeout * 100).rounded()))
             for attempt in 0...polls {
+                guard !interrupted else { return .interrupted }
                 if attempt > 0 { axTypeSleep(10_000) }
                 guard let after = field.readValue() else { continue }
                 if after == expected { return result }
@@ -660,39 +671,35 @@ public final class Executor {
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
-    public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
+    public lazy var performOpen: (OpenTarget, Bool) -> String? = { [weak self] target, activate in
+        guard let self else { return "open_failed" }
         let ws = NSWorkspace.shared
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        let finish: (NSRunningApplication?, Error?) -> Void = { _, error in
+            failed = error != nil
+            done.signal()
+        }
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open([url], withApplicationAt: browser, configuration: cfg, completionHandler: finish)
             } else {
-                ws.open(url, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open(url, configuration: cfg, completionHandler: finish)
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg, completionHandler: finish)
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
-            guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder"), !self.interrupted else { return "open_failed" }
+            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg, completionHandler: finish)
         }
-        if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
+        let deadline = DispatchTime.now() + 5
+        while done.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+            if self.interrupted || .now() >= deadline { return "open_timeout" }
+        }
         return failed ? "open_failed" : nil
     }
 
@@ -751,6 +758,7 @@ public final class Executor {
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
+        guard !interrupted else { return .interrupted }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         // Background opens without bringing the app forward, so nothing says
@@ -857,10 +865,11 @@ public final class Executor {
         let t = clock.now()
 
         func focus() -> Bool {
-            node.set(kAXFocusedAttribute, kCFBooleanTrue)
+            !interrupted && node.set(kAXFocusedAttribute, kCFBooleanTrue)
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func clickCenter() -> ExecOutcome {
+            guard !interrupted else { return .interrupted }
             if axOnly { return Self.axFocusFailed }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
@@ -921,6 +930,7 @@ public final class Executor {
                          matchesFocus: () -> Bool?, axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         var clicked = false
         if !focus() {
+            guard !interrupted else { return .interrupted }
             if axOnly { return Self.axFocusFailed }
             let c = clickCenter()
             guard c.ok else { return c }
@@ -950,12 +960,13 @@ public final class Executor {
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {
-        let deadline = Date().addingTimeInterval(frontmostWait)
-        while true {
+        let deadline = clock.now() + frontmostWait
+        while !interrupted {
             if frontmostPID() == pid { return true }
-            if !(Date() < deadline) { return false }
+            guard clock.now() < deadline else { break }
             usleep(20_000)
         }
+        return false
     }
 
     // MARK: - Stop
@@ -970,6 +981,7 @@ public final class Executor {
         // Esc twice, a takeover, a closed connection or a crash: the button
         // goes back to where it went down before it is let go.
         let evs = EventPlanner.releaseAll(&held, at: pressedAt.map { (x: Double($0.x), y: Double($0.y)) })
+        if let pressedAt { lastPoint = pressedAt }
         pressedAt = nil
         switch mode {
         case .dryRun, .guide: break
