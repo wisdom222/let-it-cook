@@ -130,6 +130,62 @@ def test_exact_match_flows_through_gate_and_carries_table(monkeypatch, request_t
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("when", ["input", "task", "dispatch"])
+@pytest.mark.parametrize("update", ["unchanged", "replaced", "reused_id", "moved", "held", "missing"])
+def test_named_action_waits_only_for_its_own_controls(tmp_path, monkeypatch, when, update):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            original, emit = s.elements.latest, s.emit
+            pending = False
+
+            def advance():
+                nonlocal pending
+                pending = True
+                frame = s.ring.newest()
+                s.media(HEADER.pack(1, 0.2, frame.seq + 1) + frame.jpeg)
+                if update == "moved":
+                    s.ring.newest().meta["display"] = 99
+                assert s.current_table() is None
+
+            async def inject(kind, **data):
+                if not pending and (
+                    (when == "task" and kind == "task.updated")
+                    or (when == "dispatch" and kind == "computer.label.updated" and data["label"] == "Working")
+                ):
+                    advance()
+                await emit(kind, **data)
+
+            s.emit = inject
+            if when == "input":
+                advance()
+            # The socket reader must return to process the AX update.
+            await sim.receive("input.text.append", text="Click the Search button")
+            async with asyncio.timeout(1):
+                await asyncio.sleep(0)
+                while not pending and not s.job.done():
+                    await asyncio.sleep(0)
+                assert pending and not sim.lines
+                if update == "held":
+                    s.note_frames_held("paused")
+                    s.note_frames_held(None)
+                if update in ("replaced", "reused_id"):
+                    sim.frame(FIELD, SEARCH)
+                    if update == "reused_id":
+                        s.elements.latest.table = original.table
+                elif update != "missing":
+                    s.elements.receive(
+                        dict(table=original.table, frame_seq=s.ring.seq, frame=[128, 96], unchanged=True)
+                    )
+                await s.job
+            assert sim.lines == (["press #2"] if update == "unchanged" else [])
+            assert sim.data("task.updated")[-1]["state"] == ("done" if sim.lines else "stopped")
+
+    asyncio.run(run())
+
+
 def test_point_maps_into_current_image_and_is_not_reused(monkeypatch):
     seen = []
 

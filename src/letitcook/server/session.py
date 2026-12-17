@@ -624,9 +624,10 @@ class Session:
             mode, target = self.mode, self.target_app
             generation = self.ring.generation
             front = self.state.get("frontmost_app")
-            table = self.current_table()
+            table = await self.synced_table() if target else None
+            layout = self.table_layout(table)
             intent = instant.named(text, table) if target else None
-            if target and not intent:
+            if self.guard_tripped() or self.stopping or (target and not intent):
                 raise instant.InstantError("Check the search field and button.")
             if (not target and not front) or (mode == "drive" and target and front != target):
                 raise instant.InstantError("Switch to the search app first.")
@@ -640,8 +641,7 @@ class Session:
                 reply = intent and await self.confirm(f"Search for “{term}”")
             if reply is not True:
                 raise instant.InstantError("Search canceled.")
-            if target and not self.current_table() and (frame := self.ring.newest()):
-                await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
+            current = await self.synced_table() if target else None
             if (
                 self.stopping
                 or self.guard_tripped()
@@ -649,7 +649,8 @@ class Session:
                 or generation != self.ring.generation
                 or self.mode != mode
                 or self.target_app != target
-                or (target and self.current_table() is not table)
+                or current is not table
+                or self.table_layout(current) != layout
                 or ((not target or mode == "drive") and self.state.get("frontmost_app") != front)
             ):
                 raise instant.InstantError("The search target changed. Try again.")
@@ -715,19 +716,6 @@ class Session:
                 review = instant.spoken_search(text)
                 if review:
                     term, text = review
-            # The image may precede its AX table. Only the transcription
-            # task can wait here (the socket reader must keep ingesting AX).
-            # An older table may justify a short wait, never an action.
-            frame, table = self.ring.newest(), self.elements.latest
-            if (
-                self.target_app
-                and frame
-                and table
-                and table.frame_seq < frame.seq
-                and not self.frame_hold(frame)
-                and instant.named(text, table)
-            ):
-                await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
             if not self.guard_tripped():
                 if review:
                     text, intent = await self.review_search(term, text)
@@ -792,27 +780,26 @@ class Session:
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
                 ):
                     raise ValueError("invalid frame metadata")
-                for f in self.ring.latest(self.cfg.ring_size):
-                    if f.seq == d["seq"]:
-                        f.meta.update(
-                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
-                        )
-                        # When the pixels were captured (client clock). Only a
-                        # real time at or before the frame's own `ts` counts:
-                        # _settle trusts it to place the frame after an input.
-                        cap = d.get("captured")
-                        ts = f.meta.get("client_ts")
-                        if (
-                            isinstance(cap, (int, float))
-                            and not isinstance(cap, bool)
-                            and math.isfinite(cap)
-                            and isinstance(ts, (int, float))
-                            and cap <= ts
-                        ):
-                            f.meta["captured"] = float(cap)
-                        # The JPEG comes first: until this arrives, _settle
-                        # cannot tell whether the frame says when it was captured.
-                        f.meta["meta_received"] = True
+                if f := self.ring.get(d["seq"]):
+                    f.meta.update(
+                        {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
+                    )
+                    # When the pixels were captured (client clock). Only a
+                    # real time at or before the frame's own `ts` counts:
+                    # _settle trusts it to place the frame after an input.
+                    cap = d.get("captured")
+                    ts = f.meta.get("client_ts")
+                    if (
+                        isinstance(cap, (int, float))
+                        and not isinstance(cap, bool)
+                        and math.isfinite(cap)
+                        and isinstance(ts, (int, float))
+                        and cap <= ts
+                    ):
+                        f.meta["captured"] = float(cap)
+                    # The JPEG comes first: until this arrives, _settle
+                    # cannot tell whether the frame says when it was captured.
+                    f.meta["meta_received"] = True
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -1280,7 +1267,8 @@ class Session:
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
                 if not intent and (mode or self.mode) != "guide":
-                    intent = instant.named(text, self.current_table())
+                    # Match a candidate without blocking the socket that delivers its AX update.
+                    intent = instant.named(text, self.current_table(pending=True))
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user, point=point)
         if not routine and user and (mode or self.mode) in ("background", "drive") and is_repeat(text):
@@ -1483,12 +1471,26 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def current_table(self):
+    def current_table(self, *, pending=False):
+        """An older table can identify a candidate only. A command needs the exact frame."""
         frame = self.ring.newest()
         if not frame or not self.frame_ready(frame) or self.clock.now() - frame.t > 1.5:
             return None
         table = self.elements.for_frame(frame.width, frame.height)
-        return table if table and table.frame_seq == frame.seq else None
+        if table and (table.frame_seq == frame.seq or pending and table.frame_seq < frame.seq):
+            return table
+        return None
+
+    async def synced_table(self, timeout=0.12):
+        """Only task workers can wait for AX. Always recheck the newest frame after yielding."""
+        frame, table = self.ring.newest(), self.elements.latest
+        if frame and table and table.frame_seq < frame.seq and self.frame_ready(frame):
+            await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=timeout)
+        return self.current_table()
+
+    def table_layout(self, table):
+        frame = self.ring.get(table.frame_seq) if table else None
+        return frame.layout if frame else None
 
     async def after_typing(self, previous, frame):
         """A heartbeat may arrive before the field update, or during its AX read."""
@@ -1497,11 +1499,9 @@ class Session:
                 updated = await self.elements.next_table(previous)
                 if updated.frame_seq <= frame.seq:
                     return None
+                table = await self.synced_table(timeout=0.3)
                 latest = self.ring.newest()
-                if latest and latest.seq > updated.frame_seq:
-                    await self.elements.wait_for(latest.seq, latest.width, latest.height)
-                latest = self.ring.newest()
-                return self.current_table() if latest and latest.layout == frame.layout else None
+                return table if latest and latest.layout == frame.layout else None
         except TimeoutError:
             return None
 
@@ -1522,10 +1522,12 @@ class Session:
         t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
         target = self.scroll_target() if user and intent.kind in ("scroll", "repeat") else None
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target))
+        bound = self.elements.latest if intent.table else None
+        binding = bound, self.table_layout(bound)
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target, binding))
         return self.describe(t)
 
-    async def run_instant(self, t, intent, decider=None, point=None, target=None):
+    async def run_instant(self, t, intent, decider, point, target, binding):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1546,18 +1548,23 @@ class Session:
                         raise instant.InstantError("Scroll target changed. Please say the direction again.")
                     b.executor.scroll_target = target  # recheck after any safety decision
                 reading = intent.kind == "read"
-                if reading and not self.current_table():
-                    await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.12)
+                if reading or intent.table:
+                    table = await self.synced_table()
                     frame = self.ring.newest() or frame
                 px = instant.pointer_in_frame(point["x"], point["y"], frame, self.displays) if point else None
                 lines = [] if reading else instant.plan(intent, frame.width, frame.height, px)
                 if intent.table:
-                    table = self.current_table()
-                    if not table or table.table != intent.table or instant.named(t.title, table) != intent:
+                    bound, layout = binding
+                    if (
+                        not table
+                        or table is not bound
+                        or frame.layout != layout
+                        or instant.named(t.title, table) != intent
+                    ):
                         raise instant.InstantError("The target changed. Please point or ask again.")
                     b.executor.bound_table = table
                 if reading:
-                    value = instant.read_value(intent.text, self.current_table(), px)
+                    value = instant.read_value(intent.text, table, px)
                     if not value or self.guard_tripped() or self.stopping:
                         raise instant.InstantError("No unique readable label. Point at one in the shared app.")
                     await self.emit("say", text=value)

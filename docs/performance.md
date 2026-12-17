@@ -199,6 +199,12 @@ We repeated the same verified search against [7623218](https://github.com/wisdom
 
 All 384 searches passed read-back. A stream frame captured before the snapshot request could arrive late, cancel the snapshot and cost another 250 ms at 4 fps. Preserving the refresh reduced long waits near that boundary. The variable-delay set showed no clear speedup. The final version also lets a due heartbeat proceed while a snapshot is outstanding. In its 64 boundary trials, one write-to-press interval exceeded 170 ms, including 179 ms in an Accessibility read.
 
+#### A button request between a frame and its control list
+
+A Mac client sent “Click the Search button” as soon as it sent each frame, before reading the new Accessibility table. The client used Private Background mode, a 350 ms heartbeat and the project's FixtureApp. A warm-up press set the result label to a stable value. We alternated the service from [be42df0](https://github.com/wisdom222/let-it-cook/commit/be42df09fdd3255f2f3ccacc17f23e690f0dbd30) and the revised service in A–B–B–A order with 24 requests per block. Neither service could call a planner.
+
+All 96 requests arrived in that gap. The earlier service requested a planner 48 times. The revised one completed all 48 requests with one native button acknowledgement each, with median latency of 22.5 ms and p95 of 35 ms from sending text to task completion. A separate 12-request trial without warm-up completed 11 actions. It stopped once when the first press changed the result label. A task can wait up to 120 ms for a pending control list, then requires the same table and layout. These trials measure direct execution during a timing conflict. They exclude transcription and cannot measure what a planner would have accomplished.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.

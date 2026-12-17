@@ -269,16 +269,17 @@ class WireSink(Executor):
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
+        bound = self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS
+        table = await s.synced_table() if bound and not self.stopping() else None
         if self.stopping():
-            # A stop or interrupt landed while the label went out: post nothing.
+            # The label or the AX check could have yielded to a stop.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame):
             return ExecResult(cmd, error=s.held_message())
         # The label can yield long enough for a new display or crop to arrive.
         latest = s.ring.newest()
-        if self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS:
-            if latest is None or latest.layout != frame.layout or s.current_table() is not self.bound_table:
-                return ExecResult(cmd, error="stale_target")
+        if bound and (latest is None or latest.layout != frame.layout or table is not self.bound_table):
+            return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()) or (
             self.scroll_target is not None and self.scroll_target != s.scroll_target()
         ):

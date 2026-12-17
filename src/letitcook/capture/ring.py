@@ -93,6 +93,10 @@ class FrameRing:
         with self._lock:
             return self._frames[-1] if self._frames else None
 
+    def get(self, seq: int) -> Frame | None:
+        with self._lock:
+            return next((f for f in reversed(self._frames) if f.seq == seq), None)
+
     def mark(self) -> tuple[int, int]:
         """Read the sequence and change count from the same push."""
         with self._lock:
