@@ -108,7 +108,7 @@ class Step:
         if len(matches) != 1:
             return None
         n, el = matches[0]
-        if el["role"] != self.role or el.get("enabled") is False or element_dialog(el):
+        if el["role"] != self.role or el.get("enabled") is False or element_dialog(el) or el.get("inexact"):
             return None
         line = f"{self.action} #{n}"
         if self.action == "type":
@@ -171,7 +171,7 @@ class Recording:
             except ValueError:
                 self.eligible = False
                 return
-        if not el or el["role"] not in ACTIONABLE or not element_name(el) or element_dialog(el):
+        if not el or el["role"] not in ACTIONABLE or not element_name(el) or element_dialog(el) or el.get("inexact"):
             self.steps.append(Step("plan"))  # never reuse bare coordinates or key sequences
         else:
             self.steps.append(Step(action, el["role"], element_name(el), word))

@@ -70,6 +70,21 @@ import Testing
         #expect(AXNode.rect(layout("AXButton", x: .nan)[kAXPositionAttribute], info[kAXSizeAttribute]) == nil)
     }
 
+    @Test func clippedBoundsAndShortenedValuesAreNotExactMatches() throws {
+        let text = String(repeating: "好", count: 120)
+        for (x, value, help, expected) in [
+            (-64.0, text, "", false), (-63, text, "", true),
+            (-80, text + "。", "", true), (-80, text, text + "。", true)
+        ] {
+            var info = layout("AXStaticText", x: x)
+            info[kAXValueAttribute] = value as NSString
+            info[kAXHelpAttribute] = help as NSString
+            let item = try #require(ElementReader.Control({ _ in info }, mapping: map))
+            #expect(item.box != nil && item.value == text)
+            #expect(item.inexact == expected)
+        }
+    }
+
     @Test func onlyTheVisibleTableRequestsAValueAndARecheckDoesNotWalkDescendants() throws {
         for x in [-40.0, 10] {
             let info = layout("AXTextField", "AXSearchField", x: x)

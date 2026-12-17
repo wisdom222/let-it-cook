@@ -153,6 +153,8 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
+            if el.get("inexact"):
+                line += " (verify on screen)"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")
@@ -200,13 +202,17 @@ def parse_table(data: dict) -> ElementTable:
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
+        # Clean text still informs safety checks, but cannot prove an exact match.
+        if e.get("inexact") or e["role"] != el["role"]:
+            el["inexact"] = True
         for k in TEXT_KEYS:
-            v = _clean_text(e.get(k))
+            if (raw := e.get(k)) is None:
+                continue
+            v = _clean_text(raw)
             if v:
                 el[k] = v
-        # A sanitized display string cannot prove the field contains the exact query.
-        if role in ("AXSearchField", "AXTextField") and (e.get("value") or "") != el.get("value", ""):
-            el["inexact"] = True
+            if raw != (v or ""):
+                el["inexact"] = True
         if e.get("enabled") is False:
             el["enabled"] = False
         if e.get("layer") in LAYERS:

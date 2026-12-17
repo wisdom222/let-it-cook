@@ -107,7 +107,7 @@ public enum AXSearch {
                                              id: id.nilIfEmpty, value: value.nilIfEmpty,
                                              x: box.x, y: box.y, w: box.w, h: box.h,
                                              help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                             dialog: dialog.nilIfEmpty, layer: layer)
+                                             dialog: dialog.nilIfEmpty, layer: layer, inexact: control.inexact ? true : nil)
                     out.append(row(n, info, control, f))
                 }
             }

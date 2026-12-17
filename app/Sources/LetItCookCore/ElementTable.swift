@@ -133,6 +133,7 @@ public struct ElementTableStore<Ref> {
               field.info.value?.isEmpty == false else { return nil }
         for (n, row) in [(search.field, field), (search.button, button)] {
             guard let original = lookup(table: search.table, n: n),
+                  original.info.inexact != true, row.info.inexact != true,
                   original.snapshot == row.snapshot, sameRef(original.ref, row.ref) else { return nil }
         }
         return field

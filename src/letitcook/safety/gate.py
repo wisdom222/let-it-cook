@@ -913,7 +913,7 @@ class SafetyGate:
     @staticmethod
     def fast_field(el: object) -> bool:
         """An ordinary named text field the fast path may act on."""
-        if not isinstance(el, dict):
+        if not isinstance(el, dict) or el.get("inexact"):
             return False
         role = str(el.get("role") or "")
         if role not in FAST_INPUT_ROLES or "secure" in f"{role} {el.get('subrole') or ''}".lower():

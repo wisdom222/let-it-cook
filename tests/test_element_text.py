@@ -37,6 +37,10 @@ def test_category_lookups_only_for_nonprintable_characters(monkeypatch):
     control = dict(n=7, role="AXButton", title="  Résumé   画面 ", x=10, y=12, w=20, h=8)
     mixed = dict(control, n=9, title="Se\u200bnd\nnow")
     table = elements.parse_table(dict(table="t1", frame_seq=2, frame=[80, 60], elements=[control, mixed]))
-    assert table.lines() == ['#7 button "Résumé 画面" @20,16', '#9 button "Send now" @20,16']
+    assert table.lines() == [
+        '#7 button "Résumé 画面" (verify on screen) @20,16',
+        '#9 button "Send now" (verify on screen) @20,16',
+    ]
+    assert table.get(7)["inexact"] and table.get(9)["inexact"]
     assert len(checked) <= 2
     assert all(not ch.isprintable() for ch in checked)

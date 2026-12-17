@@ -48,6 +48,12 @@ def test_record_only_the_request_and_portable_references():
     assert all(cmd.args["table"] == "table2" for cmd in commands)
 
 
+def test_a_partial_label_never_becomes_a_saved_target():
+    recording = Recording("Find an item", "FixtureApp")
+    recording.acknowledge(command("press #2", dict(BUTTON, inexact=True)))
+    assert recording.candidate("done").payload()["steps"] == [dict(action="plan")]
+
+
 @pytest.mark.parametrize("status", ["asked", "stopped", "error", "timeout", "unverified", "max_turns"])
 def test_only_successful_nonempty_tasks_are_candidates(status):
     assert search().candidate(status) is None
@@ -61,6 +67,7 @@ def test_only_successful_nonempty_tasks_are_candidates(status):
         table(dict(BUTTON, title="Find")),
         table(dict(BUTTON, role="AXTextField")),
         table(dict(BUTTON, enabled=False)),
+        table(dict(BUTTON, inexact=True)),
         table(dict(BUTTON, dialog="Changed")),
         table(BUTTON, dict(BUTTON, n=7)),
         table(BUTTON, truncated=True),

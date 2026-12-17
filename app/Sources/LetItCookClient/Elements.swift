@@ -19,7 +19,7 @@ public enum ElementReader {
         static let content = names + [kAXHelpAttribute, kAXValueAttribute]
         let role, subrole, title, label, id, placeholder, help, value: String
         let frame: CGRect?
-        let enabled: Bool
+        let enabled, inexact: Bool
         let box: (x: Int, y: Int, w: Int, h: Int)?
         let children: [AXNode]
 
@@ -33,10 +33,12 @@ public enum ElementReader {
             guard !AXSearch.isSecure(role: role, subrole: subrole) else { return nil }
             frame = AXNode.rect(layout[kAXPositionAttribute], layout[kAXSizeAttribute])
             enabled = layout[kAXEnabledAttribute] as? Bool ?? true
+            var clipped = false
             if let m = mapping, AXSearch.roles.contains(role), let f = frame, f.width > 1, f.height > 1,
                let a = m.toShot(f.minX, f.minY),
                let b = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5), min(f.maxY, m.display.y + m.display.heightPt - 0.5)) {
                 box = (a.x, a.y, max(1, b.x - a.x), max(1, b.y - a.y))
+                clipped = f.maxX > m.display.x + m.display.widthPt || f.maxY > m.display.y + m.display.heightPt
             } else { box = nil }
             // A pre-action check needs only the name. Off-screen containers
             // can contribute a label to their children, never their value.
@@ -48,8 +50,10 @@ public enum ElementReader {
             label = text(kAXDescriptionAttribute)
             id = text(kAXIdentifierAttribute)
             placeholder = text("AXPlaceholderValue")
-            help = String(text(kAXHelpAttribute).prefix(ElementContext.nameLimit))
-            value = String(text(kAXValueAttribute).prefix(120))
+            let tip = text(kAXHelpAttribute), raw = text(kAXValueAttribute)
+            help = String(tip.prefix(ElementContext.nameLimit))
+            value = String(raw.prefix(120))
+            inexact = clipped || tip != help || raw != value
             children = (fields[kAXChildrenAttribute] as? [AXUIElement])?.map(AXNode.init) ?? []
         }
 

@@ -109,6 +109,9 @@ import Testing
         changed = rows
         changed[0].info.title = "Cancel"
         #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+        changed = rows
+        changed[0].info.inexact = true
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
     }
 
     @Test func searchFollowsTheTwoHandlesAcrossRenumberingOnly() {
@@ -132,12 +135,31 @@ import Testing
             copy = current
             copy[i].snapshot.pid += 1
             #expect(check(copy) == nil)
+            copy = current
+            copy[i].info.inexact = true
+            #expect(check(copy) == nil)
         }
         var empty = current
         empty[1].info.value = nil
         #expect(check(empty) == nil)
         _ = store.add(current)
         #expect(check(current) == nil) // original evicted
+    }
+
+    @Test func searchRejectsPartialOriginalFieldOrButton() {
+        let field = entry("AXTextField", 10, 0, actionable: true, ref: 1)
+        let button = entry("AXButton", 70, 0, actionable: true, ref: 2)
+        for i in 0...1 {
+            var store = ElementTableStore<Int>()
+            var rows = ElementOrdering.numbered([field, button]).0
+            rows[i].info.inexact = true
+            let original = store.add(rows)
+            rows[i].info.inexact = nil
+            rows[0].info.value = "Peach"
+            var ref = WireCommand.ElementRef(table: store.add(rows), n: 2)
+            ref.search = .init(table: original, field: 1, button: 2, current_field: 1)
+            #expect(store.searchField(ref, button: rows[1], sameRef: ==) == nil)
+        }
     }
 
     @Test func layerWinsAndEqualKeysKeepTreeOrderEvenAtTheLimit() {

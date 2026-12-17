@@ -77,6 +77,9 @@ def test_no_guessing(text):
         [SEARCH, dict(SEARCH, n=5)],
         [SEND],
         [dict(SEARCH, enabled=False)],
+        [dict(SEARCH, inexact=True)],
+        [dict(SEARCH, title="Sea\u200brch")],
+        [dict(SEARCH, role="AXBut\u200bton")],
         [dict(SEARCH, x=-1)],
         [dict(SEARCH, id="send-password")],
         [dict(SEARCH, dialog="Reset")],
@@ -95,6 +98,7 @@ def test_never_uses_incomplete_or_insecure_fields():
     assert instant.named(query, table(FIELD)).text == 'type #1 "hello"'
     assert instant.named("在搜索框输入“天气”", table(dict(FIELD, placeholder="搜索"))).text == 'type #1 "天气"'
     assert instant.named(query, table(dict(FIELD, value="old"))) is None
+    assert instant.named(query, table(dict(FIELD, inexact=True))) is None
     assert instant.named(query, table(dict(FIELD, help="password"))) is None
     t = table(SEARCH)
     t.truncated = True
@@ -679,6 +683,9 @@ def test_read_one_static_label_never_dispatches_its_value(tmp_path, monkeypatch,
         {"value": "123456"},
         {"value": "password hunter"},
         {"value": "a" * 170},
+        {"value": "Ready", "inexact": True},
+        {"value": "Read\u200by"},
+        {"value": "Ready\nwith changes"},
         {"value": ""},
         {"enabled": False},
         {"x": -1},

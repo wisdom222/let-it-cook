@@ -383,6 +383,7 @@
         "id": {"type": "string"},
         "value": {"type": "string"},
         "enabled": {"type": "boolean"},
+        "inexact": {"type": "boolean", "description": "Clipped bounds or shortened text. Do not rely on this row for an exact match or a complete label."},
         "help": {"type": "string", "description": "AX help text (tooltip)."},
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},
         "dialog": {"type": "string", "description": "The title and text of the sheet, dialog or alert the element sits in."},
