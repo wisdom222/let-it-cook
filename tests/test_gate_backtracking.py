@@ -15,7 +15,7 @@ DATA = json.loads(
     (Path(__file__).resolve().parents[1] / "tests/fixtures/backtracking.json").read_text(encoding="utf-8")
 )
 CHECKS = {
-    "deny": lambda t: g.DENY_TEXT.search(g.normalize_for_deny(t)),
+    "deny": lambda t: g.dangerous_text(g.normalize_for_deny(t)),
 }
 # Below this a timing is mostly noise, so growth is not judged on it.
 FLOOR_MS = 0.5

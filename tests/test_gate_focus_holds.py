@@ -32,6 +32,12 @@ from test_server import send
 LOW = 0.1 * 4
 
 
+def test_command_space_still_checks_an_unknown_focus():
+    gate = SafetyGate(FakeDecider({"risk": 0}))
+    verdict = asyncio.run(gate.check(parse_line("press cmd+space")))
+    assert verdict.action == "confirm" and "unknown" in verdict.reason
+
+
 def el(n, role, title=None, x=0, y=0, w=24, h=8, **kw):
     d = dict(n=n, role=role, x=x, y=y, w=w, h=h, **kw)
     if title is not None:

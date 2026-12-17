@@ -8,7 +8,7 @@ from letitcook.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
 from letitcook.capture.ring import FrameRing
 from letitcook.commands import parse_line, quote
 from letitcook.decide.fake import FakeDecider
-from letitcook.safety.gate import SafetyGate
+from letitcook.safety.gate import SafetyGate, dangerous_text, normalize_for_deny
 from letitcook.safety.killswitch import KillSwitch
 from letitcook.tasks import TaskStore
 from letitcook.types import Frame
@@ -217,11 +217,10 @@ def test_downloaded_script_check_stays_fast_at_the_type_cap():
     # The deny check runs on every typed text up to MAX_TYPE_CHARS; inputs
     # built to make the scans restart from many places stay well under 50 ms.
     from letitcook.commands import MAX_TYPE_CHARS
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
 
     for unit in ("curl|&", "curl| a/", ". ", "sh$(", "sh <(", "sh =(", "eval `", "curl x | env ", "sh "):
         text = (unit * MAX_TYPE_CHARS)[:MAX_TYPE_CHARS]
-        best = min(_deny_seconds(DENY_TEXT, normalize_for_deny, text) for _ in range(3))
+        best = min(_deny_seconds(text) for _ in range(3))
         assert best < 0.05, (unit, best)
 
 
@@ -230,15 +229,14 @@ def test_long_whitespace_after_a_pipe_stays_fast_and_still_denies_a_shell(prefix
     # Whitespace after the pipe once backtracked against the target's own
     # leading whitespace: about 0.7 s for `curl x | ` plus 1,991 spaces.
     from letitcook.commands import MAX_TYPE_CHARS
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
 
     text = prefix + pad * (MAX_TYPE_CHARS - len(prefix))
-    best = min(_deny_seconds(DENY_TEXT, normalize_for_deny, text) for _ in range(3))
+    best = min(_deny_seconds(text) for _ in range(3))
     assert best < 0.05, (prefix, best)
-    assert not DENY_TEXT.search(normalize_for_deny(text))
+    assert not dangerous_text(normalize_for_deny(text))
     for shell in ("sh", "( bash", "{ zsh", "env -i sh", "/bin/bash"):
         deny = prefix + pad * (MAX_TYPE_CHARS - len(prefix) - len(shell)) + shell
-        assert DENY_TEXT.search(normalize_for_deny(deny)), (prefix, shell)
+        assert dangerous_text(normalize_for_deny(deny)), (prefix, shell)
 
 
 @pytest.mark.parametrize(
@@ -254,9 +252,7 @@ def test_long_whitespace_after_a_pipe_stays_fast_and_still_denies_a_shell(prefix
     ],
 )
 def test_a_fetch_piped_into_a_shell_at_any_path_is_denied(text):
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
-
-    assert DENY_TEXT.search(normalize_for_deny(text)), text
+    assert dangerous_text(normalize_for_deny(text)), text
 
 
 @pytest.mark.parametrize(
@@ -264,9 +260,7 @@ def test_a_fetch_piped_into_a_shell_at_any_path_is_denied(text):
     ["https://example.com/del", "see https://e.x/rd for details", "curl x | grep a/sh", "curl x | tee ~/notes/sh.txt"],
 )
 def test_urls_and_other_programs_are_not_paths_to_a_command(text):
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
-
-    assert not DENY_TEXT.search(normalize_for_deny(text)), text
+    assert not dangerous_text(normalize_for_deny(text)), text
 
 
 @pytest.mark.parametrize(
@@ -372,9 +366,7 @@ def test_urls_and_other_programs_are_not_paths_to_a_command(text):
     ],
 )
 def test_a_fetch_run_by_an_interpreter_or_another_shell_spelling_is_denied(text):
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
-
-    assert DENY_TEXT.search(normalize_for_deny(text)), text
+    assert dangerous_text(normalize_for_deny(text)), text
 
 
 @pytest.mark.parametrize(
@@ -400,14 +392,11 @@ def test_a_fetch_run_by_an_interpreter_or_another_shell_spelling_is_denied(text)
     ],
 )
 def test_a_fetch_read_as_data_by_an_interpreter_is_not_denied(text):
-    from letitcook.safety.gate import DENY_TEXT, normalize_for_deny
-
-    assert not DENY_TEXT.search(normalize_for_deny(text)), text
+    assert not dangerous_text(normalize_for_deny(text)), text
 
 
 def test_typing_a_markdown_table_of_tool_names_is_allowed(monkeypatch):
     from letitcook.commands import Command
-    from letitcook.safety.gate import SafetyGate
 
     table = (
         "| Tool | Fetch | Runtime |\n"
@@ -421,9 +410,9 @@ def test_typing_a_markdown_table_of_tool_names_is_allowed(monkeypatch):
         assert v is None or v.action != "deny", (platform, v)
 
 
-def _deny_seconds(rule, normalize, text):
+def _deny_seconds(text):
     t0 = time.perf_counter()
-    rule.search(normalize(text))
+    dangerous_text(normalize_for_deny(text))
     return time.perf_counter() - t0
 
 

@@ -90,6 +90,15 @@ def test_hole_6_the_risk_answer_is_found_whatever_its_place():
     assert check([risk(0, name="other"), risk(4)]).action == "confirm"
 
 
+@pytest.mark.parametrize(
+    "response",
+    [None, 0, [risk(0), risk(4)], [Answer("risk", "predicate", score=0)], [risk(10**400)]],
+)
+def test_invalid_or_ambiguous_reply_never_silently_permits_a_click(response):
+    verdict = check(response)
+    assert verdict.action == "confirm" and verdict.risk is None
+
+
 # ------------------------------------------------ hole 7: out of range is not clamped
 @pytest.mark.parametrize("score", [-1, -0.01, 4.01, 5, 100])
 def test_hole_7_an_out_of_range_score_asks(score):

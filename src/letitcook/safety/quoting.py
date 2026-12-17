@@ -20,6 +20,13 @@ _START = re.compile(r"""\$['"]""")
 _DOC = re.compile(r"<<(-?)[ \t]*+([^\s;&|()<>]++)")
 _WORD = " \t\n;&|()<>"
 _COMMENT = re.compile("[^" + re.escape("".join(sorted(LINE_BREAKS))) + "]*+")
+# Only a command word can open a case block. An argument such as "echo esac"
+# must not close one. Check both interpretations when a boundary is ambiguous.
+_CASE_PREFIX = re.compile(
+    r"(?:^|(?<=[;&|()`\n])(?<!;;)(?<!;&))[ \t]*+"
+    r"(?:(?:if|then|elif|else|while|until|do|!|\{|time(?:[ \t]++-p)?|coproc|function[ \t]++\w++)[ \t]++)*+(?=case\s)"
+    r"|(?:^|(?<=[;&|()`\n])|(?<!\w)(?:in|fi|done|esac|\}|\]\])[ \t])[ \t]*+(?=esac\b)"
+)
 
 
 def _decode(m: re.Match) -> str:
@@ -82,7 +89,7 @@ def _line_index(text: str):
     return index
 
 
-def _edits(text: str, quoted: bool):
+def _edits(text: str, quoted: bool, reserved: set[int] | None):
     """Yield nonoverlapping replacements. Each scope has a closer, a read
     limit and the position after its delimiter. Nested substitutions open
     new command scopes even inside double quotes and expanding documents."""
@@ -112,12 +119,13 @@ def _edits(text: str, quoted: bool):
             yield i, body.end() + 1, _ESCAPE.sub(_decode, body[0])
             i = body.end() + 1
             continue
-        if pair == '$"' and closer not in ('"', "doc", "))"):
+        if pair == '$"' and closer not in ('"', "doc", "))", "arith"):
             yield i, i + 1, ""
             i += 1
             continue
 
         word = i == 0 or text[i - 1] in _WORD
+        keyword = word and (reserved is None or i in reserved)
         if c == "\\" or pair == "$$":
             i = min(i + 2, end)
             continue
@@ -135,16 +143,21 @@ def _edits(text: str, quoted: bool):
             continue
         elif closer == "doc":
             pass
-        elif closer and (c == closer or (c == ")" and closer == "))")):
-            stack.pop()
+        elif closer and (c == closer or (c == ")" and closer in ("))", "arith"))):
+            if reserved is not None and closer == "))" and pair != "))":
+                # A lone ')' closes the inner group, leaving the subshell open.
+                stack[-1] = (")", end, end)
+            else:
+                stack.pop()
             i += 2 if closer == "))" and pair == "))" else 1
             continue
         elif closer == '"':
             pass
-        elif c == "(" and closer in (")", "))"):
+        elif closer in ("))", "arith"):
+            if c == "(":
+                stack.append(("arith", end, end))
+        elif c == "(" and closer == ")":
             stack.append((")", end, end))
-        elif closer == "))":
-            pass
         elif c == "'":
             close = text.find("'", i + 1, end)
             i = end if close < 0 else close + 1
@@ -153,9 +166,9 @@ def _edits(text: str, quoted: bool):
             stack.append(('"', end, end))
         elif closer == "}":
             pass
-        elif word and text.startswith("case", i, end) and text[i + 4 : i + 5].isspace():
+        elif keyword and text.startswith("case", i, end) and text[i + 4 : i + 5].isspace():
             stack.append(("case", end, end))
-        elif word and closer == "case" and text.startswith("esac", i, end) and text[i + 4 : i + 5] in _WORD:
+        elif keyword and closer == "case" and text.startswith("esac", i, end) and text[i + 4 : i + 5] in _WORD:
             stack.pop()
         elif c == "#" and word:
             i = _COMMENT.match(text, i, end).end()
@@ -180,12 +193,12 @@ def _edits(text: str, quoted: bool):
         i += 1
 
 
-def quoted_readings(text: str, quoted: bool = True) -> tuple[str, ...]:
+def quoted_readings(text: str, quoted: bool = True, reserved: set[int] | None = None) -> tuple[str, ...]:
     """Read each scope once. Only a NUL requires a second interpretation."""
     parts = []
     uncut = None
     pos = 0
-    for start, end, value in _edits(text, quoted):
+    for start, end, value in _edits(text, quoted, reserved):
         prefix = text[pos:start]
         if uncut is None and "\0" in value:
             uncut = parts.copy()
@@ -200,4 +213,7 @@ def quoted_readings(text: str, quoted: bool = True) -> tuple[str, ...]:
 
 def spellings(text: str):
     """Check both shell-aware and literal quote boundaries after the legacy reading."""
-    return dict.fromkeys((_ANSI_C.sub(_legacy, text), *quoted_readings(text), *quoted_readings(text, quoted=False)))
+    scoped = ()
+    if "((" in text or "case" in text:
+        scoped = quoted_readings(text, reserved={m.end() for m in _CASE_PREFIX.finditer(text)})
+    return dict.fromkeys((_ANSI_C.sub(_legacy, text), *scoped, *quoted_readings(text), *quoted_readings(text, False)))

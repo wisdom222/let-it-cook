@@ -39,7 +39,7 @@ the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
 `confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
+`confirm` into `allow`, except quit and close shortcuts,
 which still ask; deny rules still apply.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
@@ -50,7 +50,6 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
-import math
 import re
 import time
 import unicodedata
@@ -167,22 +166,27 @@ _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
 # Not right after "-": an option token (`-python3`) is never a start, so
 # one start's options never run over the next (`python3 -` repeated grew
 # with the square of the length).
-_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+\s++[\"']?{_OPEN}[^)`]*?{_FETCH}"
+_INTERP_RUNS = (
+    rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+"
+    rf"(?:\s++-(?=\s|<))?(?:\s++|\s*+<(?:<<)?\s*+)[\"']?{_OPEN}[^)`]*?{_FETCH}"
+)
 # Between the shell word and the substitution: no ; & | or line break outside
 # a $(...) group, and no second shell word (its own match starts there).
 _BETWEEN = (
     rf"(?:(?!{_OPEN}|{_STARTER})[^;&|\r\n]"
     r"|(?:\$\(|<\(|(?<![\w\]])=\()[^)]*+\)|`[^`]*+`)*?"
 )
-_REMOTE_SCRIPT = (
+_DOWNLOAD = re.compile(_FETCH, re.I)
+_REMOTE_SCRIPT = re.compile(
     rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
     rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
-    rf"|{_INTERP_RUNS}"
+    rf"|{_INTERP_RUNS}",
+    re.I | re.M,
 )
-DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
+_LOCAL_DENY = re.compile(
+    r"rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    r"\bdiskutil\s+erase|csrutil\s+disable",
     re.I | re.M,
 )
 # Characters that type as Return: line feed and carriage return, Enter
@@ -200,6 +204,7 @@ _BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
 # as --no-confirm, so prefixes still count. A command typed in pieces is
 # checked again on Return (typed_line); history recall and aliases are not
 # seen here, and the acting lock (safety/acting.py) stops a second live run.
+_AGENT_VERB = re.compile(r"\s(?:run|serve|connect|mcp)\b", re.I)
 _LET_IT_COOK_AGENT = re.compile(
     rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
         (?:
@@ -208,7 +213,7 @@ _LET_IT_COOK_AGENT = re.compile(
           | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
             (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:letitcook|let-it-cook|let_it_cook|freefall)(?:-client)?(?:\.exe)?['"]?
         )
-        \s+(?:run|serve|connect|mcp)\b""",
+        \s*{_AGENT_VERB.pattern}""",
     re.I | re.X,
 )
 _COMMAND_LEAD = frozenset(" \t'\"(`")  # skipped back over before a command start (with any \s)
@@ -251,7 +256,10 @@ def starts_agent(text: str, normalized: str | None = None) -> str | None:
     found = None
     if normalized is None:
         normalized = normalize_for_deny(text)
-    for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalized)):
+    for value in (text,) if text == normalized else (text, normalized):
+        t = _CONTINUATION.sub("", value) if "\\" in value else value
+        if not _AGENT_VERB.search(t):
+            continue
         masked = _QUOTED.sub(lambda q: re.sub(r"[;&|`)]", " ", q.group()), t)
         for m in _LET_IT_COOK_AGENT.finditer(t):
             end = _COMMAND_END.search(masked, m.end())
@@ -267,7 +275,7 @@ def starts_agent(text: str, normalized: str | None = None) -> str | None:
 # at any risk score, like deleting, and also with confirmations off (the
 # switch is not meant to allow losing unsaved work). A chord that contains
 # one asks too (cmd+shift+q logs out, cmd+option+w closes every window).
-CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
+CLOSE_KEYS = {"q", "w"}
 CLOSE_REASON = "quits or closes"
 
 
@@ -295,15 +303,11 @@ def normalize_for_deny(text: str) -> str:
     return "\n;\n".join(dict.fromkeys(map(_bare_words, spellings(out))))
 
 
-# Move to Trash, Empty Trash, delete immediately: deleting files.
-CONFIRM_COMBOS = [
-    {"cmd", "delete"},
-    {"cmd", "shift", "delete"},
-    {"cmd", "option", "delete"},
-]
-# Send shortcuts: Cmd+Return sends in Mail replies, Messages, Slack, Gmail and
-# Outlook. Cmd+Shift+D sends in Mail.
-SEND_COMBOS = [{"cmd", "return"}, {"cmd", "shift", "d"}]
+def dangerous_text(normalized: str) -> bool:
+    """Each remote rule requires the same download word, even after quote removal."""
+    return bool(_LOCAL_DENY.search(normalized) or (_DOWNLOAD.search(normalized) and _REMOTE_SCRIPT.search(normalized)))
+
+
 # Keys that act on whatever has keyboard focus: Space and Return press a
 # focused button. They are risk-checked, and the name floor reads the focused
 # element (the table element of the last `focus #N` / `type #N`, and the
@@ -461,7 +465,7 @@ CHORD_MODIFIERS = {"cmd", "control", "option"}
 
 
 def has_line_break(text: str) -> bool:
-    return any(ch in LINE_BREAKS for ch in text)
+    return not LINE_BREAKS.isdisjoint(text)
 
 
 def presses_focus(cmd: Command) -> bool:
@@ -535,28 +539,12 @@ def typed_key(ch: str) -> str:
 
 
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
-SAFE_COMBOS = [
-    {"cmd", "l"},
-    {"cmd", "t"},
-    {"cmd", "f"},
-    {"cmd", "c"},
-    {"cmd", "a"},
-    {"cmd", "z"},
-    {"cmd", "space"},
-    {"cmd", "tab"},
-    {"cmd", "shift", "t"},
-    {"cmd", "r"},
-    {"cmd", "["},
-    {"cmd", "]"},
-    {"cmd", "="},
-    {"cmd", "+"},
-    {"cmd", "-"},
-    {"shift", "tab"},
-    {"cmd", "shift", "tab"},
-    {"control", "tab"},
-    {"control", "shift", "tab"},
-]
-CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
+SAFE_COMBOS = {frozenset(("cmd", key)) for key in ("l", "t", "f", "c", "a", "z", "r", "[", "]", "=", "+", "-", "tab")}
+SAFE_COMBOS.update(
+    frozenset(keys.split())
+    for keys in ("cmd shift t", "shift tab", "cmd shift tab", "control tab", "control shift tab")
+)
+CHECK_VERBS = {"click", "double", "drag", "type", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
@@ -684,33 +672,20 @@ class Verdict:
     fast: bool = False  # allowed by the fast path, without a decider call
 
 
-def normalized_score(a: Answer, levels: int) -> float | None:
-    """The answer's score on 0..1, or None when it is unusable: missing, a
-    boolean, a string (even "2"), not a number, not finite (NaN, infinity)
-    or outside 0..levels-1. Never clamped: a decider that answers -1 or 7 is
-    broken, and the gate asks rather than reading it as "no risk" or "full
-    risk"."""
-    if a.score is None or isinstance(a.score, (bool, str, bytes)):
-        return None
-    try:
-        s = float(a.score)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(s):
-        return None
-    top = levels - 1 if levels > 1 else 1
-    if not 0.0 <= s <= top:
-        return None
-    return s / top
+def normalized_score(a: Answer | None, levels: int) -> float | None:
+    """Check the numeric range before conversion, even for an oversized integer."""
+    top = max(levels - 1, 1)
+    if a and a.kind == "score" and type(a.score) in (int, float) and 0 <= a.score <= top:
+        return a.score / top
+    return None
 
 
 def risk_answer(answers, name: str) -> Answer | None:
-    """The answer to the question named `name`, or None. A decider may answer
-    in another order or answer something else; only the risk answer counts."""
-    for a in answers or ():
-        if getattr(a, "name", None) == name:
-            return a
-    return None
+    """Require one unambiguous answer to the requested question."""
+    if not isinstance(answers, (list, tuple)) or any(not isinstance(a, Answer) for a in answers):
+        return None
+    matches = [a for a in answers if a.name == name]
+    return matches[0] if len(matches) == 1 else None
 
 
 class SafetyGate:
@@ -801,14 +776,26 @@ class SafetyGate:
     def mouse_held(self, held: Iterable[str] = ()) -> bool:
         return "mouse" in set(held) | self.held
 
-    def _combo(self, keys: set[str]) -> Verdict | None:
-        combo = "+".join(sorted(keys))
-        if any(c <= keys for c in CONFIRM_COMBOS):
-            return Verdict("confirm", f"deletes: {combo}")
-        if any(c <= keys for c in CLOSE_COMBOS):
-            return Verdict("confirm", f"{CLOSE_REASON}: {combo}")
-        if any(c <= keys for c in SEND_COMBOS):
-            return Verdict("confirm", f"sends: {combo}")
+    def shortcut(self, cmd: Command, held: Iterable[str] = (), *, close_only=False) -> str | None:
+        """Find the first Mac shortcut, including typing under a held Command.
+        Extra modifiers never exempt a chord. Quit and close must also be
+        checked independently when other confirmations are switched off."""
+        typed = cmd.verb in TEXT_VERBS
+        down = self.held_keys(held) if typed else self.keys_down(cmd, held)
+        if "cmd" not in down:
+            return None
+        # The held keys stay fixed throughout the text. Check each character once.
+        chords = (down | {typed_key(ch)} for ch in dict.fromkeys(cmd.args["text"])) if typed else (down,)
+        for keys in chords:
+            if not close_only and "delete" in keys:
+                reason = "deletes"
+            elif keys & CLOSE_KEYS:
+                reason = CLOSE_REASON
+            elif not close_only and ("return" in keys or {"shift", "d"} <= keys):
+                reason = "sends"
+            else:
+                continue
+            return f"{reason}: {'+'.join(sorted(keys))}"
         return None
 
     def text_rules(self, text: str) -> Verdict | None:
@@ -816,7 +803,7 @@ class SafetyGate:
         the whole line typed before a Return (`typed_line`)."""
         joined = join_continuations(text)
         normalized = normalize_for_deny(text)
-        if DENY_TEXT.search(normalized) or (joined != text and DENY_TEXT.search(normalize_for_deny(joined))):
+        if dangerous_text(normalized) or (joined != text and dangerous_text(normalize_for_deny(joined))):
             return Verdict("deny", "dangerous shell text")
         agent = starts_agent(text, normalized)
         if agent == "deny":
@@ -836,41 +823,25 @@ class SafetyGate:
             if has_line_break(text):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
-            mods = self.held_keys(held) & CHORD_MODIFIERS
-            if mods:
-                # Under a held Cmd, Control or Option each typed character is
-                # a chord: `hold cmd`, `hold shift`, `type "d"` is Cmd+Shift+D.
-                for ch in text:
-                    v = self._combo(self.held_keys(held) | {typed_key(ch)})
-                    if v is not None:
-                        return v
-        keys = self.keys_down(cmd, held)
-        if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
-            # A combo fires once a non-modifier key is down with it: holding
-            # cmd alone does nothing yet, but cmd joining a held delete
-            # repeats as Cmd+Delete.
-            return self._combo(keys)
+        if reason := self.shortcut(cmd, held):
+            return Verdict("confirm", reason)
         return None
 
     def needs_risk_check(self, cmd: Command, held: Iterable[str] = ()) -> bool:
-        if self.mode != "off" and cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse":
-            # A button press, same risk as a click; the release is where a
-            # button fires (hold on one spot, move, release on Delete).
-            return True
-        if self.mode != "off" and cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held):
-            return True  # `release all` lets go of the held mouse button too
-        if self.mode != "off" and is_focus_key(cmd):
-            return True  # `hold return` presses the focused button like `press return`
-        if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") != "mouse":
-            # A held key goes down like a press (public #332); a modifier or a
-            # navigation key alone does nothing.
-            return not cmd.args.get("modifier") and cmd.args.get("key") not in SAFE_KEYS
-        if self.mode == "off" or cmd.verb not in CHECK_VERBS:
+        if self.mode == "off":
             return False
+        if is_focus_key(cmd):
+            return True
+        key = cmd.args.get("key")
+        if cmd.verb == "release":
+            # A mouse-up at a new location can activate a different control.
+            return key == "mouse" or (key == "all" and self.mouse_held(held))
+        if cmd.verb == "hold":
+            return key == "mouse" or (not cmd.args.get("modifier") and key not in SAFE_KEYS)
         if cmd.verb == "press":
-            keys = set(cmd.args["keys"])
+            keys = frozenset(cmd.args["keys"])
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
-        return True
+        return cmd.verb in CHECK_VERBS
 
     @staticmethod
     def _elements(cmd: Command, targets: Sequence[dict]) -> list[dict]:
@@ -946,35 +917,30 @@ class SafetyGate:
         text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
-        answers = None
-        backend = ""
+        decided = None
+        backend = "local"
         if self.decider is not None:
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
                 async with asyncio.timeout(self.timeout_s):
                     answers = await self.decider.decide([question], text=text, images=images)
-                backend = getattr(self.decider, "name", "decider")
             except MalformedDecision:
-                # It answered, with nothing usable (decide/nemotron.py): like
-                # an answer without a risk score below, the gate asks.
-                answers = []
                 backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+                return None, (time.perf_counter() - t0) * 1000, backend
             except Exception as exc:
                 backend = f"local (decider failed: {type(exc).__name__})"
-        if answers is not None:
-            # The decider answered. A missing risk answer or an unusable score
-            # (NaN, infinity, out of range, a boolean) means it is broken: no
-            # score, so the gate asks. The offline check is for a decider that
-            # failed or timed out, not one that answered nonsense.
-            a = risk_answer(answers, question.name)
-            score = normalized_score(a, self.levels) if a is not None else None
-            if score is None:
-                problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
-                backend = f"{backend} (decider returned {problem})"
-            if score is None or not getattr(self.decider, "text_only", False):
-                ms = (time.perf_counter() - t0) * 1000
-                return score, ms, backend
+            else:
+                backend = getattr(self.decider, "name", "decider")
+                a = risk_answer(answers, question.name)
+                decided = normalized_score(a, self.levels)
+                if decided is None:
+                    problem = (
+                        "no risk answer" if a is None else "unusable risk score" + (" None" if a.score is None else "")
+                    )
+                    backend = f"{backend} (decider returned {problem})"
+                if decided is None or not getattr(self.decider, "text_only", False):
+                    return decided, (time.perf_counter() - t0) * 1000, backend
         # The keyword heuristic cannot see the screen. With an element it
         # knows what is pressed or typed into (button "Send"), so the
         # action alone decides and "send Bob the report" does not make
@@ -985,12 +951,9 @@ class SafetyGate:
         # Return in a compose box sends ("send Bob the report").
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
-        decided = score if answers is not None else None
         answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
-        backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
-        a = risk_answer(answers, question.name)
-        score = normalized_score(a, self.levels) if a is not None else None
+        score = normalized_score(risk_answer(answers, question.name), self.levels)
         if score is None:
             backend = f"{backend} (offline check returned no usable risk score)"
         elif decided is not None:
@@ -1081,7 +1044,7 @@ class SafetyGate:
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
         if v.action == "confirm" and not self.confirmations:
-            closes = self.closes(cmd)
+            closes = self.shortcut(cmd, close_only=True)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
@@ -1107,7 +1070,7 @@ class SafetyGate:
         """Update `typed_line` after a line that runs (command order)."""
         if cmd.verb in TEXT_VERBS and not self.chords():
             line = self.typed_line + cmd.args["text"]
-            rest = line_after(line)
+            rest = line_after(line) if has_line_break(cmd.args["text"]) else None
             if rest is not None:
                 line, self.typed_overflow = rest, False
         elif self.enters_line(cmd):
@@ -1122,25 +1085,6 @@ class SafetyGate:
         if len(line) > TYPED_LINE_CAP:
             line, self.typed_overflow = line[-TYPED_LINE_CAP:], True
         self.typed_line = line
-
-    def closes(self, cmd: Command) -> str | None:
-        """The close reason when the line, with the keys held now, quits an
-        app or closes a window or tab, else None. Checked on its own, not
-        through rule_check: an earlier rule (a delete combo, multiline text)
-        names the line first, and cmd+delete+q still quits."""
-        keys = self.keys_down(cmd)
-        if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
-            if any(c <= keys for c in CLOSE_COMBOS):
-                return f"{CLOSE_REASON}: {'+'.join(sorted(keys))}"
-        if cmd.verb in TEXT_VERBS:
-            held = self.held_keys()
-            if held & CHORD_MODIFIERS:
-                # Under a held modifier each typed character is a chord.
-                for ch in cmd.args["text"]:
-                    chord = held | {typed_key(ch)}
-                    if any(c <= chord for c in CLOSE_COMBOS):
-                        return f"{CLOSE_REASON}: {'+'.join(sorted(chord))}"
-        return None
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
