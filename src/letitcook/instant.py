@@ -37,7 +37,7 @@ from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
 from .redact import retainable
-from .safety.gate import SafetyGate, fast_name_ok, plain_line
+from .safety.gate import FAST_INPUT_ROLES, SafetyGate, fast_name_ok, plain_line
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -156,15 +156,14 @@ class InstantError(ValueError):
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | scroll | press | click | type | repeat | element | read
-    text: str = ""  # open: the name; type: the text
+    text: str = ""  # app name, label or literal text to type
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
     button: str = "left"
     count: int = 1
     table: str = ""  # element ids only have meaning in this exact table
-    submit: str = ""  # verify the field value before pressing a search button
-    controls: tuple[int, ...] = ()  # field and submit button in that table
+    controls: tuple[int, ...] = ()  # one control, or field then submit button
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
@@ -249,13 +248,11 @@ def label_request(text: str) -> Intent | None:
 
 
 def visible_control(el, table):
-    return (
-        el.get("enabled") is not False
-        and not el.get("inexact")
-        and 0 <= el["x"] < el["x"] + el["w"] <= table.width
-        and 0 <= el["y"] < el["y"] + el["h"] <= table.height
-        and all(fast_name_ok(name) for name in element_names(el))
-    )
+    if not (0 <= el["x"] < el["x"] + el["w"] <= table.width and 0 <= el["y"] < el["y"] + el["h"] <= table.height):
+        return False
+    if el["role"] in FAST_INPUT_ROLES:
+        return SafetyGate.fast_field(el)
+    return el.get("enabled") is not False and not el.get("inexact") and all(fast_name_ok(n) for n in element_names(el))
 
 
 def read_value(label, table, point=None):
@@ -345,55 +342,49 @@ def spoken_search(text: str, *, correction: str | None = None) -> tuple[str, str
     raise InstantError("Unclear search term. Type it instead.")
 
 
+_BUTTON = re.compile(r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CLICK + r"(.{2,50}?)按[钮鈕]", re.I)
+_CONTROL = {"AXButton": "button", **dict.fromkeys(FAST_INPUT_ROLES, "field")}
+
+
 def named(text, table, *, typed="") -> Intent | None:
-    """One visible button or search field in the target app. No fuzzy aliases."""
+    """Resolve both parts of a search in one pass. Only a unique, exact match can run."""
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
         return None
     s = _request(text).rstrip(".!。！")
-    button = re.fullmatch(
-        r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CLICK + r"(.{2,50}?)按[钮鈕]", s, re.I
-    )
-    field = _FIELD.fullmatch(s)
-    submit = ""
-    target = None
-    if button:
-        label = (button[1] or button[2]).strip()
-        roles = {"AXButton"}
-    elif field:
-        # A named field and its button must use the same exact label.
+    if field := _FIELD.fullmatch(s):
         label = field[3] or "Search"
-        roles = {"AXSearchField", "AXTextField"}
-        quoted = field[1] or field[4]
-        value = _quoted(quoted)
-        if field[2] or field[5]:
-            submit = field[5] or "Click Search button"
-            if value is None and field[1] and quoted.isalpha() and fast_name_ok(quoted):
-                value = quoted
-            if not (target := named(submit, table)):
-                return None
+        wanted = ("field", "button") if field[2] or field[5] else ("field",)
+        value = _quoted(field[1] or field[4])
+        if value is None and field[2] and field[1].isalpha() and fast_name_ok(field[1]):
+            value = field[1]
         if not value or not value.strip() or not plain_line(value):
             return None
+    elif button := _BUTTON.fullmatch(s):
+        label = (button[1] or button[2]).strip()
+        wanted, value = ("button",), ""
     else:
         return None
     if not fast_name_ok(label) or _TASKY.search(label) or _ZH_TASK.search(label):
         return None
-    hits = [
-        (n, e)
-        for n, e in table.elements.items()
-        if e["role"] in roles and element_name(e).casefold() == label.casefold()
-    ]
-    if len(hits) != 1 or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
-        return None
-    n, el = hits[0]
-    if not visible_control(el, table) or not (el.get("title") or el.get("label") or el.get("placeholder")):
-        return None
-    line = f"press #{n}"
-    if field:
-        if not SafetyGate.fast_field(el) or el.get("value", "") != typed:
+
+    label = label.casefold()
+    hits = {}
+    for n, el in table.elements.items():
+        if el.get("layer") or el.get("dialog"):
             return None
-        line = f"type #{n} " + quote(value)
-    controls = (n, *target.controls) if target else (n,)
-    return Intent("element", text=line, table=table.table, submit=submit, controls=controls)
+        kind = _CONTROL.get(el["role"])
+        if kind not in wanted or element_name(el).casefold() != label:
+            continue
+        if kind in hits or not visible_control(el, table):
+            return None
+        if not (el.get("title") or el.get("label") or el.get("placeholder")):
+            return None
+        if kind == "field" and el.get("value", "") != typed:
+            return None
+        hits[kind] = n
+    if len(hits) == len(wanted):
+        return Intent("element", text=value, table=table.table, controls=tuple(hits[k] for k in wanted))
+    return None
 
 
 def match(
@@ -615,7 +606,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "element":
-        return [intent.text]
+        n = intent.controls[0]
+        return [f"type #{n} {quote(intent.text)}" if intent.text else f"press #{n}"]
     if k == "press":
         return ["press " + "+".join(intent.keys)]
     if k == "type":

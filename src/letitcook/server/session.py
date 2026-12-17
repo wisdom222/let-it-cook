@@ -1571,7 +1571,7 @@ class Session:
                 else:
                     await b.raw(lines)
                 if (
-                    intent.submit
+                    len(intent.controls) == 2
                     and b.timings
                     and not b._stopping()
                     and not b.timings[-1].extra.get("error")
@@ -1580,7 +1580,7 @@ class Session:
                     # A retry could append the same term twice. Submit only once,
                     # on a new table that shows exactly the acknowledged value.
                     current = table if b.cfg.dry_run else await self.after_typing(table, frame)
-                    expected = "" if b.cfg.dry_run else json.loads(intent.text.split(" ", 2)[2])
+                    expected = "" if b.cfg.dry_run else intent.text
                     same = instant.named(t.title, current, typed=expected)
                     ref = same and table.search_ref(intent.controls, current, same.controls)
                     if (

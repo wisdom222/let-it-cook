@@ -69,7 +69,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
 from .terminal import ask_line
@@ -654,22 +654,18 @@ def fast_name_ok(text: str) -> bool:
     fewer than two letters, letters from a script the lists do not cover,
     Latin mixed with Cyrillic or Greek (Сard with a Cyrillic С), a risk word
     or a sensitive stem in any reading."""
-    n = normalize(text)
+    forms = readings(text)
+    n = forms[0]
     letters = [ch for ch in n if ch.isalpha()]
-    if len(letters) < 2 or any(unicodedata.category(ch) == "Nd" for ch in n):
+    if len(letters) < 2 or any(map(str.isdecimal, n)):
         return False
-    scripts = set()
-    for ch in letters:
-        name = unicodedata.name(ch, "")
-        script = next((s for s in _KNOWN_SCRIPTS if name.startswith(s)), None)
-        if script is None:
+    if not n.isascii():
+        names = {unicodedata.name(ch, "") for ch in letters}
+        if not all(name.startswith(_KNOWN_SCRIPTS) for name in names):
             return False
-        scripts.add(script)
-    if "LATIN" in scripts and "CYRILLIC" in scripts:
-        return False
-    if risky(text):
-        return False
-    return not any(SENSITIVE_FIELD.search(r) for r in readings(text))
+        if any(name.startswith("LATIN") for name in names) and any(name.startswith("CYRILLIC") for name in names):
+            return False
+    return not risky(text) and not any(SENSITIVE_FIELD.search(r) for r in forms)
 
 
 def plain_line(text: str) -> bool:
@@ -913,7 +909,7 @@ class SafetyGate:
     @staticmethod
     def fast_field(el: object) -> bool:
         """An ordinary named text field the fast path may act on."""
-        if not isinstance(el, dict) or el.get("inexact"):
+        if not isinstance(el, dict) or el.get("inexact") or el.get("enabled") is False:
             return False
         role = str(el.get("role") or "")
         if role not in FAST_INPUT_ROLES or "secure" in f"{role} {el.get('subrole') or ''}".lower():

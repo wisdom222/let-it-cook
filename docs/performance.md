@@ -294,6 +294,14 @@ The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5
 
 Across seven pairs in alternating order, scanning the whole corpus took a median 1,715 ms with the Python routines at 4ddb9ab and 557 ms with Let it Cook. Ordinary text skips the extra scanner. Each quote interpretation branches again only when a NUL may truncate a word. These results cover two local checks. They cannot establish safety for arbitrary shell input. The regression suite includes unfinished quotes, nested scopes, ordinary punctuation and a growth check at the 2,000-character input limit.
 
+### Resolving a named Mac control
+
+Compared with [4f665f7](https://github.com/wisdom222/let-it-cook/commit/4f665f79f6d21219659578fe0dd73c71147fe85c), the direct path reads each distinct spelling once per check and finds a search field and button in one pass. On the same 37,274 strings, the median time across six alternating pairs fell from 2,557 to 715 ms for detecting risky words and from 7,335 to 1,946 ms for checking field names. Both checks agreed with the earlier version on every string and on 16,453 additional generated multilingual variants.
+
+We varied English, simplified Chinese and traditional Chinese commands, control order, duplicates, disabled controls, layers, edits and missing rows in 32,256 synthetic combinations. Both versions matched 8,128 and declined 24,128. Matched command lines and control numbers agreed. This checks consistency with the previous version. It cannot establish that every decision was correct.
+
+For a two-step English search, the median time to match and produce the first command fell from 182 to 31 µs with 11 controls and from 192 to 42 µs with 150 controls. Each figure is the median of 18 batch averages after two warm-up pairs, alternating versions and doing 600 calls per batch. These timings exclude speech recognition, the confirmation, Mac input and waiting for a fresh value before submission.
+
 ### Localized application names
 
 The Mac consults [installed application names](../app/Sources/LetItCookClient/ApplicationNames.swift) after ordinary filename and running-app lookup fail. Each scan can discard names that disagree with the matching entry in a small translation file. The Mac still checks a candidate with Foundation. It keeps no index between requests. When no entry is available the resolver asks Foundation directly. Filenames, bundle identifiers and Info.plist names take precedence over translations and an ambiguous match at the winning level resolves to nothing.

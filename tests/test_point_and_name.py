@@ -95,9 +95,11 @@ def test_refuses_ambiguous_sensitive_or_hidden_targets(buttons):
 
 def test_never_uses_incomplete_or_insecure_fields():
     query = 'Type "hello" into the search field'
-    assert instant.named(query, table(FIELD)).text == 'type #1 "hello"'
-    assert instant.named("在搜索框输入“天气”", table(dict(FIELD, placeholder="搜索"))).text == 'type #1 "天气"'
+    assert instant.plan(instant.named(query, table(FIELD)), 128, 96) == ['type #1 "hello"']
+    chinese = instant.named("在搜索框输入“天气”", table(dict(FIELD, placeholder="搜索")))
+    assert instant.plan(chinese, 128, 96) == ['type #1 "天气"']
     assert instant.named(query, table(dict(FIELD, value="old"))) is None
+    assert instant.named(query, table(dict(FIELD, enabled=False))) is None
     assert instant.named(query, table(dict(FIELD, inexact=True))) is None
     assert instant.named(query, table(dict(FIELD, help="password"))) is None
     t = table(SEARCH)
@@ -552,7 +554,7 @@ def test_spoken_search_respects_confirmation_setting(tmp_path, monkeypatch):
 def test_chinese_search_keeps_exact_literal():
     t = table(dict(FIELD, placeholder="搜索"), dict(SEARCH, title="搜索"))
     i = instant.named("在搜索框输入‘天气’，然后点击搜索按钮。", t)
-    assert i.text == 'type #1 "天气"' and i.submit == "点击搜索按钮"
+    assert instant.plan(i, 128, 96) == ['type #1 "天气"'] and i.controls == (1, 2)
     assert not instant.named("在搜索框输入天气，然后点击搜索按钮", t)
     assert not instant.named("在搜索框输入“天气”并发送", t)
 
@@ -562,14 +564,24 @@ def test_traditional_search_preserves_both_text_and_control_spelling():
     t = table(field, button)
     request = "請在搜尋框輸入「臺北 天氣」，然後按一下搜尋按鈕。"
     i = instant.named(request, t)
-    assert i.text == 'type #1 "臺北 天氣"' and i.submit == "按一下搜尋按鈕"
-    assert instant.named(i.submit, t).text == "press #2"
+    assert instant.plan(i, 128, 96) == ['type #1 "臺北 天氣"'] and i.controls == (1, 2)
+    assert instant.plan(instant.named("按一下搜尋按鈕", t), 128, 96) == ["press #2"]
     assert not instant.named(request.replace("搜尋按鈕", "搜索按鈕"), t)
     assert not instant.named(request, table(field, dict(button, title="搜索")))
     assert not instant.named(request, table(dict(field, value="台北 天气"), button), typed="臺北 天氣")
     assert not instant.named("點擊搜尋然後按一下確認按鈕", t)
     assert not instant.named("在搜尋框輸入'甲'並送出'乙'", t)
-    assert instant.named("在搜尋框輸入「O’Reilly」", t).text == 'type #1 "O’Reilly"'
+    assert instant.plan(instant.named("在搜尋框輸入「O’Reilly」", t), 128, 96) == ['type #1 "O’Reilly"']
+
+
+def test_search_pairs_controls_in_action_order_and_rejects_late_ambiguity():
+    request = r'Type "A\B" into the search field, then press the Search button'
+    button, field = dict(SEARCH, n=4), dict(FIELD, n=12)
+    action = instant.named(request, table(button, field))
+    assert action.text == r"A\B" and action.controls == (12, 4)
+    assert instant.plan(action, 128, 96) == [r'type #12 "A\\B"']
+    for extra in (SEARCH, FIELD, dict(FIELD, role="AXSearchField"), dict(SEND, layer="menu")):
+        assert instant.named(request, table(button, field, extra)) is None
 
 
 @pytest.mark.parametrize("title", ["傳送", "下單", "發佈", "退訂", "送出", "刪除", "登錄", "清空垃圾桶"])

@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from letitcook.decide.base import Question
-from letitcook.decide.local import LocalDecider, risk_level
+from letitcook.decide.local import LocalDecider, readings, risk_level
 
 
 def decide(*questions, text=""):
@@ -44,6 +44,15 @@ def test_ordinary_text_is_not_risky(text):
 def test_only_whole_words_count():
     assert risk_level("postcard") == 0.0
     assert risk_level("compost") == 0.0
+
+
+def test_screen_labels_check_each_distinct_reading_once():
+    assert readings("Ｓｅａｒｃｈ") == ["search"]
+    assert readings("搜尋") == ["搜尋"]
+    assert readings("Se\u200bnd_button", risk=True) == ["send button"]
+    assert readings("pagó") == ["pagó", "pago"]
+    assert "pago" not in readings("pagó", risk=True)
+    assert "submit" in readings("Ѕubmİt", risk=True)
 
 
 def test_risky_beats_mild():

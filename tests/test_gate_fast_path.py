@@ -86,6 +86,7 @@ def test_buttons_never_take_the_fast_path():
         el(3, "AXTextField", "Search", id="send-box"),
         el(3, "AXTextField", "Search", help="Delete all"),
         el(3, "AXTextField", "Search", inexact=True),
+        el(3, "AXTextField", "Search", enabled=False),
         el(3, "AXTextField", "Name", dialog="Rename the file"),  # in a dialog: the screen decides
         el(3, "AXTextField", "Name", dialog="Delete “Report 12”? This cannot be undone."),
         el(3, "AXSecureTextField", "Notes"),

@@ -165,6 +165,8 @@ def normalize(text: str) -> str:
     Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝 and ligatures become Send; decomposed accents are
     composed), case folded (Paßwort becomes passwort) and invisible
     characters dropped."""
+    if text.isascii():
+        return text.casefold()
     return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).casefold()
 
 
@@ -181,33 +183,21 @@ def strip_marks(text: str) -> str:
 _MARKED_SAFE = re.compile(r"\bpagó\b")
 
 
-def readings(text: str) -> list[str]:
-    """`text` the four ways `risky` reads it: normalized, without combining
-    marks, and both with Cyrillic and Greek lookalike letters taken as Latin."""
+def readings(text: str, *, risk: bool = False) -> list[str]:
+    """Unique spellings after accent removal and Greek or Cyrillic lookalike folding."""
     n = normalize(text)
-    s = strip_marks(n)
-    return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
-
-
-def _match(text: str) -> bool:
-    return bool(RISKY.search(text) or RISKY_I18N.search(text) or RISKY_I18N_PLAIN.search(text))
+    if risk:
+        n = n.replace("_", " ")  # send_button is two words
+    if n.isascii():
+        return [n]
+    # Only the risk check exempts marked past tense such as "pagó".
+    s = strip_marks(_MARKED_SAFE.sub(" ", n) if risk else n)
+    return list(dict.fromkeys((n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES))))
 
 
 def risky(text: str) -> bool:
-    """A risk word in `text`, after `normalize`, read four ways: as is,
-    without combining marks (SUBMİT), and both with Cyrillic and Greek
-    lookalike letters taken as the Latin ones they imitate. The marks are
-    stripped from a copy only: the accented words in the lists (eliminación)
-    and Devanagari vowel signs need them.
-
-    An underscore is read as a space: it is a word character, so the word
-    boundary never found the word in an accessibility id such as
-    `send_button`, the only name an unlabelled icon button has."""
-    n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
-        if _match(t) or _match(t.translate(_LOOKALIKES)):
-            return True
-    return False
+    """Keep the original normalized spelling too. Some scripts need their accents."""
+    return any(RISKY.search(t) or RISKY_I18N.search(t) or RISKY_I18N_PLAIN.search(t) for t in readings(text, risk=True))
 
 
 def imperative(text: str) -> bool:
