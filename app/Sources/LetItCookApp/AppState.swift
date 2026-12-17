@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import Combine
 import LetItCookClient
 import LetItCookCore
@@ -1310,9 +1309,10 @@ final class AppState: ObservableObject {
             overlay.model.showError("Local speech unavailable. Type instead.")
             return
         }
+        guard openMicrophone() else { return }
         session.resumeInput()
         if pointing { session.beginPointing() }
-        listening = openMicrophone()
+        listening = true
     }
 
     func stopListening(cancel: Bool = false) {
@@ -1713,45 +1713,39 @@ final class HistoryStore {
 
 /// Permission checks; none of these prompt.
 final class PermissionsModel: ObservableObject {
-    @Published var screen = CGPreflightScreenCaptureAccess()
-    @Published var accessibility = AXIsProcessTrusted()
+    @Published private(set) var screen = ScreenCapturer.hasPermission
+    @Published private(set) var accessibility = AXPermission.trusted
     // Microphone state lives in MicrophonePermission (LetItCookClient/Audio.swift).
     private var timer: Timer?
 
-    func poll() {
+    func poll(_ state: AppState) {
         stopPolling()
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        refresh(state)
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self, weak state] timer in
+            guard let self, let state else { timer.invalidate(); return }
+            self.refresh(state)
+        }
     }
     func stopPolling() {
         timer?.invalidate()
         timer = nil
     }
-    func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+    func refresh(_ state: AppState) {
+        let sharing = state.session?.hasRecentScreenFrame == true || ScreenCapturer.hasPermission
+        let trusted = AXPermission.trusted
+        if screen != sharing { screen = sharing }
+        if accessibility != trusted { accessibility = trusted }
     }
     /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
-    static var allGranted: Bool {
-        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    static func allGranted(_ state: AppState) -> Bool {
+        AXPermission.trusted && (state.session?.hasRecentScreenFrame == true || ScreenCapturer.hasPermission)
+            && MicStreamer.permission == .authorized
     }
-    static func open(_ pane: String) {
+    func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.
-        switch pane {
-        case "Privacy_Microphone":
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                AVCaptureDevice.requestAccess(for: .audio) { _ in }
-                return
-            }
-        case "Privacy_ScreenCapture":
-            if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        case "Privacy_Accessibility":
-            if !AXIsProcessTrusted() {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            }
-        default: break
-        }
+        // MicrophonePermission already handles the first audio prompt.
+        if pane == "Privacy_ScreenCapture", !screen { _ = CGRequestScreenCaptureAccess() }
+        if pane == "Privacy_Accessibility", !accessibility { _ = AXPermission.check(prompt: true) }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
     }
 }

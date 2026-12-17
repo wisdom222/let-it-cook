@@ -258,19 +258,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         var full = fullDisplay
         var crop = CaptureSource.cropRegion(windows: windows, display: full)
         if moving || crop == nil {
-            guard !windows.isEmpty, let next = CaptureSource.singleDisplay(windows: windows, displays: displays()),
-                  moving || next.id != full.id else { return }
+            // A minimized window or a move with no unique destination must
+            // revoke the old coordinates even before a new display is known.
+            if !moving && (seq > 0 || !windows.isEmpty) {
+                stopLock.withLock { moving = true }
+                onHold?(.movingDisplay, now)
+            }
+            guard !windows.isEmpty, let next = CaptureSource.singleDisplay(windows: windows, displays: displays()) else { return }
             full = next
             crop = CaptureSource.cropRegion(windows: windows, display: full)
         }
         guard let crop else { return }
         let area = options.cropToTarget ? crop : full
-        let switchFilter = moving || full.id != fullDisplay.id
+        let switchFilter = moving
         guard switchFilter || area != display else { return }
-        if switchFilter && !moving {
-            stopLock.withLock { moving = true }
-            onHold?(.movingDisplay, now)
-        }
         regionPending = true
         let cfg = configuration(for: area, on: full), destination = full
         let finish: (Result<SCContentFilter?, Error>) -> Void = { [weak self] result in
@@ -401,8 +402,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The last reason frames were held, so the log says it once per change.
     var lastHold: SecureFieldMask.Hold?
     /// When the current hold began (session clock), and whether it was
-    /// reported: after `holdReportAfter` s of holding, `onHold` tells the
-    /// session (reason, since), and again with nil once frames flow.
+    /// reported. Definite permission loss is always reported immediately.
     var holdSince: Double?
     var holdReported: SecureFieldMask.Hold?
     var holdReportAfter = 2.0
@@ -427,7 +427,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let now = clock.now()
             let since = holdSince ?? now
             holdSince = since
-            if now - since >= holdReportAfter, holdReported != why {
+            if why == .noAccess || now - since >= holdReportAfter, holdReported != why {
                 holdReported = why
                 onHold?(why, since)
             }
@@ -443,12 +443,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
         guard !stopped else { return }
         stop()
-        onError?("capture stopped: \(error.localizedDescription)")
+        onError?("capture stopped by macOS (\((error as NSError).code))")
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, !stopped else { return }
-        guard sb.isValid, let pb = sb.imageBuffer else { lastCallback = clock.now(); return }
+        guard sb.isValid else { lastCallback = clock.now(); return }
         let info = Self.frameInfo(sb)
         let displayTime = (info?[.displayTime] as? NSNumber)?.uint64Value
         // When these pixels were on screen (an idle frame: nothing changed
@@ -456,7 +456,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // posted even when the frame beats that input's acknowledgement.
         let captured = displayTime.flatMap { clock.at(hostTicks: $0) }
         let status = (info?[.status] as? Int).flatMap { SCFrameStatus(rawValue: $0) }
-        process(pb, status: status, displayTime: displayTime, captured: captured)
+        process(sb.imageBuffer, status: status, displayTime: displayTime, captured: captured)
     }
 
     private static func frameInfo(_ sb: CMSampleBuffer) -> [SCStreamFrameInfo: Any]? {
@@ -467,6 +467,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Latest stream callback or snapshot attempt on the session clock.
     var lastCallback: Double = -1
+    private var suspendedAt: Double?
     private var lastSnapshot: Double = -1
     private var pendingWrite: Double?
     var snapshotPending = false
@@ -489,7 +490,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// A quiet stream needs a heartbeat. After typing into a private window,
     /// the service also needs a new control table without waiting for the next tick.
     func requestSnapshot(afterWrite: Double? = nil) {
-        guard !stopped, !snapshotPending, !filterPending, !regionPending else { return }
+        guard !stopped, suspendedAt == nil, !snapshotPending, !filterPending, !regionPending else { return }
         let asked = clock.now()
         if let afterWrite {
             guard options.guardsFrames, (lastCaptured ?? lastSent) < afterWrite else { return }
@@ -535,13 +536,27 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
-    func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
-        // Discard late pixels, never a suspension or blanking signal.
+    func process(_ pb: CVPixelBuffer?, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
+        // These callbacks may have no image buffer. Cancel any in-flight
+        // snapshot and wait for the stream itself to signal recovery.
+        let now = clock.now()
+        if status == .blank || status == .suspended || status == .stopped {
+            if suspendedAt == nil { onHold?(.captureStopped, now) }
+            suspendedAt = now
+            lastCallback = now
+            pendingWrite = nil
+            return
+        }
+        if let suspendedAt {
+            guard status == .complete || status == .started, (captured ?? now) >= suspendedAt else { return }
+            self.suspendedAt = nil
+            gate.reset()
+        }
+        guard let pb else { lastCallback = now; return }
         let complete = status == nil || status == .complete
         if complete || status == .idle, let captured, captured < lastSnapshot { return }
         // A queued buffer cannot answer a post-write request. Prefer a newer
         // complete frame, but keep heartbeats running if the snapshot stalls.
-        let now = clock.now()
         if let pendingWrite {
             if status == .idle && now - lastSent < options.heartbeat { return }
             if complete, let captured, captured < pendingWrite { return }
@@ -588,7 +603,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard !regionPending, let id = bound, boundAlive(id) else { return }
             let rects = appWindows(id.pid)
             follow(rects, of: id)
-            guard !regionPending, let fields = maskFields(.app(id.pid)) else { return }
+            guard !moving, !regionPending, let fields = maskFields(.app(id.pid)) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: rects,
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)

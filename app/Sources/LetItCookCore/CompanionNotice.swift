@@ -39,6 +39,9 @@ public struct CompanionNotice: Equatable, Sendable {
     /// long ones get a plain summary by code, and the card keeps the message.
     public static func error(code: String, message: String) -> CompanionNotice {
         let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code == "capture_start", msg == "Check Screen Recording permission" {
+            return .init(short: msg, full: "In System Settings → Privacy & Security → Screen & System Audio Recording, allow Let it Cook. Reopen the app if macOS asks.")
+        }
         if msg.count <= limit, !msg.isEmpty { return CompanionNotice(short: msg, full: msg) }
         let lower = msg.lowercased()
         let short: String

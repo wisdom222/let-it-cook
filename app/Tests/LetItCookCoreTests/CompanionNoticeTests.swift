@@ -39,6 +39,12 @@ import Testing
         #expect(n.short == "No audio: hold the talk keys" && n.full == n.short)
     }
 
+    @Test func screenPermissionIncludesTheSettingsPath() {
+        let message = "Check Screen Recording permission"
+        let notice = CompanionNotice.error(code: "capture_start", message: message)
+        #expect(notice.short == message && notice.full.contains("System Settings") && notice.full.contains("Let it Cook"))
+    }
+
     @Test func theConnectionNoticesFitAndExplain() {
         let r = CompanionNotice.reconnecting(reason: "The network connection was lost.", attempt: 2, of: 5)
         #expect(r.short == "Lost the brain. Reconnecting" && r.short.count <= 40)

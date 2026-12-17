@@ -98,6 +98,28 @@ import LetItCookCore
         c.stop()
     }
 
+    @Test func hidingTheWindowRevokesInputUntilItReappears() async throws {
+        let c = try capture()
+        defer { c.stop() }
+        let id = try #require(c.bound)
+        var events = [SecureFieldMask.Hold?]()
+        c.onHold = { why, _ in events.append(why) }
+        c.seq = 1
+        c.appWindows = { _ in [] }
+        c.displays = { Issue.record("No window to locate"); return [] }
+        try await refresh(c)
+        try await refresh(c)
+        #expect(events == [.movingDisplay] && c.bound == nil)
+        c.displays = { [original, other] in [original, other] }
+        c.appWindows = { _ in [(-220, 50, 30, 22)] }
+        c.configure = { process, dest, _ in
+            #expect(process == id && dest == 1)
+            return nil
+        }
+        try await refresh(c)
+        #expect(c.bound == id && c.regionSince > 0)
+    }
+
     @Test func aClosedCaptureCannotResumeWhenAnUpdateFinishesLate() async throws {
         let c = try capture()
         c.configure = { [weak c] _, _, _ in

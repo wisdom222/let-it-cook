@@ -66,7 +66,15 @@ extension AppState {
         } catch {
             closeMicrophone()
             session?.stopSpeaking()
-            if overlay.model.confirm == nil { overlay.model.showError("Microphone unavailable") }
+            if overlay.model.confirm == nil {
+                let issue = error as? MicStreamer.AccessError
+                overlay.model.showError(issue?.rawValue ?? "Microphone unavailable")
+                if issue == .denied {
+                    showProblem("In System Settings → Privacy & Security → Microphone, turn on Let it Cook. You can also type your request.")
+                } else if issue == .restricted {
+                    showProblem("This Mac restricts microphone access. Type your request or check Screen Time and device management settings.")
+                }
+            }
             return false
         }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in

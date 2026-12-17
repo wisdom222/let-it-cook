@@ -10,11 +10,15 @@ import LetItCookCore
         var onLevel: ((Double) -> Void)?
         var deviceID: UInt32?
         var fails = false
+        var accessError: MicStreamer.AccessError?
         var now = 1.0
         var stops = 0
         var events = [String]()
         var tail: Data?
-        func start() throws { if fails { throw CocoaError(.featureUnsupported) } }
+        func start() throws {
+            if let accessError { throw accessError }
+            if fails { throw CocoaError(.featureUnsupported) }
+        }
         func stop() { stops += 1; if let tail { onChunk?(tail) } }
         func emit(_ data: Data = Data(repeating: 0, count: 1920)) { onChunk?(data) }
     }
@@ -209,6 +213,20 @@ import LetItCookCore
         mic.emit()
         state.checkMicrophoneAudio()
         #expect(!state.listening && mic.events == ["input.audio.cancel"])
+    }
+
+    @Test(arguments: [MicStreamer.AccessError.denied, .restricted, .pending])
+    func missingAccessDoesNotStartLiveOrSubmitAudio(_ issue: MicStreamer.AccessError) {
+        defer { session.close() }
+        session.userStop()
+        mic.events.removeAll()
+        mic.accessError = issue
+        state.setLive(true)
+        state.startListening()
+        state.stopListening()
+        #expect(!state.live && !state.listening && state.audioTimer == nil && state.audioTake == nil)
+        #expect(session.stopped && mic.events.isEmpty && state.overlay.model.labelText == issue.rawValue)
+        if issue != .pending { #expect(state.answerKind == .problem && state.answer?.lowercased().contains("type your request") == true) }
     }
 
     @Test func failedStartAndEscapeLeaveNoRunningTapOrTranscript() {

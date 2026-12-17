@@ -439,8 +439,7 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_bundle: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
-    /// While the app holds every frame (a password field it cannot hide,
-    /// or no Accessibility access): the reason, and since when (session clock).
+    /// Why screen sharing is paused, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,

@@ -69,7 +69,6 @@ struct OnboardingView: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .ignoresSafeArea()
         .onAppear {
-            perms.poll()
             mic.refresh()
             apps = SettingsView.appChoices(state.privateApp)
             launchAtLogin = state.loginItem.isOn
@@ -77,7 +76,6 @@ struct OnboardingView: View {
             if !isStatic { remember(flow.step) }
         }
         .onDisappear {
-            perms.stopPolling()
             guideTask?.cancel()
             state.testVoice?.stop()
         }
@@ -85,7 +83,7 @@ struct OnboardingView: View {
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
-            perms.refresh()
+            if flow.step == .permissions { perms.refresh(state) }
         }
     }
 
@@ -405,6 +403,8 @@ struct OnboardingView: View {
                 }
             }
         }
+        .onAppear { if !isStatic { perms.poll(state) } }
+        .onDisappear { perms.stopPolling() }
         if grantedCount < 3 {
             Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
@@ -448,9 +448,9 @@ struct OnboardingView: View {
                 .obLabel("\(p.name): not allowed yet")
             Button(button) {
                 if isMic {
-                    Task { await mic.resolve { PermissionsModel.open(p.pane) } }
+                    Task { await mic.resolve { perms.open(p.pane) } }
                 } else {
-                    PermissionsModel.open(p.pane)
+                    perms.open(p.pane)
                 }
             }
             .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))

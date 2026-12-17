@@ -43,7 +43,8 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     public enum Hold: String, Equatable, Sendable {
-        case movingDisplay = "frame held: the shared app moved to another display"
+        case captureStopped = "frame held: screen capture stopped"
+        case movingDisplay = "frame held: waiting for the shared window"
         case focusedUnknown = "frame held: the focused element may be a password field and could not be checked"
         case noBounds = "frame held: focused password field has no bounds"
         case noAccess = "frame held: Accessibility is off, so password fields cannot be hidden"
@@ -54,6 +55,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
             switch self {
+            case .captureStopped: return "Screen sharing stopped"
             case .movingDisplay: return "Waiting for the shared window"
             case .noAccess: return "Allow Accessibility to share the screen"
             case .noBounds: return "Screen paused: a password field is focused"

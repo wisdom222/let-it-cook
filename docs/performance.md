@@ -216,6 +216,19 @@ On a Mac with one active display, the same FixtureApp window moved 80 points hor
 
 Separate tests simulated switching between 1× and 2× displays, including identical output dimensions, a failed update, a move back, and late pixels and password scans. Physical multi-display behavior still needs a second monitor.
 
+### Starting and stopping on the Mac
+
+A debug Swift harness started a real local Python service with a demo planner on a free loopback port. Each comparison ran eight launches in each of four blocks, earlier then revised then revised then earlier. Start time ends at the launcher's ready result. Each trial also verified a listening socket and the selected planner before timing shutdown.
+
+| Median of 16 launches per build | Earlier start / stop (ms) | Revised start / stop (ms) |
+|---|---:|---:|
+| Development checkout under load | 210.98 / 55.87 | 175.22 / 1.34 |
+| Clean exports of [c22f48b](https://github.com/wisdom222/let-it-cook/commit/c22f48b) and [d712b35](https://github.com/wisdom222/let-it-cook/commit/d712b35) | 208.80 / 56.84 | 92.43 / 0.84 |
+
+The revised launcher waits for the service to report both listeners ready and for the child process to exit on shutdown. The two runs used different working directories and system loads. These figures exclude app rendering and model loading.
+
+In a separate test a simulated Live provider took 300 ms to connect. A real Unix-socket WebSocket sent Stop during that wait. Across two blocks of 12 trials, [fcfeacf](https://github.com/wisdom222/let-it-cook/commit/fcfeacf) reported Live on after Stop in all 24 trials, with median waits of 302.4 and 302.3 ms for the off acknowledgement. [c22f48b](https://github.com/wisdom222/let-it-cook/commit/c22f48b) had no late activations and medians of 0.141 and 0.127 ms. This measures local cancellation while connecting.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.

@@ -161,8 +161,27 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
+    public enum AccessError: String, Error {
+        case pending = "Allow the microphone, then try again"
+        case denied = "Microphone access is off"
+        case restricted = "Microphone access is restricted"
+    }
+
+    static func checkAccess(_ state: AVAuthorizationStatus, request: () -> Void) throws {
+        switch state {
+        case .authorized: return
+        case .notDetermined:
+            request()
+            throw AccessError.pending
+        case .denied: throw AccessError.denied
+        default: throw AccessError.restricted
+        }
+    }
+
     public func start() throws {
         guard !running else { return }
+        // A permission dialog may outlive the key press. Never open a tap from its callback.
+        try Self.checkAccess(Self.permission) { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.

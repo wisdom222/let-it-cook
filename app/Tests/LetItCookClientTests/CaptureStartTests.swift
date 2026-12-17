@@ -65,6 +65,9 @@ import LetItCookCore
 
     @Test func beforeFirstFrameOnlyTheSelectedAppCanLaunch() async {
         let s = privateSession()
+        s.capturer = s.newCapturer()
+        s.capturer = s.newCapturer()
+        #expect(s.framesHeld == nil)
         s.executor.resolveOpen = { .app(path: "/Applications/\($0).app") }
         var opened: [OpenTarget] = [], results: [Bool] = []
         s.executor.performOpen = { app, _ in opened.append(app); return nil }
@@ -95,17 +98,45 @@ import LetItCookCore
                    WireCommand(cmdID: "move", line: "move 10 10", frameSeq: 7, mode: "drive")]
         s.pump()
         #expect(s.inputUnfinished)
+        var reported = [ClientState]()
+        s.connection.sentTap = { event in
+            if event.type == EventType.clientState, let state = try? event.payload(ClientState.self) { reported.append(state) }
+        }
         if replace {
             s.capturer = s.newCapturer()
         } else {
             source.stop()
             source.onError?("capture stopped: the target app exited")
             await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            s.capturer = s.newCapturer()  // a retry should not publish the same hold twice
         }
+        #expect(reported.count == 1 && reported.first?.frames_held == SecureFieldMask.Hold.captureStopped.rawValue)
+        #expect(reported.first?.frontmost_app == nil && reported.first?.ax_focus == nil)
+        #expect(reported.first?.pointer == .init(x: 0, y: 0))
         #expect(!s.inputUnfinished && !s.acceptsFrame(7) && s.latest == nil)
         #expect(s.pendingElements == nil && s.tables.latest == nil && !s.history.contains(7))
         #expect(s.executor.postedCount == 0)
         s.close()
+    }
+
+    @Test(arguments: [false, true])
+    func onlyFreshRealFramesCountAsCaptureEvidence(_ blank: Bool) {
+        var cfg = SessionConfig()
+        cfg.captureMode = .screen
+        cfg.blankFrames = blank
+        let s = verifiedSession(config: cfg)
+        defer { s.close() }
+        let source = s.newCapturer()
+        s.capturer = source
+        s.capturing = true
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        for offset in [-7.0, 2, -1] {
+            s.lastFrameSeq += 1
+            s.history.record(seq: s.lastFrameSeq, ts: s.clock.now() + offset, changedRect: nil)
+            #expect(s.hasRecentScreenFrame == (!blank && offset == -1))
+        }
+        s.capturer = s.newCapturer()
+        #expect(!s.hasRecentScreenFrame && s.history.latest == nil)
     }
 
     @Test func reportsOneActionableErrorPerFailureAndAllowsRetry() {
@@ -147,7 +178,8 @@ import LetItCookCore
     }
 
     @Test func replacedCaptureCannotResumeOrStopItsSuccessor() async {
-        let session = ClientSession(config: SessionConfig())
+        let session = privateSession()
+        defer { session.close() }
         let old = session.newCapturer(), next = session.newCapturer()
         session.capturer = old
         session.capturing = true
@@ -159,7 +191,35 @@ import LetItCookCore
         #expect(session.framesHeld?.why == .noBounds && session.capturing)
         next.onHold?(nil, 0)
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-        #expect(session.framesHeld == nil)
+        #expect(session.framesHeld?.why == .noBounds)  // no new pixels yet
+    }
+
+    @Test func stopRejectsLatePixelsAndOnlyANewFrameResumesSharing() async {
+        let s = privateSession()
+        defer { s.close() }
+        let connection = s.connection
+        // Run the delegate in isolation. The task is never started.
+        connection.urlSession(.shared, webSocketTask: URLSession.shared.webSocketTask(with: connection.url), didOpenWithProtocol: nil)
+        var events = [String]()
+        connection.sentTap = { events.append($0.type) }
+        func frame(_ seq: UInt32, captured: Double? = nil) -> CapturedFrame {
+            CapturedFrame(jpeg: Data([1]), seq: seq, ts: s.clock.now(), width: 1, height: 1,
+                          display: FlightDispatchTests.display, captured: captured)
+        }
+        s.sendFrame(frame(1))
+        s.userInput(.killAll)
+        s.sendFrame(frame(2))
+        let stale = s.clock.now()
+        #expect(s.stopped && s.latest == nil && s.framesHeld?.why == .captureStopped)
+        #expect(events == [EventType.mediaFrameMeta, EventType.inputNack, EventType.clientState])
+        s.resumeInput()
+        s.sendFrame(frame(1))
+        s.sendFrame(frame(3, captured: stale))
+        #expect(connection.sentFrames == 1 && !s.acceptsFrame(1) && s.framesHeld != nil)
+        s.sendFrame(frame(4))
+        #expect(events.suffix(2) == [EventType.clientState, EventType.mediaFrameMeta])
+        #expect(connection.sentFrames == 2 && s.acceptsFrame(4) && !s.acceptsFrame(1))
+        #expect(s.framesHeld == nil && s.history.latest?.seq == 4)
     }
 
     @Test func ignoresLateFailureAfterReplacementOrClose() {

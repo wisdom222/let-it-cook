@@ -23,6 +23,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @StateObject var perms = PermissionsModel()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
@@ -279,20 +280,22 @@ struct SettingsView: View {
             memorySection
             if !state.sharesOwnWindows { appNotesSection }
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
-                    PermissionsModel.open("Privacy_ScreenCapture")
+                permissionRow("Screen Recording", perms.screen) {
+                    perms.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", AXIsProcessTrusted()) {
-                    PermissionsModel.open("Privacy_Accessibility")
+                permissionRow("Accessibility", perms.accessibility) {
+                    perms.open("Privacy_Accessibility")
                 }
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
-                    Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
+                    Task { await mic.resolve { perms.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
+                .onAppear { mic.refresh(); perms.poll(state) }
+                .onDisappear { perms.stopPolling() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     mic.refresh()
+                    perms.refresh(state)
                 }
             }
         }
@@ -309,7 +312,9 @@ struct SettingsView: View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
+                    .accessibilityLabel(ok ? "Allowed" : "Not yet allowed")
                 Button(button, action: action)
+                    .accessibilityLabel("\(button) \(name)")
             }
         }
     }

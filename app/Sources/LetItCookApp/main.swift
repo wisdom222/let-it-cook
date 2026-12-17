@@ -435,7 +435,7 @@ enum AppWindows {
             let flow = state.onboarded ? OnboardingFlow()
                 : OnboardingFlow.resume(saved: state.onboardingResumeStep,
                                         .init(consentCovered: state.disclosureAccepted,
-                                              permissionsGranted: PermissionsModel.allGranted))
+                                              permissionsGranted: PermissionsModel.allGranted(state)))
             view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":

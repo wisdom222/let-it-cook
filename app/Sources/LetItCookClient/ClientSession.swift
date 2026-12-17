@@ -137,7 +137,7 @@ public final class ClientSession {
     var capturer: ScreenCapturer? {
         get { generationLock.withLock { _capturer } }
         set {
-            if config.captureMode == .app, let old = capturer, old !== newValue { invalidateFrames() }
+            if let old = capturer, old !== newValue { pauseCapture() }
             generationLock.withLock { _capturer = newValue }
         }
     }
@@ -465,17 +465,20 @@ public final class ClientSession {
             }
         }
         c.onFrame = { [weak c] frame in deliver { if c?.stopped == false { $0.sendFrame(frame) } } }
-        c.onHold = { why, since in deliver { $0.heldFrames(why, since: since) } }
+        // Even a successful mask can be followed by a failed encode.
+        // Only sendFrame can announce that pixels are available again.
+        c.onHold = { why, since in
+            if let why { deliver { $0.heldFrames(why, since: since) } }
+        }
         c.onLog = { line in deliver { $0.events.log(line) } }
         c.onError = { error in
             deliver { session in
                 session.events.log(error)
                 if session.capturer?.stopped == true {
                     session.capturing = false
-                    session.invalidateFrames()
+                    session.pauseCapture()
                 }
                 if error == ScreenCapturer.needsAccessibility {
-                    session.overlay?.model.showError("Allow Accessibility to share the screen")
                     session.events.error(ErrorEvent(code: "accessibility", message: error))
                 }
             }
@@ -499,22 +502,32 @@ public final class ClientSession {
 
     private var lastCaptureFailure: String?
 
+    /// For permission hints only. A valid frame can arrive before macOS
+    /// updates its preflight result. Never count a blank demo or a held view.
+    public var hasRecentScreenFrame: Bool {
+        guard config.captureEnabled, !config.blankFrames, brainVerified, !stopped,
+              capturing, capturer?.stopped == false, latest != nil,
+              let frame = history.latest, frame.seq == lastFrameSeq, acceptsFrame(frame.seq) else { return false }
+        return (0...5).contains(clock.now() - frame.ts)
+    }
+
     /// The socket can be healthy even when capture never produced a frame.
     /// Keep system error text and private app names out of the overlay.
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
+        let missingGrant = !permitted && !hasRecentScreenFrame
         capturing = false
-        if source.bound != nil { source.stop(); invalidateFrames() }
+        if source.bound != nil || latest != nil { source.stop(); pauseCapture() }
         let cause = error as NSError
         let message: String
-        if !permitted {
+        if missingGrant {
             message = "Check Screen Recording permission"
         } else if cause.domain == "Let it Cook", cause.code == 2 {
             message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
         } else {
             message = "Screen capture failed. Try reconnecting."
         }
-        events.log("capture failed: \(cause.domain) (\(cause.code))")
+        events.log("capture failed (\(cause.code)): \(message)")
         // Multiple launch and Space notifications can describe one failure.
         guard lastCaptureFailure != message else { return }
         lastCaptureFailure = message
@@ -574,7 +587,10 @@ public final class ClientSession {
         connection.send(event)
     }
 
+    private var resumedAt: Double = -.infinity
+
     public func resumeInput() {
+        if stopped { resumedAt = clock.now() }
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -787,9 +803,10 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen, brainVerified else { return }
+        guard connection.isOpen, brainVerified, !stopped, f.seq > lastFrameSeq,
+              (f.captured ?? f.ts) >= resumedAt else { return }
         lastCaptureFailure = nil
-        lastFrameSeq = max(lastFrameSeq, f.seq)
+        lastFrameSeq = f.seq
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
@@ -876,8 +893,7 @@ public final class ClientSession {
         return bundle
     }
 
-    /// Frames held for a while (SecureFieldMask): the brain pauses until they
-    /// flow again, and the user sees why.
+    /// A shared screen is unavailable until a new frame goes out.
     var framesHeld: (why: SecureFieldMask.Hold, since: Double)?
     /// The last frame seq sent this session, across capture restarts.
     var lastFrameSeq: UInt32 = 0
@@ -890,18 +906,22 @@ public final class ClientSession {
         return seq > heldThrough && seq <= lastFrameSeq
     }
 
-    private func invalidateFrames() {
-        heldThrough = lastFrameSeq
-        latest = nil
-        if inputUnfinished { halt(nack: .userInput) }
+    private func pauseCapture() {
+        // Before the first frame, the selected app may still need to launch.
+        if lastFrameSeq > 0 { heldFrames(.captureStopped, since: clock.now()) }
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
-        if why != nil && framesHeld == nil { invalidateFrames() }
+        guard why != framesHeld?.why else { return }
+        if why != nil && framesHeld == nil {
+            heldThrough = lastFrameSeq
+            latest = nil
+            if inputUnfinished { halt(nack: .userInput) }
+        }
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
-            if why != .movingDisplay { overlay?.model.showError(why.overlayText) }
+            if !stopped && why != .movingDisplay { overlay?.model.showError(why.overlayText) }
         } else {
             events.log("frames flow again")
         }
@@ -910,10 +930,9 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard brainVerified else { return }
-        let front = Apps.frontmost
-        let p = Displays.pointer
-        guard !busy || force else { return }
+        guard brainVerified, force || (!busy && !stopped) else { return }
+        let front = framesHeld == nil ? Apps.frontmost : nil
+        let p = framesHeld == nil ? Displays.pointer : .zero
         let bound = executor.capturedApp
         let restricted = config.captureMode == .app
         let canRead = !restricted || (bound != nil && latest != nil)
@@ -1493,8 +1512,7 @@ public final class ClientSession {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
         case .killAll:
-            halt(nack: .escape)
-            stopped = true
+            userStop()
             overlay?.model.set(state: .paused, text: "Stopped")
         }
     }
@@ -1502,6 +1520,7 @@ public final class ClientSession {
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        pauseCapture()
     }
 
     /// Cancel pending work, release held input, tell the brain.

@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
@@ -135,6 +136,26 @@ import Testing
         box.pending?(pb)
         drain(c)
         #expect(box.asked == 2 && c.framesSeen == 1 && box.frames.isEmpty && !c.snapshotPending)
+    }
+
+    @Test(arguments: [SCFrameStatus.blank, .suspended, .stopped])
+    func suspensionWithoutPixelsPausesSharingUntilTheStreamRecovers(_ status: SCFrameStatus) throws {
+        let (c, box) = try capturer(quiet: 1.5, answer: false)
+        let pixels = try SecureFieldMaskTests.white()
+        let previous = c.clock.now() - 1
+        var holds: [SecureFieldMask.Hold?] = []
+        c.onHold = { reason, _ in holds.append(reason) }
+        c.requestSnapshot()
+        for _ in 0..<2 { c.process(nil, status: status, displayTime: nil, captured: nil) }
+        box.pending?(pixels)
+        drain(c)
+        c.lastCallback = -3
+        c.requestSnapshot()
+        c.process(pixels, status: .idle, displayTime: nil, captured: c.clock.now())
+        c.process(pixels, status: .complete, displayTime: nil, captured: previous)
+        #expect(holds == [.captureStopped] && box.asked == 1 && box.frames.isEmpty)
+        c.process(pixels, status: .complete, displayTime: nil, captured: c.clock.now())
+        #expect(box.frames.count == 1)
     }
 
     @Test func aSilentStreamGetsAFreshPictureAsAHeartbeat() throws {

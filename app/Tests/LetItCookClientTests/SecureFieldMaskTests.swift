@@ -63,6 +63,9 @@ import Testing
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         capture.onLog = { logs.append($0) }
         capture.onError = { errors.append($0) }
+        var reports: [SecureFieldMask.Hold?] = []
+        capture.onHold = { why, _ in reports.append(why) }
+        capture.holdReportAfter = 60
         var verdict = SecureFieldMask.Verdict.hold(.noBounds)
         capture.secureFields = { _ in verdict }
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
@@ -73,6 +76,7 @@ import Testing
         verdict = .hold(.noAccess)
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
         #expect(frames.isEmpty && errors == [ScreenCapturer.needsAccessibility])
+        #expect(reports == [.noAccess])
         // Back: frames flow, masked.
         verdict = .mask([Self.field])
         capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area)

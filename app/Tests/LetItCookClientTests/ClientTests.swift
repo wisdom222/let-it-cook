@@ -16,6 +16,16 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @Test func theMicrophoneOnlyPromptsOnceOnAnUndecidedStart() throws {
+        var prompts = 0
+        try MicStreamer.checkAccess(.authorized) { prompts += 1 }
+        for (status, issue) in [(AVAuthorizationStatus.denied, MicStreamer.AccessError.denied),
+                                (.restricted, .restricted), (.notDetermined, .pending)] {
+            #expect(throws: issue) { try MicStreamer.checkAccess(status) { prompts += 1 } }
+        }
+        #expect(prompts == 1)
+    }
+
     // MARK: Self-test session switches
 
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
