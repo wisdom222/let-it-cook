@@ -206,6 +206,20 @@ With `tracemalloc` enabled after agent construction, the [earlier implementation
 
 Compared with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), the recovery wait now listens for frame delivery even when it has a 100 ms fallback timer for Stop. In 50 paired trials a second synthetic frame was pushed after 1, 3, …, 99 ms on the same Python event loop. From just before `push` to the waiting coroutine receiving that frame, median / nearest-rank p95 were 50.7 / 102.2 ms upstream and 0.115 / 0.764 ms here. Scheduler load can affect either result. The measurement excludes capture, decoding, recognition, planning and input. Ordinary waits without a poll already used notifications. [Tests](../tests/test_frame_wait_budget.py) check both wake-up paths and the deadline.
 
+### Finding a control on a Mac
+
+The Swift comparison uses the frame history and element ordering from [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee). Both versions ran in the same optimized executable on the M5, alternating order over 31 timed batches after two warm-ups. Values are median / nearest-rank p95 per operation. They exclude macOS Accessibility calls, capture, model time and event delivery.
+
+| Operation | Freefall | Let it Cook |
+|---|---:|---:|
+| Register and check latest frame, ns | 139 / 154 | 21 / 32 |
+| Register and check four frames back, ns | 149 / 161 | 40 / 52 |
+| Order 12 controls, store table and resolve #2, µs | 8.2 / 9.4 | 2.5 / 2.8 |
+| Same, 150 candidates, µs | 266 / 462 | 35 / 70 |
+| Same, 450 candidates capped at 150, µs | 908 / 1,003 | 80 / 124 |
+
+Frame batches contain 20,000 fixed-geometry frames, with one small update for every two heartbeats and 64 entries retained. Table batches cycle through eight synthetic trees with overlapping positions, transient layers and disabled controls. Across 972 input and limit combinations the two versions returned identical ordered rows, numbers, references and truncation flags. Let it Cook sorts keys and copies only the selected entries. Table reuse also requires the same live controls, snapshots and truncation status. The executor reads the selected control again before acting.
+
 ### Text safety checks
 
 The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/clients/brain/gate/tests/fixtures/gate_cases.json) yielded 37,274 distinct strings across texts, probes and fuzz cases. Two checks were compared using the same Mac deny patterns in both implementations. First examine alternate spellings for a deny, then check remaining strings for an encoded letter or digit that calls for confirmation. Both versions denied 11,566 and flagged another 129. The older normalization at 9f629e4 denied 10,813. No fixture command was executed.

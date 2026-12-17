@@ -33,7 +33,6 @@ import Testing
         let mapping = try #require(s.latest)
         s.lastFrameSeq = 1
         let old = s.tables.add([])
-        s.lastTable = (old, [], [1512, 982])
         s.pendingElements = (1, mapping)
         var results = [String: ExecOutcome]()
         s.events.commandDone = { cmd, outcome in results[cmd.cmd_id] = outcome }
@@ -43,7 +42,7 @@ import Testing
         s.queue = [line("waiting", 1, "wait 20"), line("queued", 1)]
         s.pump()
         s.heldFrames(.noBounds, since: 0)
-        #expect(!s.inputUnfinished && s.tables.latest == nil && s.lastTable == nil && s.pendingElements == nil)
+        #expect(!s.inputUnfinished && s.tables.latest == nil && s.pendingElements == nil)
         #expect(s.latest == nil && s.history.entries.isEmpty && !s.acceptsFrame(2))
         s.heldFrames(nil, since: 0)
         #expect(!s.acceptsFrame(2))

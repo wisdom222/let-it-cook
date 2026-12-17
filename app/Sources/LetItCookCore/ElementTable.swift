@@ -71,15 +71,13 @@ public enum ElementOrdering {
     /// order; capped at `limit` and numbered from 1. Returns the entries and
     /// whether any were cut.
     public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
-        func group(_ e: ElementEntry<Ref>) -> Int {
-            (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
-        }
-        let sorted = items.enumerated().sorted { a, b in
-            let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
-            let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
-            return ka < kb
-        }.map(\.element)
-        var out = Array(sorted.prefix(max(0, limit)))
+        // Sort small keys, keeping the original index as the last tie-break.
+        // Only copy the rows that fit in the wire table.
+        let order = items.enumerated().map { i, e in
+            let group = (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
+            return (group, e.info.y / 8, e.info.x, i)
+        }.sorted(by: <)
+        var out = order.prefix(max(0, limit)).map { items[$0.3] }
         for i in out.indices {
             out[i].info.n = i + 1
             out[i].info.enabled = out[i].snapshot.enabled ? nil : false
@@ -87,40 +85,43 @@ public enum ElementOrdering {
         return (out, items.count > out.count)
     }
 
-    /// Same elements, same names, same rects: the brain's table still holds.
-    public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info }
+    public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>],
+                                      sameRef: (Ref, Ref) -> Bool = { _, _ in true }) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy {
+            $0.info == $1.info && $0.snapshot == $1.snapshot && sameRef($0.ref, $1.ref)
+        }
     }
 }
 
-/// The client's last few tables, so a command written against a table the
-/// brain showed a moment ago still resolves (and is then re-checked).
+/// One copy of each numbered table. A new ID never revives a discarded handle.
 public struct ElementTableStore<Ref> {
     public var capacity: Int
-    public private(set) var order: [String] = []
-    var tables: [String: [Int: ElementEntry<Ref>]] = [:]
-    var counter = 0
+    private var tables: [(id: String, entries: [ElementEntry<Ref>], truncated: Bool)] = []
+    private var counter = 0
+    public var latest: String? { tables.last?.id }
+    public var order: [String] { tables.map(\.id) }
 
     public init(capacity: Int = 8) { self.capacity = capacity }
 
-    /// Store a numbered table; returns its id.
-    public mutating func add(_ entries: [ElementEntry<Ref>]) -> String {
+    public func matching(_ entries: [ElementEntry<Ref>], truncated: Bool, sameRef: (Ref, Ref) -> Bool) -> String? {
+        guard let t = tables.last, t.truncated == truncated,
+              ElementOrdering.sameTable(t.entries, entries, sameRef: sameRef) else { return nil }
+        return t.id
+    }
+
+    public mutating func add(_ entries: [ElementEntry<Ref>], truncated: Bool = false) -> String {
         counter += 1
         let id = "e\(counter)"
-        var byN: [Int: ElementEntry<Ref>] = [:]
-        for e in entries { if let n = e.info.n { byN[n] = e } }
-        tables[id] = byN
-        order.append(id)
-        while order.count > capacity { tables[order.removeFirst()] = nil }
+        tables.append((id, entries, truncated))
+        if tables.count > capacity { tables.removeFirst(tables.count - max(0, capacity)) }
         return id
     }
 
-    public var latest: String? { order.last }
-
-    public func lookup(table: String, n: Int) -> ElementEntry<Ref>? { tables[table]?[n] }
-
-    public mutating func removeAll() {
-        tables.removeAll()
-        order.removeAll()
+    public func lookup(table: String, n: Int) -> ElementEntry<Ref>? {
+        guard n > 0, let rows = tables.last(where: { $0.id == table })?.entries else { return nil }
+        if n <= rows.count, rows[n - 1].info.n == n { return rows[n - 1] }
+        return rows.last { $0.info.n == n }
     }
+
+    public mutating func removeAll() { tables.removeAll() }
 }

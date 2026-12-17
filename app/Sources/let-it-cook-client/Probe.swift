@@ -11,61 +11,56 @@ enum Probe {
 
     static func node(app name: String, id: String) -> AXNode {
         let root = AXNode.application(pid: app(name).processIdentifier)
-        let match: (AXNode) -> Bool = { $0.identifier == id || ($0.title == id && !$0.title.isEmpty) }
+        let match: (AXNode) -> Bool = { $0.identifier == id || (!id.isEmpty && $0.title == id) }
         // An app can take a moment to answer AX after launch: retry for 3 s.
         for _ in 0..<15 {
-            if let n = windows(of: root).lazy.compactMap({ $0.first(where: match) }).first { return n }
+            if let n = root.allWindows.lazy.compactMap({ $0.first(where: match) }).first { return n }
             usleep(200_000)
         }
         fail("no element '\(id)' in \(name)")
     }
 
-    /// AXWindows, else window-role children (some apps only expose the latter).
-    static func windows(of root: AXNode) -> [AXNode] { root.allWindows }
-
     static func dump(app name: String, depth: Int) {
         let root = AXNode.application(pid: app(name).processIdentifier)
         func walk(_ n: AXNode, _ d: Int) {
             let f = n.frame.map { String(format: " @%.0f,%.0f %.0fx%.0f", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
-            let id = n.identifier.isEmpty ? "" : " #\(n.identifier)"
-            print(String(repeating: "  ", count: d) + n.description + id + f)
-            if d < depth { for c in n.children { walk(c, d + 1) } }
+            let id = n.identifier
+            print(String(repeating: "  ", count: d) + n.description + (id.isEmpty ? "" : " #\(id)") + f)
+            if d < depth, !n.isSecure { for c in n.children { walk(c, d + 1) } }
         }
         // Windows only: the menu bar holds system menus (recent items etc.).
         print(root.description)
-        let wins = windows(of: root)
+        let wins = root.allWindows
         if wins.isEmpty { print("  (no AX windows)") }
         for w in wins { walk(w, 1) }
     }
 
-    /// Element center in frame pixels for the display that holds it. With
-    /// `appFrame`, in the pixels of a frame cropped to the app's windows (what
-    /// `let-it-cook-client connect --target-app` sends by default).
-    static func locate(app name: String, id: String, appFrame: Bool = false) -> (x: Int, y: Int, mapping: Mapping) {
+    /// Both probes use the same display and optional target-app crop.
+    private static func frame(_ name: String, _ id: String, _ appFrame: Bool) -> (CGRect, Mapping) {
         let n = node(app: name, id: id)
         guard let f = n.frame else { fail("element '\(id)' has no frame") }
-        let center = CGPoint(x: f.midX, y: f.midY)
-        var d = Displays.containing(center) ?? Displays.main
-        if appFrame, let r = ScreenCapturer.appRegion(pid: app(name).processIdentifier, in: d) { d = r }
-        let m = Displays.mapping(for: d)
-        guard let s = m.toShot(center.x, center.y) else { fail("element is off screen") }
+        var d = Displays.containing(CGPoint(x: f.midX, y: f.midY)) ?? Displays.main
+        if appFrame, let r = ScreenCapturer.appRegion(pid: n.pid, in: d) { d = r }
+        return (f, Displays.mapping(for: d))
+    }
+
+    static func locate(app name: String, id: String, appFrame: Bool = false) -> (x: Int, y: Int, mapping: Mapping) {
+        let (f, m) = frame(name, id, appFrame)
+        guard let s = m.toShot(f.midX, f.midY) else { fail("element is off screen") }
         return (s.x, s.y, m)
     }
 
     /// Element bounds in frame pixels: x y w h (for click-accuracy benches).
     /// appFrame: in the cropped target-app frame, like `locate --in-app-frame`.
     static func locateRect(app name: String, id: String, appFrame: Bool = false) -> (x: Int, y: Int, w: Int, h: Int) {
-        let n = node(app: name, id: id)
-        guard let f = n.frame else { fail("element '\(id)' has no frame") }
-        var d = Displays.containing(CGPoint(x: f.midX, y: f.midY)) ?? Displays.main
-        if appFrame, let r = ScreenCapturer.appRegion(pid: app(name).processIdentifier, in: d) { d = r }
-        let m = Displays.mapping(for: d)
+        let (f, m) = frame(name, id, appFrame)
         guard let a = m.toShot(f.minX, f.minY), let b = m.toShot(f.maxX, f.maxY) else { fail("element is off screen") }
         return (a.x, a.y, b.x - a.x, b.y - a.y)
     }
 
     static func read(app name: String, id: String) -> String {
         let n = node(app: name, id: id)
+        guard !n.isSecure else { fail("cannot read a secure field") }
         return n.value ?? n.title
     }
 
@@ -132,10 +127,10 @@ enum Probe {
         }
         guard !lines.isEmpty else { return }
         let exec = Executor(mode: mode, targetApp: name)
-        let byN = Dictionary(entries.map { ($0.info.n ?? 0, $0) }, uniquingKeysWith: { a, _ in a })
         for l in lines {
             guard let cmd = CommandParser.parse(l)?.command, let n = cmd.element else { print("  REJECT \(l): not an element line"); continue }
-            guard let e = byN[n] else { print("  FAIL \(l): no element #\(n)"); continue }
+            guard n > 0, n <= entries.count else { print("  FAIL \(l): no element #\(n)"); continue }
+            let e = entries[n - 1]
             let t = Date()
             let out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: m)
             let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")

@@ -15,7 +15,7 @@ public enum ElementContext {
     /// “Report 12”? This cannot be undone." is a delete. Titled groups are
     /// not: a settings pane titled "Notifications for sent mail" would make
     /// every switch in it ask.
-    public static func isDialog(role: String, subrole: String, title: String) -> Bool {
+    public static func isDialog(role: String, subrole: String, title _: String = "") -> Bool {
         role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXSystemDialog"
             || subrole == "AXApplicationDialog" || subrole == "AXApplicationAlertDialog"
     }
@@ -29,10 +29,7 @@ public enum ElementContext {
         case "AXMenu": return "menu"
         case "AXPopover": return "popover"
         case "AXSheet": return "sheet"
-        case "AXDialog": return "dialog"
-        default:
-            return subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXApplicationDialog"
-                || subrole == "AXApplicationAlertDialog" ? "dialog" : nil
+        default: return isDialog(role: role, subrole: subrole) ? "dialog" : nil
         }
     }
 
@@ -99,9 +96,12 @@ public enum ElementContext {
         var depth = 0
         while let a = p, depth < maxDepth {
             depth += 1
-            let own = a.title.isEmpty ? a.label : a.title
-            if isDialog(role: a.role, subrole: a.subrole, title: own) { return dialogText(of: a, title: own) }
-            if a.role == "AXWindow" || a.role == "AXApplication" { return "" }
+            let role = a.role
+            if isDialog(role: role, subrole: a.subrole) {
+                let title = a.title
+                return dialogText(of: a, title: title.isEmpty ? a.label : title)
+            }
+            if role == "AXWindow" || role == "AXApplication" { return "" }
             p = a.parent
         }
         return ""

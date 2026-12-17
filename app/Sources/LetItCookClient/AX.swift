@@ -37,24 +37,13 @@ public struct AXNode: CustomStringConvertible {
         return p
     }
 
-    public var children: [AXNode] {
-        guard let arr = attr(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
-        return arr.map(AXNode.init)
-    }
+    public var children: [AXNode] { nodes(kAXChildrenAttribute) }
+    public var windows: [AXNode] { nodes(kAXWindowsAttribute) }
+    public var parent: AXNode? { node(kAXParentAttribute) }
+    public var focused: AXNode? { node(kAXFocusedUIElementAttribute) }
 
-    public var parent: AXNode? {
-        guard let v = attr(kAXParentAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
-    }
-
-    public var focused: AXNode? {
-        guard let v = attr(kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
-    }
-
-    public var windows: [AXNode] {
-        guard let arr = attr(kAXWindowsAttribute) as? [AXUIElement] else { return [] }
-        return arr.map(AXNode.init)
+    private func nodes(_ name: String) -> [AXNode] {
+        (attr(name) as? [AXUIElement])?.map(AXNode.init) ?? []
     }
 
     func node(_ name: String) -> AXNode? {
@@ -67,8 +56,9 @@ public struct AXNode: CustomStringConvertible {
     /// focused window, the focused element's window, and window children.
     public var allWindows: [AXNode] {
         var out = windows
-        let extra = [node(kAXMainWindowAttribute), node(kAXFocusedWindowAttribute), focused?.node(kAXWindowAttribute),
-                     focused.flatMap { $0.role == "AXWindow" ? $0 : nil }]
+        let focus = focused
+        let extra = [node(kAXMainWindowAttribute), node(kAXFocusedWindowAttribute), focus?.node(kAXWindowAttribute),
+                     focus.flatMap { $0.role == "AXWindow" ? $0 : nil }]
         for case let w? in extra where !out.contains(where: { CFEqual($0.element, w.element) }) { out.append(w) }
         for c in children where c.role == "AXWindow" && !out.contains(where: { CFEqual($0.element, c.element) }) { out.append(c) }
         return out
@@ -122,18 +112,17 @@ public struct AXNode: CustomStringConvertible {
     public func elementOrDeepest(at p: CGPoint) -> AXNode? {
         // Inactive apps can answer with an element that does not hold the point
         // (often their menu bar); ignore such hits.
-        let hit = element(at: p).flatMap { h -> AXNode? in
-            guard h.role != "AXApplication" else { return h }
-            return (h.frame?.contains(p) ?? false) ? h : nil
+        var stack: [AXNode] = []
+        if let hit = element(at: p) {
+            let role = hit.role
+            if role != "AXApplication", hit.frame?.contains(p) == true {
+                // Refine coarse hits on containers. A hit on a leaf is final.
+                guard ["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"].contains(role) else { return hit }
+                stack = [hit]
+            }
         }
-        // A hit on a leaf is final; a hit on a container (window, group) is
-        // refined by walking down, because some apps answer coarse hit tests
-        // when their window is not on the current Space.
-        let containers: Set<String> = ["AXApplication", "AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
-        if let h = hit, !containers.contains(h.role) { return h }
+        if stack.isEmpty { stack = allWindows }
         var best: (AXNode, CGFloat)?
-        let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
-        var stack = roots.filter { $0.frame?.contains(p) ?? false }
         var seen = 0
         while let n = stack.popLast(), seen < 3000 {
             seen += 1
@@ -152,7 +141,7 @@ public struct AXNode: CustomStringConvertible {
         while let n = stack.popLast(), seen < maxNodes {
             seen += 1
             if match(n) { return n }
-            stack.append(contentsOf: n.children.reversed())
+            if !n.isSecure { stack.append(contentsOf: n.children.reversed()) }
         }
         return nil
     }
@@ -164,24 +153,29 @@ public struct AXNode: CustomStringConvertible {
     ]
 
     public var isText: Bool { Self.textRoles.contains(role) }
-    public var isPressable: Bool { Self.pressRoles.contains(role) || actions.contains(kAXPressAction) && role != "AXWindow" }
+    public var isPressable: Bool {
+        let role = self.role
+        return Self.pressRoles.contains(role) || (role != "AXWindow" && actions.contains(kAXPressAction))
+    }
 
     /// A password field (NSSecureTextField reports role AXTextField with
     /// subrole AXSecureTextField). Its value is never read back or reported.
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
     public var summary: [String: String] {
+        let role = self.role
         var d = ["role": role]
-        if !title.isEmpty { d["title"] = title }
-        if !identifier.isEmpty { d["id"] = identifier }
-        if !label.isEmpty { d["label"] = label }
-        if !isSecure, let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
+        d["title"] = title.nilIfEmpty
+        d["id"] = identifier.nilIfEmpty
+        d["label"] = label.nilIfEmpty
+        if !AXSearch.isSecure(role: role, subrole: subrole), let v = value?.nilIfEmpty { d["value"] = String(v.prefix(200)) }
         return d
     }
 
     public var description: String {
-        let name = [title, label, identifier].first(where: { !$0.isEmpty }) ?? ""
-        return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(value.map { " value='\($0.prefix(60))'" } ?? "")"
+        let d = summary
+        let name = d["title"] ?? d["label"] ?? d["id"]
+        return (d["role"] ?? "") + (name.map { " '\($0)'" } ?? "") + (d["value"].map { " value='\($0.prefix(60))'" } ?? "")
     }
 }
 

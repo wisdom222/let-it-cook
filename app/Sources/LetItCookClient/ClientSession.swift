@@ -145,7 +145,6 @@ public final class ClientSession {
             history = FrameHistory(staleMs: config.staleMs)
             clearPoint()
             tables.removeAll()
-            lastTable = nil
             pendingElements = nil
             lastFocus = nil
             lastFocusAfter = nil
@@ -780,7 +779,6 @@ public final class ClientSession {
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
-    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
@@ -821,14 +819,13 @@ public final class ClientSession {
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
-        guard connection.isOpen, !stopped, acceptsFrame(seq), history.contains(seq) else { return }
+        guard connection.isOpen, !stopped, mapping == latest, acceptsFrame(seq), history.contains(seq) else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+        if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
+            send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
-        let id = tables.add(entries)
-        lastTable = (id, entries, size)
+        let id = tables.add(entries, truncated: truncated)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }

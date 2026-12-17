@@ -46,16 +46,15 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
-        return (name, found.map(\.1))
+        collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) { _, info, _ in info }
     }
 
-    /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    /// Build either wire rows or actionable entries directly from the same AX read.
+    static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                             row: (AXNode, AXElementInfo, CGRect) -> Row) -> (String?, [Row]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
-        var out: [(AXNode, AXElementInfo)] = []
+        var out = [Row]()
         let windows = root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
@@ -92,11 +91,13 @@ public enum AXSearch {
                 let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
                 if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
                     let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
-                    out.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), title: title.nilIfEmpty, label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
-                                                 id: id.nilIfEmpty, value: value.nilIfEmpty,
-                                                 x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
-                                                 help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                                 dialog: dialog.nilIfEmpty, layer: layer)))
+                    let info = AXElementInfo(role: reportedRole(role: role, subrole: subrole), title: title.nilIfEmpty,
+                                             label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
+                                             id: id.nilIfEmpty, value: value.nilIfEmpty,
+                                             x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
+                                             help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
+                                             dialog: dialog.nilIfEmpty, layer: layer)
+                    out.append(row(n, info, f))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -164,17 +165,19 @@ public enum AXSearch {
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         guard let f = root.focused else { return nil }
-        let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : reportedRole(role: f.role, subrole: f.subrole)
+        let raw = f.role, subrole = f.subrole
+        let role = isSecure(role: raw, subrole: subrole) ? "AXSecureTextField" : reportedRole(role: raw, subrole: subrole)
         var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
                                         help: f.string(kAXHelpAttribute) ?? "")
         var context = ""
         var p = f.parent
-        var depth = 0
-        while let n = p, depth < 12, n.role != "AXApplication" {
-            depth += 1
-            let own = n.title.isEmpty ? n.label : n.title
-            if title.isEmpty, n.role != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
-            if context.isEmpty, ElementContext.isDialog(role: n.role, subrole: n.subrole, title: own) {
+        for _ in 0..<12 {
+            guard let n = p else { break }
+            let parentRole = n.role
+            if parentRole == "AXApplication" { break }
+            let own = n.title.nilIfEmpty ?? n.label
+            if title.isEmpty, parentRole != "AXWindow" { title = String(own.prefix(ElementContext.nameLimit)) }
+            if context.isEmpty, ElementContext.isDialog(role: parentRole, subrole: n.subrole, title: own) {
                 context = dialogText(n, title: own)
             }
             if !title.isEmpty && !context.isEmpty { break }

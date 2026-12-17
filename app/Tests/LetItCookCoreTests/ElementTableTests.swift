@@ -83,6 +83,41 @@ import Testing
         #expect(Set([a, b, c]).count == 3 && s.latest == c)
         #expect(s.lookup(table: a, n: 1) == nil)  // evicted
         #expect(s.lookup(table: c, n: 1)?.ref == 9 && s.lookup(table: c, n: 2) == nil)
+        #expect(s.lookup(table: c, n: 0) == nil && s.lookup(table: c, n: Int.min) == nil)
+        #expect(s.lookup(table: c, n: Int.max) == nil)
+        s.removeAll()
+        #expect(s.latest == nil && s.lookup(table: c, n: 1) == nil)
+        var sparse = t
+        sparse[0].info.n = 3
+        let fresh = s.add(sparse)
+        #expect(fresh != c && s.lookup(table: fresh, n: 1) == nil)
+        #expect(s.lookup(table: fresh, n: 3)?.ref == 9)
+    }
+
+    @Test func reuseRequiresTheSameHandleSnapshotAndTruncation() {
+        var s = ElementTableStore<Int>()
+        let (rows, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 1)])
+        let id = s.add(rows, truncated: true)
+        #expect(s.matching(rows, truncated: true, sameRef: ==) == id)
+        #expect(s.matching(rows, truncated: false, sameRef: ==) == nil)
+        var changed = rows
+        changed[0].ref = 2
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+        changed = rows
+        changed[0].snapshot.pid += 1
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+        changed = rows
+        changed[0].info.title = "Cancel"
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+    }
+
+    @Test func layerWinsAndEqualKeysKeepTreeOrderEvenAtTheLimit() {
+        var rows = [4, 3, 2, 1].map { entry("AXButton", 5, 10, actionable: true, ref: $0) }
+        rows[2].info.layer = "sheet"
+        let (top, cut) = ElementOrdering.numbered(rows, limit: 3)
+        #expect(cut && top.map(\.ref) == [2, 4, 3])
+        #expect(ElementOrdering.numbered(rows, limit: -1).0.isEmpty)
+        #expect(rows.allSatisfy { $0.info.n == nil })
     }
 
     @Test func wireShapes() throws {
