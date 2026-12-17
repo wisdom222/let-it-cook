@@ -24,7 +24,7 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import key_vendor, split_spec
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -1223,9 +1223,7 @@ class Session:
 
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
-        from ..cli import _key_vendor
-
-        vendor = _key_vendor(spec)
+        vendor = key_vendor(spec)
         if vendor is not None and self.cfg.api_key(vendor) is None:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])

@@ -11,6 +11,15 @@ def test_optional_default_config_files_may_be_absent(monkeypatch, tmp_path):
     assert isinstance(config.load_config(), config.Config)
 
 
+def test_settings_must_be_a_small_regular_file(tmp_path):
+    with pytest.raises(config.ConfigError, match="regular file"):
+        config.load_config("/dev/null")
+    path = tmp_path / "settings.toml"
+    path.write_bytes(b" " * (1024 * 1024 + 1))
+    with pytest.raises(config.ConfigError, match="too large"):
+        config.load_config(path)
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
 def test_doctor_reports_explicit_config_errors_before_checking_permissions(kind, tmp_path, monkeypatch, capsys):
     path = tmp_path / "letitcook.toml"

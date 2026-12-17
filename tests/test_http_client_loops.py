@@ -36,7 +36,9 @@ def test_only_loopback_clients_ignore_environment():
                 origin = _origin(f"http://{host}:8080/v1/chat?model=test")
                 assert origin == f"http://{host}:8080"
                 assert not client(origin).trust_env
+                assert client(origin).timeout.read == 300
             assert client("https://localhost.example.com/v1").trust_env
+            assert client("https://localhost.example.com/v1").timeout.read == 60
         finally:
             await aclose_all()
 

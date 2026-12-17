@@ -4,6 +4,31 @@ import httpx
 
 from letitcook.cli import _local_servers
 from letitcook.config import Config
+from letitcook.providers import get_provider
+
+
+def test_gateway_probes_overlap_and_only_use_their_own_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "other-server")
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    cfg = Config()
+    for vendor in ("ollama", "vllm", "lmstudio"):
+        assert "authorization" not in get_provider(f"{vendor}:test", cfg).headers()
+    monkeypatch.setenv("OLLAMA_API_KEY", "gateway")
+    assert get_provider("ollama:test", cfg).headers()["authorization"] == "Bearer gateway"
+    assert get_provider("openai-compatible:test", cfg).headers()["authorization"] == "Bearer other-server"
+    started = []
+    sent = {}
+
+    async def handle(request):
+        sent[request.url.port] = request.headers.get("authorization")
+        await asyncio.sleep(0)
+        started.append(len(sent))
+        return httpx.Response(200, json={"data": []})
+
+    rows = asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handle)))
+    assert started == [3, 3, 3]
+    assert sent == {11434: "Bearer gateway", 1234: None, 8000: None}
+    assert [vendor for vendor, _ in rows] == ["ollama", "lmstudio", "vllm"]
 
 
 def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeypatch):

@@ -31,6 +31,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    "ollama": ["OLLAMA_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -61,6 +62,7 @@ LET_IT_COOK_ENVS = {
     "LET_IT_COOK_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
 }
 
+MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("letitcook.toml")
 CONFIG_PATHS = [
     Path.home() / ".config" / "letitcook" / "config.toml",
@@ -294,11 +296,7 @@ class Config:
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
-        for name in self.key_envs.get(vendor, []):
-            value = os.environ.get(name)
-            if value:
-                return value
-        return None
+        return os.environ.get(name) if (name := self.api_key_source(vendor)) else None
 
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
@@ -325,7 +323,7 @@ class Config:
         vendor, _ = split_spec(spec)
         if vendor == "fake":
             return True
-        if vendor not in {"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"}:
+        if vendor not in SELF_HOSTED:
             return False
         try:
             url = self.base_url(vendor)
@@ -494,11 +492,17 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     cfg = Config()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
-        if path is None and not p.is_file():
-            continue
         try:
-            # Accept a leading UTF-8 BOM.
-            data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
+            if not p.is_file():
+                if path is None:
+                    continue
+                if p.exists():
+                    raise ValueError("expected a regular file")
+            with p.open("rb") as source:
+                raw = source.read(MAX_CONFIG_BYTES + 1)
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise ValueError("settings file too large (1 MiB maximum)")
+            data = tomllib.loads(raw.decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
             _apply(cfg, data)
@@ -558,3 +562,49 @@ def split_spec(spec: str) -> tuple[str, str]:
     if not sep:
         return vendor.strip().lower(), ""
     return vendor.strip().lower(), rest.strip()
+
+
+SELF_HOSTED = {"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"}
+KEYLESS = SELF_HOSTED | {
+    "local",
+    "heuristic",
+    "none",
+    "fake",
+    "off",
+    "whisper-local",
+    "chatgpt",
+    "codex",
+    "parakeet",
+    "canary",
+    "whisper",
+    "sensevoice",
+}
+SERVICES = {
+    "openai-decisions": "openai",
+    "decisions": "openai",
+    "jev": "typesafe",
+    "claude": "anthropic",
+    "google": "gemini",
+    "gemini-live": "gemini",
+    "gemini-computer-use": "gemini",
+    "openai-responses": "openai",
+    "openai-realtime": "openai",
+    "realtime": "openai",
+    "qwen": "dashscope",
+    "qwen-omni": "dashscope",
+}
+
+
+def service(spec: str) -> tuple[str, str]:
+    """Resolve the endpoint behind a provider, checker or voice alias."""
+    vendor, model = split_spec(spec)
+    if vendor == "structured":
+        vendor, model = split_spec(model)
+    if vendor in {"jev", "typesafe"} and model.startswith("openrouter:"):
+        return split_spec(model)
+    return SERVICES.get(vendor, vendor), model
+
+
+def key_vendor(spec: str) -> str | None:
+    vendor, _ = service(spec)
+    return None if vendor in KEYLESS else vendor

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, _is_loopback, key_vendor as _key_vendor, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -57,49 +57,6 @@ def _config_from_args(args) -> Config:
         cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
     _apply_key_envs(cfg, getattr(args, "key_env", None))
     return cfg
-
-
-def _key_vendor(spec: str) -> str | None:
-    """The vendor whose key a spec needs (None = no key needed)."""
-    vendor, rest = split_spec(spec)
-    if vendor in {
-        "local",
-        "heuristic",
-        "none",
-        "fake",
-        "off",
-        "nemotron",
-        "ollama",
-        "lmstudio",
-        "vllm",
-        "openai-compatible",
-        "whisper-local",
-        "chatgpt",
-        "codex",
-        "parakeet",
-        "canary",
-        "whisper",
-        "sensevoice",
-    }:
-        return None
-    if vendor == "structured":
-        return _key_vendor(rest)
-    if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
-        return "openrouter"
-    return {
-        "openai-decisions": "openai",
-        "decisions": "openai",
-        "jev": "typesafe",
-        "claude": "anthropic",
-        "google": "gemini",
-        "gemini-live": "gemini",
-        "gemini-computer-use": "gemini",
-        "openai-responses": "openai",
-        "openai-realtime": "openai",
-        "realtime": "openai",
-        "qwen": "dashscope",
-        "qwen-omni": "dashscope",
-    }.get(vendor, vendor)
 
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
@@ -171,19 +128,6 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
         return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
 
 
-def _is_loopback(url: str) -> bool:
-    import ipaddress
-    from urllib.parse import urlparse
-
-    host = (urlparse(url).hostname or "").strip().lower()
-    if host in {"localhost", "::1"} or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _local_server_status(r, url: str) -> str:
     if r.status_code != 200:
         return f"HTTP {r.status_code} ({url})"
@@ -204,25 +148,26 @@ def _local_server_status(r, url: str) -> str:
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
-    out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+
+        async def probe(vendor):
             try:
                 url = cfg.base_url(vendor)
-            except ValueError as exc:
-                out.append((vendor, f"misconfigured: {exc}"))
-                continue
-            c = local_c if _is_loopback(url) else remote_c
+                client = local_c if _is_loopback(httpx.URL(url).host) else remote_c
+            except (ValueError, httpx.InvalidURL) as exc:
+                return vendor, f"misconfigured: {exc}"
+            key = cfg.api_key(vendor)
             try:
-                r = await c.get(f"{url}/models")
-                out.append((vendor, _local_server_status(r, url)))
-            except Exception:
-                out.append((vendor, f"not running ({url})"))
-    return out
+                res = await client.get(f"{url}/models", headers={"authorization": f"Bearer {key}"} if key else None)
+                return vendor, _local_server_status(res, url)
+            except (httpx.HTTPError, ValueError):
+                return vendor, f"not running ({url})"
+
+        return await asyncio.gather(*(probe(name) for name in LOCAL_SERVERS))
 
 
 LOCAL_SERVERS = {
