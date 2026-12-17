@@ -603,9 +603,9 @@ class SessionBrain(Brain):
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                    last = self.timings[-1].extra
-                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                    timing = ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t)
+                    await self._dispatch(cmd, timing, frame)
+                    if self._stopping() or timing.extra.get("verdict") == "deny" and not timing.extra.get("soft"):
                         break
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes

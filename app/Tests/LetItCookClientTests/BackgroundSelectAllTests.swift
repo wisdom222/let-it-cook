@@ -123,4 +123,65 @@ import Testing
         #expect(ex.axType("example", field: secure, planned: [])?.ok == true)
         #expect(input.reads == 0)
     }
+
+    @Test func bothSettersRespectTheUTF16SelectionAndKeepOtherTextLocal() {
+        let ex = executor()
+        for attr in [kAXSelectedTextAttribute, kAXValueAttribute] {
+            let input = Field()
+            input.value = "甲🍎乙"
+            input.range = NSRange(location: 1, length: 2)
+            var field = input.field()
+            field.isSettable = { $0 == attr }
+            let out = ex.axType("新月", field: field, planned: [])
+            #expect(out?.ok == true && input.value == "甲新月乙")
+            #expect(input.writes == [attr] && out?.observed["value"] == nil)
+        }
+    }
+
+    @Test func missingValueOrSelectionCannotReplaceADraft() {
+        let ex = executor()
+        for change in ["value", "selection", "split", "past-end"] {
+            let input = Field()
+            input.value = "🍎草稿"
+            var field = input.field()
+            field.isSettable = { $0 == kAXValueAttribute }
+            switch change {
+            case "value": field.readValue = { nil }
+            case "selection": field.readRange = { nil }
+            case "split": input.range = NSRange(location: 1, length: 0)
+            default: input.range = NSRange(location: 2, length: Int.max)
+            }
+            #expect(ex.axType("x", field: field, planned: [])?.ok != true)
+            #expect(input.writes.isEmpty && input.value == "🍎草稿")
+        }
+    }
+
+    @Test func anUncertainWriteNeverFallsThroughToAnotherSetterOrKeys() {
+        let ex = executor()
+        for reportedSuccess in [true, false] {
+            let input = Field()
+            var field = input.field()
+            field.set = { attr, text in
+                input.writes.append(attr)
+                input.value = "other " + text
+                return reportedSuccess
+            }
+            let out = ex.typeIntoElement("X", pid: 42, mapping: nil, focus: { true },
+                matchesFocus: { true }, axInsert: { ex.axType("X", field: field, planned: []) },
+                clickCenter: { Issue.record("unexpected click"); return .staleTarget })
+            #expect(out.error == "input_unverified" && input.writes == [kAXSelectedTextAttribute])
+            #expect(ex.postedCount == 0)
+        }
+    }
+
+    @Test func aValueWriteRechecksTheDraftAfterQueryingTheSupportedAttributes() {
+        let ex = executor(), input = Field()
+        var field = input.field()
+        field.isSettable = { attr in
+            input.value = "新内容"
+            return attr == kAXValueAttribute
+        }
+        #expect(ex.axType("X", field: field, planned: [])?.error == "stale_target")
+        #expect(input.writes.isEmpty && input.value == "新内容")
+    }
 }

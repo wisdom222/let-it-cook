@@ -204,6 +204,31 @@ def test_missing_ack_is_not_a_reason_to_repeat_an_action(tmp_path, monkeypatch):
             client.reply = {"ok": False, "error": "no acknowledgement"}
             assert (await client.ask())["state"] == "stopped"
             assert client.lines == ['type #1 "Jev"']
+            assert "Check the app" in client.data("error")[-1]["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["instant", "routine", "insert", "planned"])
+def test_unconfirmed_write_warns_without_echoing_or_resending(tmp_path, monkeypatch, source):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.reply = {"ok": False, "error": "input_unverified"}
+            if source == "instant":
+                await client.ask("Type Jev into the search field, then press the Search button.")
+            elif source == "routine":
+                await client.register()
+                await client.ask()
+            elif source == "insert":
+                await client.receive("answer.insert", text="Jev")
+                await client.session.job
+            else:
+                planner = FakeProvider(script=['type #1 "Jev"\npress #2\ndone "searched"\n'])
+                monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+                await client.ask("search for Jev")
+            assert len(client.lines) == 1
+            message = client.data("error")[-1]["message"]
+            assert message.startswith("Check the app") and "Jev" not in message and "did not run" not in message
 
     asyncio.run(run())
 

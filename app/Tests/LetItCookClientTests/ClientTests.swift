@@ -79,18 +79,18 @@ import Testing
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
         var clicks = 0
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { clicks += 1; return ExecOutcome(ok: true, via: "stub-click") })
         #expect(!out.ok && out.error == "off_target_element")
         #expect(clicks == 1)  // it tried to bring the target forward first
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A refused click (e.g. another window covers the field) also posts no keys.
-        let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+        let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, matchesFocus: { true }, axInsert: { nil },
                                         clickCenter: { ExecOutcome(ok: false, error: "off_target_window: blocked", via: "none") })
         #expect(blocked.error == "off_target_window: blocked" && poster.log.isEmpty)
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
-        let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
     }
@@ -307,7 +307,7 @@ import Testing
             let poster = RecordingPoster()
             let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
             e.frontmostPID = { 42 }
-            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axOnly: true, axInsert: { nil },
+            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axOnly: true, matchesFocus: { true }, axInsert: { nil },
                                         clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
             #expect(!out.ok && out.error == "ax_focus_failed")
             #expect(poster.log.isEmpty && e.postedCount == 0)
@@ -316,13 +316,13 @@ import Testing
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axOnly: true, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axOnly: true, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
         #expect(!out.ok && out.error == "ax_focus_failed" && poster.log.isEmpty)
         // Without the flag (the normal path) the click fallback is unchanged.
         var clicks = 0
         let normal = Executor(mode: .background, targetApp: "FixtureApp", poster: RecordingPoster())
-        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, matchesFocus: { true }, axInsert: { nil },
                                    clickCenter: { clicks += 1; return ExecOutcome(ok: false, error: "stub", via: "none") })
         #expect(clicks == 1)
         // The wire field decodes.
@@ -330,12 +330,46 @@ import Testing
         #expect(wire?.ax_only == true)
     }
 
+    @Test func numberedInputNeverSwitchesFieldsOrPostsKeysWithoutVerifiedFocus() {
+        for mode in [InputMode.background, .drive] {
+            for scenario in ["other", "moved", "unknown", "axOnly"] {
+                let poster = RecordingPoster()
+                let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
+                e.frontmostPID = { 42 }
+                var checked = 0, attempted = 0
+                let out = e.typeIntoElement("example", pid: 42, mapping: nil, focus: { true }, axOnly: scenario == "axOnly",
+                    matchesFocus: {
+                        checked += 1
+                        if scenario == "unknown" { return nil }
+                        return scenario != "other" && (scenario != "moved" || checked == 1)
+                    },
+                    axInsert: { attempted += 1; return nil },
+                    clickCenter: { Issue.record("unexpected click"); return .staleTarget })
+                #expect(out.error == (scenario == "axOnly" ? "ax_focus_failed" : "stale_target"))
+                #expect(attempted == (scenario == "other" ? 0 : 1))
+                #expect(poster.log.isEmpty)
+            }
+        }
+    }
+
+    @Test func aTimedOutAccessibilityActionNeverRequestsTheEventFallback() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        var calls = 0
+        func timedOut() -> Bool { calls += 1; return false }
+        func read() -> [String: String] { Issue.record("unexpected observation"); return [:] }
+        for via in ["ax-confirm", "ax-press"] {
+            let out = ex.axAction(timedOut(), observed: read(), via: via)
+            #expect(!out.ok && out.error == "action_unverified")
+        }
+        #expect(calls == 2 && ex.postedCount == 0)
+    }
+
     @Test func backgroundTypeIntoElementKeepsItsKeyFallback() {
         // Background mode posts keys to the target's pid, so frontmost does not matter.
         let poster = RecordingPoster()
         let e = Executor(mode: .background, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { Issue.record("no click in background"); return ExecOutcome(ok: true, via: "x") })
         // Not refused for frontmost; whatever it posts goes to one process, never the system stream.
         #expect(out.error != "off_target_element")
@@ -1092,11 +1126,12 @@ import Testing
 
         // Preserve real multi-line prefixes (non-empty draft ending in newline).
         var multiWritten: String?
-        let multiField = Executor.AXTextField(
+        var multiField = Executor.AXTextField(
             readValue: { multiWritten ?? "line 1\n" },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, value in multiWritten = value; return true }
         )
+        multiField.readRange = { NSRange(location: 7, length: 0) }
         let multiOut = ex.axType("line 2", field: multiField, planned: [])
         #expect(multiOut?.ok == true && multiOut?.via == "ax-value")
         #expect(multiWritten == "line 1\nline 2")
@@ -1130,38 +1165,40 @@ import Testing
         #expect(secureOut?.observed["value"] == nil)
         #expect(secureSets == 1)
 
-        // Genuine AX no-op still returns nil so pid-events fallback remains available.
+        // An accepted write may still land after the last poll. Do not type it again.
         var noopSets = 0
         let noopField = Executor.AXTextField(
             readValue: { "" },
             isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
             set: { _, _ in noopSets += 1; return true }
         )
-        #expect(ex.axType("hello", field: noopField, planned: []) == nil)
-        #expect(noopSets == 2)
+        #expect(ex.axType("hello", field: noopField, planned: [])?.error == "input_unverified")
+        #expect(noopSets == 1)
     }
 
-    @Test func axTypeRequiresCountIncreaseWhenAppendingDuplicateTextViaAXValue() {
+    @Test func axTypeRequiresTheExactResultWhenAppendingDuplicateTextViaAXValue() {
         let ex = Executor(mode: .background, poster: RecordingPoster())
         ex.axTypeSettleTimeout = 0.02
         ex.axTypeSleep = { _ in }
 
         // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
         var changed = false
-        let field = Executor.AXTextField(
+        var field = Executor.AXTextField(
             readValue: { changed ? "hello!" : "hello" },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        field.readRange = { NSRange(location: 5, length: 0) }
+        #expect(ex.axType("hello", field: field, planned: [])?.error == "input_unverified")
 
         // When it truly appends a second "hello", accept it.
         var appended = false
-        let okField = Executor.AXTextField(
+        var okField = Executor.AXTextField(
             readValue: { appended ? "hellohello" : "hello" },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in appended = true; return true }
         )
+        okField.readRange = field.readRange
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }

@@ -146,14 +146,14 @@ def _transcription_error(spec: str, exc: Exception) -> str:
 
 
 class NoModel:
-    """The planner stand-in for instant commands: they never call a model."""
+    """Direct actions use the safety gate without constructing a planner."""
 
     name = "instant"
     coordinate_space = PIXELS
     timing = None
 
     def stream(self, *args, **kwargs):
-        raise RuntimeError("instant commands never call a model")
+        raise RuntimeError("direct commands never call the planner")
 
 
 def _point(value):
@@ -213,6 +213,22 @@ def failure_note(result, message: str) -> str:
         claim = " ".join(redact(result.summary).split())
         return f"Not verified: {claim}"[:300]
     return message
+
+
+def delivery_warning(brain):
+    # An AX timeout can follow a successful edit or press. Avoid encouraging
+    # a second submission or echoing the original text in the error.
+    uncertain = (
+        "input_unverified",
+        "replacement_unverified",
+        "action_unverified",
+        "search_press_failed",
+        "inconsistent AX refusal",
+        "no acknowledgement",
+    )
+    if any(t.extra.get("error") in uncertain for t in getattr(brain, "timings", ())):
+        return "Check the app before trying again. The action may have gone through."
+    return None
 
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
@@ -1061,7 +1077,7 @@ class Session:
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or (get_provider(provider or cfg.provider, cfg) if planning else NoModel()),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1442,7 +1458,7 @@ class Session:
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
-                message = failure_message(result)
+                message = delivery_warning(b) or failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
@@ -1550,6 +1566,7 @@ class Session:
                 if (
                     intent.submit
                     and b.timings
+                    and not b._stopping()
                     and not b.timings[-1].extra.get("error")
                     and b.timings[-1].extra.get("verdict") in ("allow", "confirm")
                 ):
@@ -1583,7 +1600,8 @@ class Session:
                 if failed:
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                message = delivery_warning(b) or f"“{t.title[:80]}” did not run: {why}"[:300]
+                await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
                 cmd = b._last_mutating_cmd
@@ -1796,9 +1814,11 @@ class Session:
 
         async def run():
             result = []
+            b = None
             try:
                 await self.fresh()
-                result = await self.brain().raw(["type " + quote(text)])
+                b = self.brain()
+                result = await b.raw(["type " + quote(text)])
                 return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
@@ -1808,7 +1828,7 @@ class Session:
                 if not (result and result[-1].endswith(" (ok)")):
                     # Denied, blocked, refused (Guide mode), stopped or failed:
                     # the app replaces its "Inserting" note.
-                    await self.emit("error", code="insert", message="Insert did not run")
+                    await self.emit("error", code="insert", message=delivery_warning(b) or "Insert did not run")
                 await self.label("Listening")
 
         self.break_continuity()

@@ -72,6 +72,28 @@ def test_lines_without_a_point_send_no_target(monkeypatch):
     assert started and all("target" not in d and "frame_seq" not in d for d in started)
 
 
+def test_stopping_during_a_direct_preview_does_not_require_a_completed_line(tmp_path, monkeypatch):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            b = client.session.brain()
+            emit = client.session.emit
+
+            async def interrupt(kind, **data):
+                if kind == "computer.safety.started":
+                    b.killswitch.trigger("Stop")
+                await emit(kind, **data)
+
+            client.session.emit = interrupt
+            await b.raw(["click 4 6", 'type "next"'])
+            assert not client.lines
+            assert len(client.data("computer.safety.started")) == 1
+            assert client.data("computer.safety.finished")[-1]["withdrawn"]
+
+    asyncio.run(run())
+
+
 def test_a_declined_line_shows_its_target_but_never_reaches_the_client(monkeypatch):
     from letitcook.safety.gate import SafetyGate, Verdict
 
