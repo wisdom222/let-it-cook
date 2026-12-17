@@ -41,7 +41,6 @@ import json
 import os
 import re
 import subprocess
-from collections import deque
 from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
@@ -408,18 +407,16 @@ class Transport:
     async def close(self) -> None:
         raise NotImplementedError
 
-    def stderr_tail(self) -> str:
-        return ""
 
-
-_LIVE_PIDS: set[int] = set()
+_CHILDREN: set[asyncio.subprocess.Process] = set()
 
 
 @atexit.register
 def _kill_leftovers() -> None:
-    for pid in list(_LIVE_PIDS):
+    for child in _CHILDREN:
         try:
-            os.kill(pid, 15)
+            if child.returncode is None:
+                child.terminate()
         except OSError:
             pass
 
@@ -431,8 +428,6 @@ class ProcessTransport(Transport):
         self.argv, self.cwd = argv, cwd
         self.env = child_env(argv[0]) if env is None else env
         self.proc: asyncio.subprocess.Process | None = None
-        self._err: deque[str] = deque(maxlen=20)
-        self._err_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         try:
@@ -442,21 +437,12 @@ class ProcessTransport(Transport):
                 env=self.env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,  # may include local paths and request details
                 limit=32 * 1024 * 1024,
             )
         except OSError as exc:
-            raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc
-        _LIVE_PIDS.add(self.proc.pid)
-        self._err_task = asyncio.create_task(self._drain_stderr())
-
-    async def _drain_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        while line := await self.proc.stderr.readline():
-            self._err.append(line.decode("utf-8", "replace").rstrip())
-
-    def stderr_tail(self) -> str:
-        return " | ".join(list(self._err)[-3:])[-400:]
+            raise ProviderError("could not start the Codex CLI") from exc
+        _CHILDREN.add(self.proc)
 
     async def send(self, msg: dict) -> None:
         if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
@@ -499,12 +485,24 @@ class ProcessTransport(Transport):
                     await p.wait()
                 except ProcessLookupError:
                     pass
-        _LIVE_PIDS.discard(p.pid)
-        if self._err_task:
-            self._err_task.cancel()
+        _CHILDREN.discard(p)
 
 
 # ------------------------------------------------------------------ JSON-RPC client
+def _failure(error: Any, model: str | None = None) -> ProviderError:
+    """Classify structured errors and JSON inside messages without quoting either."""
+    detail = str(error).lower()
+    if re.search(r"model_not_found|unsupported_model|model[^.\n]{0,90}(?:not supported|does not exist)", detail):
+        if model:
+            return ProviderError("This ChatGPT plan cannot use that model. Choose default in Let it Cook.")
+        return ProviderError("Check that the default model in Codex is available on your ChatGPT plan.")
+    if re.search(r"unauthorized|not signed in|invalid_token|token_expired|authentication", detail):
+        return ProviderError(f"Codex needs a new sign-in. {SIGN_IN_HINT}")
+    if re.search(r"quota|usage.?limit|rate.?limit", detail):
+        return ProviderError("Codex reached a usage limit. Check your ChatGPT plan or try again later.")
+    return ProviderError("Codex could not complete the request. Check your connection and try again.")
+
+
 class CodexClient:
     """JSON-RPC client for `codex app-server`. Routes server requests and
     notifications to the thread they belong to."""
@@ -516,7 +514,6 @@ class CodexClient:
         self._threads: dict[str, asyncio.Queue] = {}
         self._reader: asyncio.Task | None = None
         self.closed = False
-        self.account: dict | None = None
         self.loop = asyncio.get_running_loop()
 
     async def start(self) -> None:
@@ -531,14 +528,20 @@ class CodexClient:
         )
         await self.t.send({"method": "initialized"})
         acct = await self.request("account/read", {}, timeout=30)
-        self.account = acct.get("account") if isinstance(acct, dict) else None
+        account = acct.get("account") if isinstance(acct, dict) else None
+        # A running CLI reads its login once. Only share a confirmed plan session.
+        if not isinstance(account, dict) or account.get("type") != "chatgpt":
+            raise ProviderError(f"the Codex CLI is not signed in with ChatGPT. {SIGN_IN_HINT}")
 
     async def _read_loop(self) -> None:
         try:
             while (msg := await self.t.recv()) is not None:
                 if "method" in msg:
-                    tid = (msg.get("params") or {}).get("threadId") if isinstance(msg.get("params"), dict) else None
-                    q = self._threads.get(tid) if tid else None
+                    params = msg["params"] if isinstance(msg.get("params"), dict) else {}
+                    if msg["method"] == "account/updated" and params.get("authMode") != "chatgpt":
+                        break  # never continue a plan turn after sign-out or an API-key switch
+                    tid = params.get("threadId")
+                    q = self._threads.get(tid) if isinstance(tid, str) else None
                     if q is not None:
                         q.put_nowait(msg)
                     elif "id" in msg:  # a server request for no thread we run: refuse it
@@ -550,16 +553,15 @@ class CodexClient:
         except ProviderError:
             pass
         finally:
-            self.closed = True
-            gone = ProviderError(
-                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
-            )
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.set_exception(gone)
+                    fut.set_result(None)
             self._pending.clear()
             for q in self._threads.values():
                 q.put_nowait(None)
+            if not self.closed:
+                self.closed = True
+                await self.t.close()
 
     async def _refuse(self, msg: dict) -> None:
         await self.reply(msg, error={"code": -32601, "message": "not supported by Let it Cook"})
@@ -571,18 +573,20 @@ class CodexClient:
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the reply arrives (see stream()).
             async with asyncio.timeout(timeout):
+                await self.t.send({"method": method, "id": rid, "params": params})
                 msg = await fut
         except TimeoutError as exc:
-            self._pending.pop(rid, None)
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+        finally:
+            self._pending.pop(rid, None)
+        if msg is None:
+            raise ProviderError("the Codex CLI stopped")
         if "error" in msg:
-            err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise ProviderError(f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}")
+            raise _failure(msg["error"], params.get("model"))
         return msg.get("result")
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
@@ -730,10 +734,7 @@ class ChatGPTProvider:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
-        client = await shared_client(argv, self.workdir, self._factory)
-        if not client.account:
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
-        return client
+        return await shared_client(argv, self.workdir, self._factory)
 
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent
@@ -779,7 +780,6 @@ class ChatGPTProvider:
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
-        sent_lines = 0
         text: list[str] = []
         # Each tool call runs once: Codex can deliver a call again (the same
         # callId), also after a retry (an `error` with willRetry), which
@@ -787,14 +787,15 @@ class ChatGPTProvider:
         # as Deltas at their offset in the reply, so the brain passes on only
         # what did not already run (brain/stream_guard.py).
         calls_seen: set[str] = set()
-        attempt = 0
-        attempt_len = 0
+        offset = 0
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
                 turn_params["effort"] = self.effort
             turn = await client.request("turn/start", turn_params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
+            if not turn_id:
+                raise ProviderError("Codex turn/start returned no turn id")
             self.timing.mark_headers()
             # A deadline per read, never around the yields below: those would
             # make it cancel the brain's own task. asyncio.timeout, not
@@ -808,25 +809,22 @@ class ChatGPTProvider:
                 async with asyncio.timeout_at(deadline):
                     msg = await queue.get()
                 if msg is None:
-                    raise ProviderError(
-                        "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
-                    )
+                    raise ProviderError("the Codex CLI stopped mid-turn")
                 method = msg.get("method")
                 params = msg.get("params") or {}
+                call = params.get("callId")
                 if "id" in msg:  # a request from Codex
                     if (
                         not text_only
                         and method == "item/tool/call"
                         and params.get("tool") == TOOL_NAME
                         and not params.get("namespace")
+                        and params.get("turnId") == turn_id
+                        and isinstance(call, str)
+                        and call
                     ):
-                        call = str(params.get("callId") or "")
-                        lines = split_lines(params.get("arguments"))
-                        repeat = bool(call) and call in calls_seen
+                        lines = [] if call in calls_seen else split_lines(params.get("arguments"))
                         calls_seen.add(call)
-                        if repeat:
-                            lines = []  # already queued: answer again, run nothing
                         await client.reply(
                             msg,
                             {
@@ -842,14 +840,15 @@ class ChatGPTProvider:
                         )
                         for line in lines:
                             self.timing.mark_token()
-                            sent_lines += 1
-                            yield Delta(line + "\n", attempt_len, attempt)
-                            attempt_len += len(line) + 1
+                            yield Delta(line + "\n", offset, 0)
+                            offset += len(line) + 1
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
                         f"Codex asked for {method or 'a tool'}, which Let it Cook does not allow; the step was stopped"
                     )
+                if params.get("turnId", turn_id) != turn_id:
+                    raise ProviderError("Codex returned a message for a different turn.")
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
@@ -857,36 +856,32 @@ class ChatGPTProvider:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Let it Cook does not allow; the step was stopped"
                         )
-                elif method == "item/agentMessage/delta":
+                elif method == "item/agentMessage/delta" and not offset:
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
-                    err = params.get("error") or {}
-                    raise ProviderError(f"Codex error: {str(err.get('message') or 'unknown')[:200]}")
+                    raise _failure(params.get("error"), self.model)
                 elif method == "error":
-                    # Codex retries the request but continues the reply: a
-                    # tool call it finished was saved before it ran, so the
-                    # retry does not write those lines again. Only the failed
-                    # attempt's chat text is dropped. The lines already sent
-                    # keep their place (attempt and offset unchanged), so a
-                    # deliberate second "press tab" still runs; a call
-                    # delivered twice is caught by its callId above.
-                    text = []
+                    # Retries resume after completed tool calls. Only chat text was provisional.
+                    text.clear()
                 elif method == "turn/completed":
-                    finished = True
                     t = params.get("turn") or {}
-                    if t.get("status") == "failed":
-                        err = t.get("error") or {}
-                        raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                    if t.get("id", turn_id) != turn_id:
+                        raise ProviderError("Codex completed a different turn.")
+                    finished = True
+                    if t.get("status") == "failed" or t.get("error"):
+                        raise _failure(t.get("error"), self.model)
+                    if t.get("status") != "completed":
+                        raise ProviderError("Codex stopped before the reply was complete.")
                     break
-            if not sent_lines and "".join(text).strip():
+            if not offset and (answer := "".join(text).strip()):
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
+                yield answer + "\n"
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:

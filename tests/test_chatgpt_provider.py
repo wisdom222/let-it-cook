@@ -328,8 +328,10 @@ def test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch(co
         finally:
             await chatgpt.close_all()
 
-    with pytest.raises(ProviderError, match="invalid transport"):
+    assert "invalid transport" in chatgpt._run(bad).stderr
+    with pytest.raises(ProviderError, match="CLI stopped") as failure:
         asyncio.run(go(bad))
+    assert "plugin-server" not in str(failure.value) and "invalid transport" not in str(failure.value)
     asyncio.run(go(argv))  # the real command line starts and passes the MCP check
 
 
@@ -742,10 +744,118 @@ def test_plain_text_turn_denies_even_the_normal_command_tool(direct_call):
         assert any(m.get("id") == 77 and "error" in m for m in t.sent)
 
 
-def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
-    codex.mode("signed-out")
-    with pytest.raises(ProviderError, match="not signed in.*codex login"):
-        collect(provider_for(codex))
+@pytest.mark.parametrize("mode", ["signed-out", "api-key"])
+def test_plan_checks_before_sharing_and_sees_a_new_login_without_restarting(codex, mode):
+    async def run():
+        codex.mode(mode)
+        p = provider_for(codex)
+        try:
+            with pytest.raises(ProviderError, match="codex login"):
+                await p.warm()
+            assert not chatgpt._CLIENTS
+            assert all(e.get("in", {}).get("method") != "thread/start" for e in codex.entries())
+            codex.mode("lines")
+            assert "press cmd+t" in "".join([c async for c in p.stream(MSGS, images=[FRAME])])
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(run())
+
+
+def rejected(*events):
+    async def turn(t):
+        for event in events:
+            await t.from_codex.put(event)
+
+    async def consume(p):
+        with pytest.raises(ProviderError) as failure:
+            async for _ in p.stream(MSGS):
+                pytest.fail("unexpected command")
+        return str(failure.value)
+
+    return run_memory(turn, consume)[0]
+
+
+@pytest.mark.parametrize("where", ["error", "turn/completed"])
+def test_model_rejection_explains_the_setting_without_printing_the_reply(where):
+    error = {"message": 'private path {"error":{"code":"model_not_found","message":"private words"}}'}
+    params = {"error": error} if where == "error" else {"turn": {"status": "failed", "error": error}}
+    hint = rejected(note(where, **params))
+    assert "private" not in hint and "default" in hint.lower()
+
+
+def test_interrupt_drops_a_pending_codex_request_even_during_a_blocked_write():
+    async def run():
+        t = MemoryTransport()
+        started = asyncio.Event()
+
+        async def blocked(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        t.send = blocked
+        c = chatgpt.CodexClient(t)
+        request = asyncio.create_task(c.request("turn/start", {}))
+        await started.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert not c._pending
+        with pytest.raises(ProviderError, match="did not answer"):
+            await asyncio.wait_for(c.request("turn/start", {}, timeout=0.01), 2)
+        assert not c._pending
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["interrupted", "inProgress", None])
+def test_unfinished_chat_text_cannot_become_a_command(status):
+    rejected(
+        note("item/agentMessage/delta", delta="press cmd+t"), note("turn/completed", turn={"id": "U", "status": status})
+    )
+
+
+@pytest.mark.parametrize("change", ["wrong_turn", "no_call_id", "signed_out", "api_key"])
+def test_codex_command_must_match_the_running_turn_and_login(change):
+    auth = {"signed_out": None, "api_key": "apiKey"}.get(change, "chatgpt")
+    call = note(
+        "item/tool/call",
+        tool=chatgpt.TOOL_NAME,
+        arguments={"lines": ["press cmd+t"]},
+        turnId="old" if change == "wrong_turn" else "U",
+        callId="" if change == "no_call_id" else "c",
+    )
+    rejected(
+        {"method": "account/updated", "params": {"authMode": auth}},
+        {"id": 7, **call},
+        note("turn/completed", turn={"id": "U", "status": "completed"}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        ("unsupported_model", "Choose default"),
+        ("unauthorized", "codex login"),
+        ("usageLimitExceeded", "usage limit"),
+        ("unexpected", "try again"),
+    ],
+)
+def test_codex_request_failure_has_a_safe_hint_and_no_reply_contents(code, hint):
+    async def run():
+        t = MemoryTransport()
+        c = chatgpt.CodexClient(t)
+        c._reader = asyncio.create_task(c._read_loop())
+        try:
+            await t.from_codex.put({"id": 1, "error": {"code": code, "message": "private words"}})
+            with pytest.raises(ProviderError, match=hint) as error:
+                await c.request("thread/start", {"model": "private name"})
+            assert "private" not in str(error.value)
+            assert not c._pending
+        finally:
+            await c.close()
+
+    asyncio.run(run())
 
 
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
