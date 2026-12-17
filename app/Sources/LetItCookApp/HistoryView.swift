@@ -77,13 +77,13 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.status)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
             }
             Spacer()
-            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            Text(t.summary).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3).fixedSize()
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)

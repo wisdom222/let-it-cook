@@ -207,9 +207,13 @@ def test_frame_captured_before_the_click_is_no_change_for_done():
 
 def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
     async def run(restart):
+        from letitcook.clock import ActionTiming
+
         async with client("background") as (_, session):
             script = ["click 10 10\nclick 20 20\n", 'note "checking"\n', 'done "read"\n']
             brain = session.brain(model=FakeProvider(script=script))
+            brain._clock_changed(ActionTiming(1, 1, "refused before dispatch"))
+            assert not brain._clock_updates
             brain.cfg.early_done_threshold = None
             reports, clicks = {}, []
 

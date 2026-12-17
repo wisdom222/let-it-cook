@@ -429,6 +429,66 @@ def test_local_observe_uses_capture_settings(monkeypatch):
     asyncio.run(run())
 
 
+def test_an_app_disconnect_does_not_expand_an_mcp_session_to_full_screen(monkeypatch):
+    from letitcook import mcp
+
+    async def run(path):
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("unexpected local session"))
+        hub = Hub(Config())
+        app = Session(hub.cfg, ws=object())
+        bridge = mcp.Bridge()
+        async with await asyncio.start_unix_server(hub.control, path):
+            hub.sessions.add(app)
+            assert await bridge.call("tasks") == []
+            hub.sessions.clear()
+            await app.close()
+            with pytest.raises(ValueError, match="Reconnect"):
+                await bridge.call("observe")
+        with pytest.raises(ValueError, match="Reconnect"):
+            await bridge.call("act", lines=["click 2 3"])
+
+    with socket_dir() as tmp:
+        asyncio.run(run(f"{tmp}/control"))
+
+
+def test_stopping_the_service_closes_idle_and_inflight_controls(monkeypatch):
+    from pathlib import Path
+    from letitcook import server
+
+    async def run(path):
+        hub = Hub(Config())
+        app = Session(hub.cfg, ws=object())
+        hub.sessions.add(app)
+        monkeypatch.setattr(server, "Hub", lambda *args, **kwargs: hub)
+        monkeypatch.setattr(server, "socket_path", lambda _: path)
+        serve = asyncio.create_task(server.serve("127.0.0.1", 0, hub.cfg))
+        clients = []
+        try:
+            async with asyncio.timeout(3):
+                while not path.exists():
+                    await asyncio.sleep(0.01)
+                for _ in range(2):
+                    clients.append(await asyncio.open_unix_connection(path))
+                clients[0][1].write(b'{"op":"observe"}\n')
+                while not app.ring._waiters:
+                    await asyncio.sleep(0.01)
+            serve.cancel()
+            assert (await asyncio.wait([serve], timeout=1))[0] == {serve}
+            assert serve.cancelled() and not app.ring._waiters
+            for reader, _ in clients:
+                assert await asyncio.wait_for(reader.read(), 1) == b""
+        finally:
+            for _, writer in clients:
+                writer.close()
+            serve.cancel()
+            await asyncio.gather(serve, return_exceptions=True)
+            await app.close()
+
+    with socket_dir() as tmp:
+        asyncio.run(run(Path(tmp) / "control"))
+
+
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     from letitcook.mcp import Bridge
     from letitcook.capture.capturer import Capturer

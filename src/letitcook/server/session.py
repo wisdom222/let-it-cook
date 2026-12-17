@@ -1,8 +1,10 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import itertools
 import json
 import math
+import secrets
 import struct
 import sys
 import time
@@ -238,7 +240,7 @@ MAX_TALK_S = 120
 
 
 class _TaskFlags(set):
-    """The two flags kept outside SQLite also invalidate a task's display."""
+    """Flags kept outside SQLite also invalidate a task's display."""
 
     def __init__(self, store):
         self.store = store
@@ -258,8 +260,13 @@ class _TaskFlags(set):
             super().discard(key)
 
 
+# One sequence for every Mac connection and local MCP session. A new service
+# starts at a random offset with over 2**52 IDs left in JSON's exact range.
+_task_ids = itertools.count(1 + secrets.randbits(52))
+
+
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -267,9 +274,7 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
-        # task_ids: the brain's counter, shared by every session (Hub), so an
-        # id is never reused after a reconnect (public #1039).
-        self.tasks = TaskStore(next_id=task_ids)
+        self.tasks = TaskStore(next_id=_task_ids.__next__)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -293,6 +298,7 @@ class Session:
         self.current = None
         self.stopping = False
         self.stopped = _TaskFlags(self.tasks)
+        self.asked = _TaskFlags(self.tasks)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -991,6 +997,7 @@ class Session:
                     await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
                 else:
                     self.tasks.done(key)
+                    self.asked.discard(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
                     else:
@@ -1018,7 +1025,12 @@ class Session:
             self.draw_notes = (self.draw_notes + [line])[-4:]
 
     def _task_version(self, key, status):
-        return ("stopped" if key in self.stopped else status, "user" if key in self.user_tasks else "model")
+        origin = "user" if key in self.user_tasks else "model"
+        if key in self.stopped:
+            return "stopped", origin, "stopped"
+        if status == "done":
+            return status, origin, "needs_input" if key in self.asked else "completed"
+        return status, origin, None
 
     def _task_changed(self, key, previous=None):
         # Save just the original view of a pending change. Notes and new rows always send.
@@ -1030,8 +1042,10 @@ class Session:
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        state, origin = self._task_version(t.id, t.status)
-        return dict(task_id=t.id, title=t.title, state=state, notes=self.tasks.notes(t.id), origin=origin)
+        state, origin, outcome = self._task_version(t.id, t.status)
+        return dict(
+            task_id=t.id, title=t.title, state=state, notes=self.tasks.notes(t.id), origin=origin, outcome=outcome
+        )
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
@@ -1049,7 +1063,7 @@ class Session:
                 try:
                     if (t := self.tasks.get(key)) and (before is None or self._task_version(key, t.status) != before):
                         data = self.describe(t)
-                        if key == completed and candidate is not None and data["state"] == "done":
+                        if key == completed and candidate is not None and data["outcome"] == "completed":
                             data["routine"] = candidate.payload()
                         await self.emit("task.updated", **data)
                 except BaseException:
@@ -1390,6 +1404,7 @@ class Session:
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, **details)
         self.stopped.discard(t.id)
+        self.asked.discard(t.id)
         self.current = t.id
         return t
 
@@ -1463,7 +1478,9 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
-                if getattr(b, "recording", None) is not None:
+                if result.status == "asked":
+                    self.asked.add(t.id)
+                elif getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
                 message = delivery_warning(b) or failure_message(result)

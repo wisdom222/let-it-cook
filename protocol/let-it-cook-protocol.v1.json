@@ -545,6 +545,7 @@
       "properties": {
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
+        "outcome": {"enum": ["completed", "stopped", "needs_input", null], "description": "A done run may need an answer to the question in its last note. Active and queued runs have no outcome."},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},

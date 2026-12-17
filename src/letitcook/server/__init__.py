@@ -1,14 +1,13 @@
 """WebSocket sessions and an owner-only local control channel."""
 
 import asyncio
-import functools
 import hashlib
 import hmac
-import itertools
 import json
 import logging
 import os
 import struct
+from contextlib import closing, suppress
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -68,10 +67,6 @@ class Hub:
         # serves that app only; a brain started by hand (no token) serves any
         # local client, and those can only make settings stricter.
         self._owner_token = owner_token
-        # Task ids for every session of this brain: a reconnect starts a new
-        # session but never reuses an id, so an MCP client polling an id from
-        # before it gets "unknown task", not a newer task (public #1039).
-        self.task_ids = functools.partial(next, itertools.count(1))
         self._nonces = set()  # owner nonces already used: a proof is good once
 
     @property
@@ -99,7 +94,7 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s = Session(self.cfg, ws)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -152,25 +147,24 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer):
+        with closing(writer), suppress(OSError):
+            writer.write((await self._reply(reader)).encode() + b"\n")
+            await writer.drain()
+
+    async def _reply(self, reader):
         try:
             async with asyncio.timeout(5):
                 line = await reader.readline()
             req = json.loads(line)
             if not self.sessions:
-                result = {"offline": True}
-            elif len(self.sessions) > 1:
+                return '{"offline":true}'
+            if len(self.sessions) > 1:
                 raise ValueError("connect only one app for MCP control")
-            else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
+            return json.dumps({"value": await next(iter(self.sessions)).call(**req)})
         except ValueError as exc:
-            result = {"error": str(exc)}
+            return json.dumps({"error": str(exc)})
         except Exception:
-            result = {"error": "control request failed"}
-        try:
-            writer.write(json.dumps(result).encode() + b"\n")
-            await writer.drain()
-        finally:
-            writer.close()
+            return '{"error":"control request failed"}'
 
 
 class _ProbeFilter(logging.Filter):
@@ -199,6 +193,18 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
+
+    def accept(reader, writer):
+        clients.create_task(hub.control(reader, writer))
+
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
-        async with await asyncio.start_unix_server(hub.control, path):
-            await asyncio.Future()
+        # Cancel stalled reads and screen waits before the socket waits for clients to exit.
+        async with (
+            await asyncio.start_unix_server(accept, path, start_serving=False) as control,
+            asyncio.TaskGroup() as clients,
+        ):
+            try:
+                await control.start_serving()
+                await asyncio.Future()
+            finally:
+                control.close()

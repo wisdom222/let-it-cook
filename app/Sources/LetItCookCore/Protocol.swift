@@ -674,6 +674,7 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
     public var routine: RoutinePlan? = nil
+    public var outcome: String?
     public var task_id: String
     public var state: String
     public var title: String
@@ -690,6 +691,12 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     }
 
     public var startedByUser: Bool { origin == "user" }
+
+    /// Older services send just the lifecycle state. A question ends the run but still needs a reply.
+    public var runState: String {
+        guard state == "done", let outcome, outcome != "completed" else { return state }
+        return outcome == "needs_input" ? outcome : "stopped"
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -709,6 +716,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        outcome = try? c.decode(String.self, forKey: .outcome)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }

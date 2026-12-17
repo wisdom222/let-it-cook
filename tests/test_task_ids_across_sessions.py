@@ -4,7 +4,7 @@
 `letitcook_task_status` with it. Task ids used to start again at 1 in every app
 session, so after the app reconnected, an old id could answer for a newer task
 of the new session, even one with the same title. Ids are now unique for the
-life of the brain (one counter in the Hub shared by every session), and an id
+life of the service (one counter shared by every session), and an id
 from an earlier session is an unknown task, never another one.
 
 Offline, after the reporter's check: one Hub, real WebSocket sessions one
@@ -98,13 +98,13 @@ def test_an_id_from_before_a_reconnect_never_answers_for_a_newer_task():
 
 def test_ids_keep_counting_across_many_reconnects():
     async def run():
-        h = hub()
         seen = []
         with socket_dir() as tmp:
             for n in range(4):
-                async with app_session(h, tmp, f"s{n}") as (_, s):
+                async with app_session(hub(), tmp, f"s{n}") as (_, s):
                     seen += [s.tasks.add(f"task {n}.{k}").id for k in range(3)]
         assert seen == sorted(seen) and len(set(seen)) == len(seen) == 12
+        assert all(0 < key < 2**53 and int(float(key)) == key for key in seen)
 
     asyncio.run(run())
 
@@ -123,7 +123,7 @@ def test_two_connected_apps_are_still_refused():
 
 
 def test_a_store_without_the_brain_counter_still_counts_from_one(tmp_path):
-    # The CLI's own task file and the MCP bridge's local session: unchanged.
+    # The CLI's own task file still counts locally.
     store = TaskStore()
     assert [store.add(t).id for t in ("a", "b")] == [1, 2]
     disk = TaskStore(tmp_path / "tasks.sqlite")

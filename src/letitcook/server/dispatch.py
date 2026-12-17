@@ -601,7 +601,8 @@ class SessionBrain(Brain):
         )
 
     def _clock_changed(self, timing):
-        self._clock_updates[timing.extra["cmd_id"]] = timing
+        if cmd_id := timing.extra.get("cmd_id"):  # a refusal before preview has no Mac clock
+            self._clock_updates[cmd_id] = timing
 
     async def report_updates(self):
         """Send only changed clocks in command order. A later frame may arrive during emit."""

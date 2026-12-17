@@ -7,6 +7,24 @@ private func step(_ id: String, _ line: String) -> Step {
     Step(id: id, line: line, text: line, status: .done)
 }
 
+@Test func questionsEndTheRunWithoutMarkingTheRequestComplete() throws {
+    let json = #"{"task_id":4503599627370495,"title":"Plan a trip","state":"done","outcome":"needs_input","notes":["Which city?"]}"#
+    var event = try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8))
+    #expect(event.task_id == "4503599627370495")
+    var tasks: [TaskRecord] = []
+    TaskBook.update(event, session: "a", mode: "background", in: &tasks)
+    #expect(tasks[0].status == .waiting && tasks[0].summary == "Needs input")
+    #expect(!tasks[0].landed && tasks[0].ended != nil)
+    #expect(tasks[0].notes == ["Which city?"])
+    event.state = "active"
+    event.outcome = nil
+    TaskBook.update(event, session: "a", mode: "background", in: &tasks)
+    #expect(tasks[0].status == .active && tasks[0].ended == nil)
+    event.state = "done"
+    TaskBook.update(event, session: "a", mode: "background", in: &tasks)
+    #expect(tasks.count == 1 && tasks[0].landed)
+}
+
 @MainActor @Test func addingPreferencesLocallyNeverStartsATaskOrFallsBackToScreen() throws {
     let suite = "io.github.wisdom222.let-it-cook.preference-test.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))

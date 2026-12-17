@@ -13,6 +13,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from ..commands import quote
 from ..config import load_config
 from ..server import Session, socket_path
 
@@ -54,6 +55,7 @@ class Decision(BaseModel):
 class Bridge:
     def __init__(self):
         self.local = None
+        self.used_app = False
 
     async def close(self):
         if self.local:
@@ -73,11 +75,16 @@ class Bridge:
                 response = json.loads(await reader.readline())
             finally:
                 writer.close()
+            if "value" in response or "error" in response:
+                self.used_app = True
+                await self.close()
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:
-                await self.close()
                 return response["value"]
+        if self.used_app:
+            # Losing a private app connection must never expand capture to a full display.
+            raise ValueError("Reconnect the Mac app before continuing this MCP session.")
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)
@@ -127,13 +134,15 @@ def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):
 
     @m.tool()
     async def letitcook_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state. An ID from
-        before the app reconnected is an unknown task, never another one."""
+        """Poll the task_id returned by letitcook_run_task. A finished run can have outcome
+        needs_input (show the user the question in the last note), completed or stopped.
+        While active or queued, outcome is null. If an ID is unknown after reconnecting,
+        check what happened before trying the action again."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()
     async def letitcook_tasks() -> list[dict]:
-        """List this session's active, queued, done and stopped tasks."""
+        """List tasks in this session. Check outcome for needs_input before assuming success."""
         return await bridge.call("tasks")
 
     @m.tool()
@@ -146,8 +155,10 @@ def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs LET_IT_COOK_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        instruction = instruction.strip()
+        if not instruction or not instruction.isprintable():
+            raise ValueError("point needs a single line describing the target")
+        return await bridge.call("act", lines=[f"point {quote(instruction)}"])
 
     @m.tool()
     async def letitcook_decide(questions: list[Decision]) -> list[dict]:

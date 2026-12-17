@@ -41,11 +41,7 @@ class Task:
 
 
 class TaskStore:
-    """`next_id`: where new task ids come from. The brain's Hub passes one
-    counter to every app session, so a task id is never reused while the
-    brain runs: an MCP client still polling an id from before a reconnect
-    gets "unknown task", never a newer task with the same number (public
-    #1039). Without it, ids count from 1 in this store (SQLite AUTOINCREMENT)."""
+    """Sessions share a process counter. Standalone stores use SQLite AUTOINCREMENT."""
 
     def __init__(self, path: str | Path = ":memory:", session: str = "", next_id: Callable[[], int] | None = None):
         self.persistent = str(path) != ":memory:"

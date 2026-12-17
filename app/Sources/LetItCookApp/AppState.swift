@@ -28,7 +28,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     /// session, so the raw task id is not unique. Nil in older records.
     var run: String?
     var title: String
-    var state: String  // active | queued | done | stopped
+    var state: String  // active | queued | done | needs_input | stopped
     var started: Date
     var ended: Date?
     var mode: String
@@ -38,6 +38,16 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var routineTarget: String?
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+    var status: Step.Status {
+        switch state {
+        case "done": .done
+        case "needs_input": .waiting
+        case "active": .active
+        case "queued": .todo
+        default: .failed
+        }
+    }
+    var summary: String { state == "needs_input" ? "Needs input" : formatDuration(duration) }
     static let privateTitle = "Private request"
     var canReplay: Bool { title != Self.privateTitle && !title.isEmpty }
 
@@ -79,9 +89,9 @@ enum TaskBook {
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: "", state: t.state, started: now, mode: mode), at: 0)
         }
         let i = existing ?? 0
-        tasks[i].state = t.state
+        tasks[i].state = t.runState
         tasks[i].setDetails(t.title, t.notes)
-        if t.state != "done" { tasks[i].routine = nil }
+        if !tasks[i].landed { tasks[i].routine = nil }
         if t.state == "active" || t.state == "queued" { tasks[i].ended = nil }
         if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         let visible = tasks[i].canReplay
@@ -234,7 +244,7 @@ enum TaskBook {
     }
 
     static func reviewedPlan(_ t: TaskUpdated, target: String?, mode: InputMode) -> RoutinePlan? {
-        guard t.startedByUser, t.state == "done", mode == .background || mode == .drive,
+        guard t.startedByUser, t.runState == "done", mode == .background || mode == .drive,
               !MemoryStore.isPrivate(t.title),
               let plan = t.routine, plan.target == target, plan.request == t.title,
               (2...12).contains(plan.steps.count),
@@ -1242,7 +1252,7 @@ final class AppState: ObservableObject {
         guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
-        demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
+        demo = t.runState == "done" ? .done(planned: planned, said: demoSaid)
             : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
         forcedMode = nil
         connect()

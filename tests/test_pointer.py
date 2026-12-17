@@ -595,7 +595,13 @@ def test_mcp_point_tool_quotes_the_instruction():
     server = build(bridge)
 
     async def go():
-        return await server.call_tool("letitcook_point", {"instruction": 'Click "Apply" \\ now'})
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        for text in (" \n", "Click\nSubmit"):
+            with pytest.raises(ToolError, match="point needs"):
+                await server.call_tool("letitcook_point", {"instruction": text})
+        assert not hasattr(bridge, "last")
+        return await server.call_tool("letitcook_point", {"instruction": ' Click "Apply" \\ now '})
 
     asyncio.run(go())
     op, args = bridge.last
