@@ -89,7 +89,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        guard let pid = self.appPID else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -142,16 +142,25 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
-    /// Private mode: the process instance capture is bound to (the app the
-    /// user shares). The session sets it; nil falls back to the target app
-    /// by name, taken once per command.
-    public var boundTarget: () -> ProcessIdentity? = { nil }
+    /// When installed, capture alone selects the process. No lookup by name
+    /// while the app is starting, stopped or has been replaced.
+    public var boundTarget: (() -> ProcessIdentity?)?
     /// The process instance is still the one running under its pid.
     public var targetAlive: (ProcessIdentity) -> Bool = { ProcessIdentity.stillBound($0, current: ProcessIdentity.of($0.pid)) }
 
+    var capturedApp: ProcessIdentity? {
+        guard let id = boundTarget?(), targetAlive(id) else { return nil }
+        return id
+    }
+
+    var appPID: pid_t? {
+        if boundTarget != nil { return capturedApp?.pid }
+        return targetApp.flatMap { ScreenCapturer.targetProcess($0)?.processIdentifier }
+    }
+
     func keyTarget() -> ProcessIdentity? {
-        if let bound = boundTarget() { return bound }
-        return targetApp.flatMap { Apps.find($0)?.processIdentifier }.flatMap { ProcessIdentity.of($0) }
+        if let boundTarget { return boundTarget() }
+        return appPID.flatMap { ProcessIdentity.of($0) }
     }
 
     struct TargetLeftFront: Error {}
@@ -231,9 +240,7 @@ public final class Executor {
     // MARK: - Target resolution
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
-        if let name = targetApp {
-            return Apps.find(name)?.processIdentifier
-        }
+        if targetApp != nil || boundTarget != nil { return appPID }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
         if let last = lastPID { return last }
         if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
@@ -711,6 +718,9 @@ public final class Executor {
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
         let url = URL(fileURLWithPath: path).standardizedFileURL
+        if let id = boundTarget?() {
+            return targetAlive(id) && NSRunningApplication(processIdentifier: id.pid)?.bundleURL?.standardizedFileURL == url
+        }
         if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
@@ -840,7 +850,7 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        guard let pid = appPID else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }

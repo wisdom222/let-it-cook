@@ -186,9 +186,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// emitted afterwards.
     private let stopLock = NSLock()
     private var _stopped = false
-    var stopped: Bool {
-        stopLock.lock(); defer { stopLock.unlock() }
-        return _stopped
+    private var _bound: ProcessIdentity?
+    var stopped: Bool { stopLock.withLock { _stopped } }
+    /// A stopped stream never authorizes another read or input.
+    var bound: ProcessIdentity? {
+        get { stopLock.withLock { _stopped ? nil : _bound } }
+        set { stopLock.withLock { _bound = newValue } }
     }
 
     var fullDisplay: DisplayGeometry
@@ -356,9 +359,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     public func stop() {
         if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
-        stopLock.lock()
-        _stopped = true
-        stopLock.unlock()
+        stopLock.withLock { _stopped = true }
         queue.async { [self] in
             watchdog?.cancel()
             watchdog = nil
@@ -369,9 +370,6 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stream = nil
         Task { try? await s?.stopCapture() }
     }
-
-    /// The target process instance this capture is bound to (nil without a target app).
-    var bound: ProcessIdentity?
 
     /// Password fields to black out of every frame (SecureFieldMask): the
     /// shared app's in Private mode, the whole screen's otherwise. A held
@@ -582,7 +580,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// True while the bound process still runs under its pid. Once it exits
     /// (or the pid now belongs to another process) capture stops for good:
-    /// a relaunch needs an explicit new session.
+    /// a relaunch needs a fresh capture.
     func boundAlive(_ id: ProcessIdentity) -> Bool {
         if ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) { return true }
         stop()

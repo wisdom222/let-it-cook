@@ -132,7 +132,14 @@ public final class ClientSession {
         config.interruptsOnInput && !takeoverPending && !stopped &&
             (planning || busy || !executor.held.isEmpty)
     }
-    var capturer: ScreenCapturer?
+    private var _capturer: ScreenCapturer?
+    var capturer: ScreenCapturer? {
+        get { generationLock.withLock { _capturer } }
+        set {
+            if config.captureMode == .app, let old = capturer, old !== newValue { invalidateFrames() }
+            generationLock.withLock { _capturer = newValue }
+        }
+    }
     var tap: UserInputTap?
     var history: FrameHistory
     // All retained frames share one pixel-to-screen mapping. Even a move
@@ -260,10 +267,9 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
-        // Private Drive types only while the app capture is bound to is in front.
-        executor.boundTarget = { [weak self] in
-            guard let self, self.config.isPrivate else { return nil }
-            return self.capturer?.bound
+        if config.captureMode == .app {
+            executor.boundTarget = { [weak self] in self?.capturer?.bound }
+            simulation.boundTarget = executor.boundTarget
         }
         simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
@@ -460,7 +466,10 @@ public final class ClientSession {
         c.onError = { error in
             deliver { session in
                 session.events.log(error)
-                if error.contains("target app exited") { session.capturing = false }
+                if session.capturer?.stopped == true {
+                    session.capturing = false
+                    session.invalidateFrames()
+                }
                 if error == ScreenCapturer.needsAccessibility {
                     session.overlay?.model.showError("Allow Accessibility to share the screen")
                     session.events.error(ErrorEvent(code: "accessibility", message: error))
@@ -491,6 +500,7 @@ public final class ClientSession {
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
         capturing = false
+        if source.bound != nil { source.stop(); invalidateFrames() }
         let cause = error as NSError
         let message: String
         if !permitted {
@@ -501,7 +511,7 @@ public final class ClientSession {
             message = "Screen capture failed. Try reconnecting."
         }
         events.log("capture failed: \(cause.domain) (\(cause.code))")
-        // Launching any app can trigger a retry in Private mode.
+        // Multiple launch and Space notifications can describe one failure.
         guard lastCaptureFailure != message else { return }
         lastCaptureFailure = message
         overlay?.model.showError(message)
@@ -517,15 +527,19 @@ public final class ClientSession {
     /// session started, or the user switches Space, try capture again. Each
     /// start() binds to the new process instance (pid + start time) from scratch.
     func watchTargetApp() {
-        guard config.isPrivate, appObservers.isEmpty else { return }
+        guard config.captureMode == .app, let target = config.targetApp, appObservers.isEmpty else { return }
         let ws = NSWorkspace.shared.notificationCenter
-        let retry: (Notification) -> Void = { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
-                self.capturer?.stop()
-                self.events.log("capture: retrying target app")
-                self.startCapture()
-            }
+        let retry: (Notification) -> Void = { [weak self] note in
+            guard let self, !self.stopped, self.connection.isOpen else { return }
+            // A fast relaunch can beat the old stream's final callback.
+            if self.capturing, let c = self.capturer, !c.stopped,
+               c.bound == nil || self.executor.capturedApp != nil { return }
+            guard let app = ScreenCapturer.targetProcess(target) else { return }
+            if let launched = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               launched.processIdentifier != app.processIdentifier { return }
+            self.capturer?.stop()
+            self.events.log("capture: retrying target app")
+            self.startCapture()
         }
         appObservers = [
             ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
@@ -535,7 +549,7 @@ public final class ClientSession {
 
     func configCapture() -> CaptureOptions {
         var o = config.capture
-        if o.targetApp == nil { o.targetApp = config.targetApp }
+        o.targetApp = config.targetApp
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
@@ -587,10 +601,7 @@ public final class ClientSession {
     private func pointedWindow(_ p: CGPoint) -> (id: UInt32, pid: pid_t)? {
         guard framesHeld == nil, let map = latest, map.toShot(p.x, p.y) != nil,
               let w = windowAt(p) else { return nil }
-        if let target = config.targetApp {
-            let pid = capturer?.bound?.pid ?? (config.isPrivate ? nil : ScreenCapturer.targetProcess(target)?.processIdentifier)
-            guard w.pid == pid else { return nil }
-        }
+        if config.targetApp != nil || config.captureMode == .app, w.pid != executor.appPID { return nil }
         return w
     }
 
@@ -681,7 +692,7 @@ public final class ClientSession {
 
     func targetFrontmost() -> Bool {
         if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
+        guard let pid = executor.appPID else { return false }
         return Apps.frontmost?.processIdentifier == pid
     }
 
@@ -712,19 +723,25 @@ public final class ClientSession {
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
         let target = config.targetApp ?? q.app
-        let bound = config.isPrivate ? capturer?.bound : nil
+        let bound = executor.capturedApp
         let mapping = latest, revision = geometry
         let t0 = Date()
+        let empty = AXResult(queryID: q.query_id, app: nil, elements: [])
+        if config.captureMode == .app && (bound == nil || mapping == nil) {
+            send(EventType.axResult, empty)
+            events.axQuery(q, 0, 0)
+            return
+        }
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
             let (name, els) = AXSearch.elements(of: app, mapping: mapping)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                let answer = self.geometry == revision && !self.stopped
+                let answer = self.geometry == revision && !self.stopped && self.executor.capturedApp == bound
                     ? AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                frame: mapping.map { [$0.shotW, $0.shotH] })
-                    : AXResult(queryID: q.query_id, app: nil, elements: [])
+                    : empty
                 self.send(EventType.axResult, answer)
                 self.events.axQuery(q, answer.elements.count, Date().timeIntervalSince(t0) * 1000)
             }
@@ -793,7 +810,7 @@ public final class ClientSession {
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
         guard config.targetApp != nil, !stopped else { return }
-        let bound = capturer?.bound
+        let bound = executor.capturedApp
         if config.isPrivate && bound == nil { return }
         if readingElements {
             pendingElements = (seq, mapping)
@@ -811,7 +828,9 @@ public final class ClientSession {
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                if self.executor.capturedApp == bound {
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                }
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -865,12 +884,14 @@ public final class ClientSession {
         return seq > heldThrough && seq <= lastFrameSeq
     }
 
+    private func invalidateFrames() {
+        heldThrough = lastFrameSeq
+        latest = nil
+        if inputUnfinished { halt(nack: .userInput) }
+    }
+
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
-        if why != nil && framesHeld == nil {
-            heldThrough = lastFrameSeq
-            latest = nil
-            if inputUnfinished { halt(nack: .userInput) }
-        }
+        if why != nil && framesHeld == nil { invalidateFrames() }
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
@@ -887,9 +908,11 @@ public final class ClientSession {
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
-        let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
+        let bound = executor.capturedApp
+        let restricted = config.captureMode == .app
+        let canRead = !restricted || (bound != nil && latest != nil)
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
-                                               hasTarget: config.isPrivate, targetPID: targetPID)
+                                               hasTarget: restricted, targetPID: bound?.pid)
         // What Space or Return would press, for the brain's safety gate: read
         // only from the app AX may read (the target, else the frontmost app),
         // off the main thread so an app that hangs cannot stall the client;
@@ -897,32 +920,32 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus, framesHeld == nil {
+        if canRead, AXPermission.trusted, !readingFocus, framesHeld == nil {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let app = AXSearch.app(target: config.targetApp, bound: bound)
             let after = lastRanCmd, seq = lastFrameSeq
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.readingFocus = false
-                    guard self.acceptsFrame(seq), self.history.contains(seq) else { return }
+                    guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound else { return }
                     self.lastFocus = f
                     self.lastFocusAfter = after
                 }
             }
         }
-        let focus = lastFocus
+        let focus = canRead ? lastFocus : nil
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            focusAfterCmd: canRead ? lastFocusAfter : nil)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
-                                   hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+                                   hasTarget: restricted, targetPID: bound?.pid),
+            frontPID: front?.processIdentifier, keysPID: restricted ? bound?.pid : executor.targetPID(at: nil))
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
@@ -1136,8 +1159,8 @@ public final class ClientSession {
     /// Where ink may land: the target app's windows (the process the capture
     /// is bound to), else the frame's area. Global points.
     func inkClip(_ m: Mapping?) -> [CGRect]? {
-        if config.targetApp != nil {
-            guard let pid = capturer?.bound?.pid else { return m.map { [Self.area($0)] } ?? [] }
+        if config.captureMode == .app {
+            guard let pid = executor.appPID else { return [] }
             return ScreenCapturer.windowBounds(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
         }
         return m.map { [Self.area($0)] }
@@ -1243,21 +1266,22 @@ public final class ClientSession {
             done(ExecOutcome(ok: false, error: "draw_paused: the user turned drawing off", via: "none"))
             return
         }
-        let target = config.targetApp
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
         let revision = geometry
+        let bound = executor.capturedApp
+        if config.captureMode == .app && bound == nil { done(.staleTarget); return }
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
         axWork.async { [weak self] in
             // The window it sits on (it follows that window), and that app's
             // password fields: frames only, never values, never sent.
             guard let self else { return }
-            let pid = target.flatMap { Apps.find($0)?.processIdentifier } ?? element?.node.pid
+            let pid = bound?.pid ?? self.executor.appPID ?? element?.node.pid
             let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, element == nil)
             let win = found.window
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if !free && revision != self.geometry { done(.staleTarget); return }
+                if (!free && revision != self.geometry) || bound != self.executor.capturedApp { done(.staleTarget); return }
                 if covers {
                     done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
                     return
@@ -1319,9 +1343,12 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
             return
         }
-        if !acceptsFrame(cmd.frame_seq) {
+        let bound = backend.capturedApp
+        if !acceptsFrame(cmd.frame_seq) || (config.captureMode == .app && (mapping == nil || bound == nil)) {
             switch command {
             case .release, .releaseMouse: break
+            // Allow launching the selected app before its first window exists.
+            case .open where config.isPrivate && lastFrameSeq == 0 && framesHeld == nil && cmd.frame_seq == nil: break
             default:
                 finish(cmd, ExecOutcome(ok: false, error: "capture_paused", via: "none"))
                 return
@@ -1337,7 +1364,7 @@ public final class ClientSession {
                 finish(cmd, .staleTarget)
                 return
             }
-            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, entry: entry, field: field)
+            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, bound: bound, entry: entry, field: field)
             return
         }
         if case .copyRegion = command {
@@ -1348,7 +1375,7 @@ public final class ClientSession {
         }
         // The brain already cropped inspect from its own frame.
         if case .inspect = command {
-            execute(cmd, command, backend: backend, mapping: nil, ticket: ticket)
+            execute(cmd, command, backend: backend, mapping: nil, ticket: ticket, bound: bound)
             return
         }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
@@ -1375,25 +1402,27 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket)
+        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound)
     }
 
     /// Run pixel and accessibility actions on one serial queue. A move while
     /// waiting invalidates the target even if the window has since moved back.
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
-                         ticket: UUID, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil) {
+                         ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil) {
         let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
         }
-        let revision = geometry, positioned = entry != nil || target != nil
+        let revision = geometry, positioned = entry != nil || target != nil || bound != nil
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
             backend.interruption = { [unowned self] in
-                self.generationLock.withLock {
+                let change: Executor.Interruption? = self.generationLock.withLock {
                     if self._generation != ticket { return .stopping }
                     return positioned && self.geometry != revision ? .moved : nil
                 }
+                if let change { return change }
+                return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
             defer { backend.interruption = { nil } }
             let out: ExecOutcome
