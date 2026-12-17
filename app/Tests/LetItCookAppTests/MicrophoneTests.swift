@@ -146,6 +146,38 @@ import LetItCookCore
         #expect(state.overlay.model.labelText == AppState.liveMicStopped)
     }
 
+    @Test func onlyTheLatestLiveStartCanOpenOrCloseTheMicrophone() async throws {
+        defer { session.close() }
+        var starts = [String]()
+        session.connection.sentTap = { if $0.type == EventType.liveStart { starts.append($0.id) } }
+        func reply(_ id: String, _ on: Bool) {
+            session.handle(Envelope(type: EventType.liveState, ts: 1, data: [
+                "on": .bool(on), "audio_kind": 4, "request_id": .string(id)
+            ]))
+        }
+        state.setLive(true)
+        let first = try #require(starts.first)
+        state.setLive(false)
+        reply(first, true)
+        #expect(!state.live && session.live == nil)
+        state.setLive(true)
+        let second = try #require(starts.last)
+        #expect(first != second && starts.count == 2)
+        reply(first, true)
+        reply(first, false)
+        mic.emit()
+        await drain()
+        #expect(state.live && session.live == nil && state.audioSeq == 0)
+        reply(second, true)
+        reply(first, false)
+        mic.emit()
+        await drain()
+        #expect(state.live && session.live?.request_id == second && state.audioSeq == 1)
+        reply(second, false)
+        reply(second, true)
+        #expect(!state.live && session.live == nil && mic.stops == 2)
+    }
+
     @Test func switchingToLiveDiscardsTheUnfinishedUtterance() {
         defer { session.close() }
         state.startListening()

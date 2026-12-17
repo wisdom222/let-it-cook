@@ -85,6 +85,54 @@ async def ack(ws, c, ok=True):
     )
 
 
+@pytest.mark.parametrize("stop", ["live.stop", "escape"])
+def test_stop_reaches_a_connecting_live_provider(monkeypatch, stop):
+    from letitcook.live.fake import FakeLiveBackend
+    from unittest.mock import AsyncMock
+
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def slow(self, *args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A handshake finishing despite cancellation cannot activate its pumps.
+            cancelled.set()
+
+    async def run():
+        async with client() as (ws, s):
+            with monkeypatch.context() as m:
+                m.setattr(FakeLiveBackend, "connect", slow)
+                close, send_frame, send_audio = AsyncMock(), AsyncMock(), AsyncMock()
+                m.setattr(FakeLiveBackend, "close", close)
+                m.setattr(FakeLiveBackend, "send_frame", send_frame)
+                m.setattr(FakeLiveBackend, "send_audio", send_audio)
+                await ws.send(json.dumps(dict(type="live.start", id="first", data=dict(provider="fake:fixture"))))
+                await started.wait()
+                await send(ws, "live.start", provider="fake:fixture")
+                for kind in (2, 4):
+                    await ws.send(HEADER.pack(kind, 1, 1) + bytes(1024))
+                if stop == "escape":
+                    await send(ws, "computer.input.nack", scope="escape", cmd_ids=[], released=[])
+                else:
+                    await send(ws, stop)
+                off = await until(ws, "live.state")
+                assert off["on"] is False and off["request_id"] == "first"
+                assert cancelled.is_set() and not s.audio and s.live is None and s._opening is None
+                close.assert_awaited_once()
+                send_frame.assert_not_awaited()
+                send_audio.assert_not_awaited()
+            await ws.send(json.dumps(dict(type="live.start", id="second", data=dict(provider="fake:fixture"))))
+            on = await until(ws, "live.state")
+            assert on["on"] is True and on["request_id"] == "second"
+            await send(ws, "live.stop")
+            off = await until(ws, "live.state")
+            assert off["on"] is False and off["request_id"] == "second"
+
+    asyncio.run(asyncio.wait_for(run(), 4))
+
+
 def test_streaming_and_audio(monkeypatch):
     ready = asyncio.Event()
 

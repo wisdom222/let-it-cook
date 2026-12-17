@@ -580,9 +580,10 @@
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
         "audio_kind": {"const": 4},
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
         "error": {"type": "string"}
       },
-      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000, "audio_kind": 4}]
+      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000, "audio_kind": 4, "request_id": "start1"}]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",

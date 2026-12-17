@@ -185,6 +185,7 @@ public final class ClientSession {
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
     public private(set) var live: LiveState?
+    private var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
     public var microphoneOpen: () -> Bool = { false }
     lazy var voice = VoicePlayer()
@@ -323,7 +324,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.brainVerified, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.liveCaption().play(m.payload, on: self.voice)
         }
         connection.onClose = { [weak self] why in
@@ -368,6 +369,8 @@ public final class ClientSession {
     public func close() {
         stopped = true
         brainVerified = false
+        liveRequest = nil
+        live = nil
         stopSpeaking()
         connection.onEvent = nil
         connection.onOpen = nil
@@ -562,6 +565,7 @@ public final class ClientSession {
     func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
         guard brainVerified, let data = try? JSONValue.from(payload) else { return }
         let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
+        if type == EventType.liveStart { liveRequest = event.id }
         if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
             pendingLookup = (event.id, .now + .seconds(30))
         } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
@@ -708,12 +712,13 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
+        guard liveRequest == nil else { return }
+        resumeInput()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
     public func stopLive() {
+        liveRequest = nil
         live = nil
         send(EventType.liveStop, [String: String]())
         resetLiveCaption()
@@ -1046,6 +1051,9 @@ public final class ClientSession {
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
+                if let id = l.request_id, id != liveRequest { return }
+                if l.on && stopped { return }
+                if !l.on { liveRequest = nil }
                 live = l.on ? l : nil
                 if !l.on { resetLiveCaption() }
                 if let model = overlay?.model, model.confirm == nil {
@@ -1056,7 +1064,7 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                guard !stopped else { return }
+                guard live != nil, !stopped else { return }
                 if t.role == "user" {
                     overlay?.model.transcript(t.text)
                 } else if speakLive {
@@ -1068,7 +1076,7 @@ public final class ClientSession {
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
-            if let a = try? env.payload(LiveActivity.self) {
+            if live != nil, !stopped, let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
                 if a.who == "user", a.active, !busy, microphoneOpen(), overlay?.model.confirm == nil {
                     overlay?.model.set(state: .listening)
@@ -1505,7 +1513,12 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
-        if scope == .escape { events.stopMicrophone(); escapePressed() }
+        if scope == .escape {
+            liveRequest = nil
+            live = nil
+            events.stopMicrophone()
+            escapePressed()
+        }
         inFlight = nil
         busy = false
         let released = work.sync {

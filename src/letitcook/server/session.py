@@ -16,6 +16,7 @@ from dataclasses import asdict, replace
 from io import BytesIO
 
 from PIL import Image
+from websockets.exceptions import ConnectionClosed
 
 from .. import draw, instant
 from ..app_notes import AppNotes
@@ -234,6 +235,7 @@ def delivery_warning(brain):
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+LIVE_CONNECT_S = 15
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -322,6 +324,9 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self._opening = None
+        self._live_generation = 0
+        self._live_request = None
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -534,7 +539,7 @@ class Session:
         payload = msg[HEADER.size :]
         # The bundled app marks Live PCM separately. Never let a late packet from a
         # disconnected provider enter push-to-talk or its early recognizer.
-        if kind == 4 or (kind == 2 and self.live is not None):
+        if kind == 4 or (kind == 2 and (self.live is not None or self._opening)):
             if self.live is not None and not self.live.feed_audio(payload):
                 return "Live audio cut out. Please restart Live."
             return
@@ -973,7 +978,9 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"), speak=d.get("speak") is True, background=True, request_id=event.get("id")
+                    )
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -1672,14 +1679,22 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+    async def _live_state(self, on, provider, **data):
+        if self._live_request:
+            data["request_id"] = self._live_request
+        with suppress(ConnectionClosed):
+            await self.emit("live.state", on=on, provider=redact(provider) if provider else None, **data)
 
-        if self.live is not None or self.guard_tripped():
+    async def live_start(self, provider=None, speak=False, *, background=False, request_id=None):
+        if self.live is not None or self._opening or self.guard_tripped():
             return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
+        if request_id is not None and not (isinstance(request_id, str) and 0 < len(request_id) <= 128):
+            raise ValueError("invalid live request id")
+        self._live_request = request_id
+        self._live_generation += 1  # A refusal also supersedes a previous disconnect.
         spec = provider or cfg.live_provider
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
@@ -1688,65 +1703,85 @@ class Session:
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
                 log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
+                await self._live_state(False, provider[:256], error=str(exc))
                 raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            await self.emit(
-                "live.state",
-                on=False,
-                provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
-            )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            why = f"Local speech ({cfg.stt}) is selected" if is_local(cfg.stt) else "Voice stays on this Mac is on"
+            await self._live_state(False, spec, error=f"{why}. Live would stream your microphone to its model.")
+            raise LiveStartError("live mode is off while voice stays on this Mac")
+        if background:
+            # Start before the next buffered client event. A slow handshake must
+            # leave the socket reader free for Esc, live.stop and privacy changes.
+            self._opening = asyncio.create_task(self._open_live(spec, speak))
+            await asyncio.sleep(0)
+        else:
+            self._opening = asyncio.current_task()
+            if error := await self._open_live(spec, speak):
+                raise LiveStartError(error)
+
+    async def _open_live(self, spec, speak):
+        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.agent import close_backend
+
+        cfg = self.cfg
         backend = None
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms, speak=speak)
             grounder = None
             if cfg.grounder:
-                try:
+                with suppress(Exception):
                     grounder = ProviderGrounder(cfg.grounder, cfg)
-                except Exception:
-                    grounder = None
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
             resolver = Resolver(ax, grounder, self.ring, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-            await agent.start()
-        except Exception as exc:
+            async with asyncio.timeout(LIVE_CONNECT_S):
+                await agent.start()
+        except (Exception, asyncio.CancelledError) as exc:
+            if backend is not None:
+                await close_backend(backend)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
-            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            reason = (
+                "Live connection timed out. Try again."
+                if isinstance(exc, TimeoutError)
+                else " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            )
             print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
-            if backend is not None:
-                with suppress(Exception):  # keep the original startup error
-                    await backend.close()
             name = backend.name if backend is not None else spec
-            await self.emit("live.state", on=False, provider=redact(name), error=reason)
-            raise LiveStartError(reason) from None
+            if self._opening is asyncio.current_task():
+                await self._live_state(False, name, error=reason)
+            return reason
+        finally:
+            if self._opening is asyncio.current_task():
+                self._opening = None
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
-        await self.emit(
-            "live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000, audio_kind=4
-        )
-        # Listening tells clients to drop pending commands and release held input.
-        if not self.turn_busy():
-            await self.label("Listening")
+        await self._live_state(True, backend.name, fps=backend.max_fps, audio_rate=24000, audio_kind=4)
+        if self.live is agent and not self.turn_busy():
+            with suppress(ConnectionClosed):
+                await self.label("Listening")
 
     async def live_stop(self, notify=True, *, error=None):
         agent, self.live = self.live, None
-        if agent is None:
+        opening, self._opening = self._opening, None
+        if not agent and not opening:
             return
+        generation = self._live_generation
         try:
-            await agent.close()
+            if opening:
+                opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+            if agent:
+                await agent.close()
         finally:
-            # A replacement may have started while the old backend was closing.
-            if notify and self.live is None:
+            if notify and generation == self._live_generation:
                 detail = {"error": error} if error else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                await self._live_state(False, agent.backend.name if agent else None, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

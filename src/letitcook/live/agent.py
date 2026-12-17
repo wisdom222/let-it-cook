@@ -58,6 +58,7 @@ Tools:
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
+LIVE_CLOSE_S = 2
 
 TOOLS = [
     ToolSpec(
@@ -203,6 +204,15 @@ def act_failed(status: str) -> bool:
     return result != "ok" and result.partition(" (")[0] not in {"pointer done", "pointer pressed"}
 
 
+async def close_backend(backend: LiveBackend):
+    """A failed handshake or a dead provider must not hang the Mac's Stop."""
+    try:
+        async with asyncio.timeout(LIVE_CLOSE_S):
+            await backend.close()
+    except Exception:
+        pass
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -263,6 +273,10 @@ class LiveAgent:
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        if self.s.guard_tripped():
+            raise ValueError("Screen sharing was stopped.")
         self.metrics.started_t = self.s.clock.now()
         self.loops = [asyncio.create_task(self._stream(run)) for run in (self._events, self._audio)]
         self._start_frames()
@@ -289,8 +303,9 @@ class LiveAgent:
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
-        await asyncio.gather(*others, *tools, return_exceptions=True)
-        await self.backend.close()
+        if others or tools:
+            await asyncio.wait([*others, *tools], timeout=LIVE_CLOSE_S)
+        await close_backend(self.backend)
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait

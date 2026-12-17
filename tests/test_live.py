@@ -726,7 +726,8 @@ def test_live_ax_poll_still_finds_a_target_missing_from_the_table():
     asyncio.run(run())
 
 
-def test_late_disconnect_cleanup_does_not_turn_off_replacement():
+@pytest.mark.parametrize("replacement", ["running", "stopped", "failed", "refused"])
+def test_late_disconnect_cleanup_does_not_turn_off_replacement(monkeypatch, replacement):
     async def run():
         s, _ = local_session()
         s.emit = AsyncMock()
@@ -743,13 +744,28 @@ def test_late_disconnect_cleanup_does_not_turn_off_replacement():
         try:
             await asyncio.wait_for(closing.wait(), 2)
             await s.live_stop()
-            await s.live_start()
-            replacement = s.live
+            if replacement == "refused":
+                s.cfg.stt = "sensevoice:small"
+                s.owner = True
+                with pytest.raises(ValueError, match="voice stays"):
+                    await s.live_start("gemini-live:gemini-4-live")
+                assert "sensevoice:small" in s.emit.await_args.kwargs["error"]
+            elif replacement == "failed":
+                monkeypatch.setattr(FakeLiveBackend, "connect", AsyncMock(side_effect=ValueError("new failure")))
+                with pytest.raises(ValueError, match="new failure"):
+                    await s.live_start()
+            else:
+                await s.live_start()
+                assert s.live and s.live is not old
+                if replacement == "stopped":
+                    await s.live_stop()
+            current = s.live
+            before = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            assert before[-1]["on"] == (replacement == "running")
             release.set()
             await asyncio.wait_for(old.loops[0], 2)
-            assert replacement is not None and s.live is replacement and replacement is not old
-            states = [c.kwargs["on"] for c in s.emit.await_args_list if c.args[0] == "live.state"]
-            assert states[-1] is True and states.count(False) <= 1
+            assert s.live is current
+            assert [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"] == before
         finally:
             release.set()
             await s.live_stop()
@@ -1852,6 +1868,55 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
         await s.live_stop()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("speak", [True, False, "yes"])
+def test_realtime_output_modality_matches_the_explicit_mac_setting(monkeypatch, speak):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setattr(OpenAIRealtimeBackend, "connect", AsyncMock())
+
+    async def run():
+        s, _ = local_session()
+        s.owner = True
+        try:
+            await s.receive(
+                json.dumps({"type": "live.start", "data": {"provider": "openai-realtime:fixture", "speak": speak}})
+            )
+            assert s.live.backend.session_update("", [])["session"]["output_modalities"] == (
+                ["audio"] if speak is True else ["text"]
+            )
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_start_and_cleanup_have_deadlines_and_do_not_switch_models(monkeypatch):
+    monkeypatch.setattr("letitcook.server.session.LIVE_CONNECT_S", 0.02)
+    monkeypatch.setattr("letitcook.live.agent.LIVE_CLOSE_S", 0.02)
+
+    async def stall(*args):
+        await asyncio.Event().wait()
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        try:
+            with monkeypatch.context() as m:
+                connect, close = AsyncMock(side_effect=stall), AsyncMock(side_effect=stall)
+                m.setattr(FakeLiveBackend, "connect", connect)
+                m.setattr(FakeLiveBackend, "close", close)
+                with pytest.raises(ValueError, match="timed out"):
+                    await s.live_start()
+                connect.assert_awaited_once()
+                close.assert_awaited_once()
+                assert s.live is None and s._opening is None and not s.emit.await_args.kwargs["on"]
+            await s.live_start()
+            assert s.live
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
 
 
 def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys):

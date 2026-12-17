@@ -231,6 +231,7 @@ public struct LiveStart: Codable, Equatable, Sendable {
 
 public struct LiveState: Codable, Equatable, Sendable {
     public var on: Bool
+    public var request_id: String?
     public var provider: String?
     public var fps: Double?
     public var audio_kind: UInt8?
