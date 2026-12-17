@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from letitcook.capture.ring import FrameRing
 from letitcook.config import Config
 from letitcook.elements import ElementStore
 from letitcook.live import Resolver, make_backend, match_ax
@@ -60,6 +61,68 @@ def test_match_ax_targets_and_ordinals():
     assert get("the second result in the list") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
+
+
+@pytest.mark.parametrize(
+    "request_text, title, role",
+    [
+        ("the Search button", "Search", "AXButton"),
+        ("Search field", "Search", "AXTextField"),
+        ("Click the Save button", "Save", "AXButton"),
+        ("the Cancel button", "Cancel", "AXButton"),
+        ("搜索按钮", "搜索", "AXButton"),
+        ("搜索框", "搜索", "AXTextField"),
+        ("请点击保存按钮", "保存", "AXButton"),
+        ("取消", "取消", "AXButton"),
+        ("點擊搜尋按鈕", "搜尋", "AXButton"),
+        ("搜尋輸入框", "搜尋", "AXTextField"),
+        ("儲存按鈕", "儲存", "AXButton"),
+        ("取消按鈕", "取消", "AXButton"),
+        ("提交订单按钮", "提交订单", "AXButton"),
+        ("Search 2 button", "Search 2", "AXButton"),
+        ("移到废纸篓", "移到废纸篓", "AXButton"),
+        ("Archive", "Archive", "AXButton"),
+    ],
+)
+def test_visible_name_precedes_similar_controls(request_text, title, role):
+    wanted = dict(FIXTURE[1], role=role, title=title, y=200)
+    near = dict(wanted, title=title + " As", y=20, layer="menu")
+    if title in ("Search", "搜索", "搜尋"):
+        near.update(title=title, role="AXButton" if role == "AXTextField" else "AXTextField")
+    assert match_ax(request_text, [near, wanted]) == (wanted, 1.0)
+
+
+def test_live_rejects_similar_labels_when_an_explicit_target_is_unavailable():
+    other = dict(FIXTURE[2], label="Save As")
+    for reason in (dict(enabled=False), dict(inexact=True), dict(h=0)):
+        assert match_ax("Save button", [other, dict(other, label="Save", **reason)]) is None
+    assert match_ax("Save button", [other]) is None
+    assert match_ax("保存2按钮", [dict(other, label="2")]) is None
+    assert match_ax("Search button", [FIXTURE[1]]) is None
+    assert match_ax("Archive", [dict(FIXTURE[1], value="Archive")]) is None
+
+
+def test_live_choices_exclude_input_values_and_expire_if_the_screen_changes():
+    async def run():
+        s, _ = local_session()
+        chooser = AsyncMock()
+        grounder = AsyncMock()
+        query = AsyncMock(return_value=[dict(FIXTURE[1], value="synthetic draft")])
+
+        async def decide(questions):
+            options = questions[0].options
+            assert "Search" in options[0] and "synthetic draft" not in str(options)
+            s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), changed=True))
+            return [Mock(choice=options[0], probabilities={}, confidence=1)]
+
+        chooser.decide.side_effect = decide
+        resolver = Resolver(query, grounder, s.ring, chooser=chooser)
+        assert not await resolver.find("destination", wait_s=0)
+        chooser.decide.assert_awaited_once()
+        grounder.locate.assert_not_awaited()
+        await s.close()
+
+    asyncio.run(run())
 
 
 def test_voiced_and_resample():
@@ -598,6 +661,38 @@ def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
+@pytest.mark.parametrize("during_query", [False, True])
+def test_changed_frame_wakes_ax_without_a_table(monkeypatch, during_query):
+    monkeypatch.setattr("letitcook.live.resolve.AX_POLL_S", 30)
+
+    async def run():
+        s, _ = local_session()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def query():
+            if started.is_set():
+                return FIXTURE
+            started.set()
+            await release.wait()
+            return []
+
+        resolver = Resolver(AsyncMock(side_effect=query), None, s.ring)
+        if not during_query:
+            release.set()
+        lookup = asyncio.create_task(resolver.find("Search field", wait_s=30))
+        await started.wait()
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), changed=False))
+        await asyncio.sleep(0)
+        assert resolver.ax_query.await_count == 1
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), changed=True))
+        release.set()
+        assert (await asyncio.wait_for(lookup, 1)).x == 1036
+        assert resolver.ax_query.await_count == 2 and not s.ring._waiters
+        await s.close()
+
+    asyncio.run(run())
+
+
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
     monkeypatch.setattr("letitcook.live.resolve.AX_POLL_S", 30)
 
@@ -605,7 +700,7 @@ def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
         store = ElementStore()
         store.receive(dict(table="a", frame_seq=1, frame=[1280, 831], elements=[dict(FIXTURE[2], n=1)]))
         query = AsyncMock(return_value=[])
-        resolver = Resolver(query, None, lambda: None, elements=store)
+        resolver = Resolver(query, None, FrameRing(), elements=store)
         lookup = asyncio.create_task(resolver.find("Search button", wait_s=30))
         await asyncio.sleep(0)
         store.receive(dict(table="a", frame_seq=2, frame=[1280, 831], unchanged=True))
@@ -624,7 +719,7 @@ def test_live_ax_poll_still_finds_a_target_missing_from_the_table():
     async def run():
         store = ElementStore()
         query = AsyncMock(side_effect=[[], FIXTURE])
-        resolver = Resolver(query, None, lambda: None, elements=store)
+        resolver = Resolver(query, None, FrameRing(), elements=store)
         found = await resolver.find("second result", wait_s=0.05)
         assert found.via == "ax" and query.await_count == 2
 
@@ -718,6 +813,12 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
         circle = await a.tool_draw(['circle @"Search button" 30'])
         click = await a.tool_draw(["click 10 10"])
         boxed = await a.tool_draw(["box 1 1 5 5 @x"])  # this local session has no overlay to draw it
+        s.local = False
+        s.capabilities.add("draw")
+        s.request = AsyncMock(return_value={"ok": True, "observed": {"via": "overlay"}})
+        caption = await a.tool_draw(['label 20 40 "access denied error"'])
+        assert caption["ok"] and "access denied error" in caption["done"][0]
+        s.request.assert_awaited_once()
         await s.live_stop()
         return circle, click, boxed, s.acted
 
@@ -1066,6 +1167,11 @@ def test_act_failed_ignores_words_inside_the_command():
     assert act_failed("busy: a delegated task is running (task stop to cancel it)")
     assert act_failed("denied: scripted")
     assert act_failed("no result")
+    assert act_failed("denied: screen title (ok)")
+    assert act_failed("held: field label (ok)")
+    assert act_failed("press #2 (okay)")
+    assert not act_failed('label 2 4 "access denied error" (ok)')
+    assert not act_failed('point "go" (pointer pressed (button), 1 steps)')
     assert act_failed('point "go" (pointer error (offline), setup 1 ms)')
     assert not act_failed('point "go" (pointer done, 1 steps, setup 1 ms)')
 

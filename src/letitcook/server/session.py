@@ -986,6 +986,8 @@ class Session:
                 f = self.ring.get(d.get("frame_seq"))
                 if f and self.ring.current(f) and d.get("frame") == [f.width, f.height]:
                     self.elements.receive(d)
+                    if self.live and d.get("unchanged") is not True:
+                        self.ring.notify()  # A pending Live lookup can retry before its next poll.
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -1710,7 +1712,7 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.visible, chooser=decider, elements=elements)
+            resolver = Resolver(ax, grounder, self.ring, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
         except Exception as exc:

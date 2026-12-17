@@ -160,3 +160,50 @@ def test_live_recovery_invalidates_refs_checks_and_late_finds():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_cached_positions_expire_with_the_viewport_and_drawing_captions_remain_literal():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            await a.tool_find("Search button")
+            line = 'label @t1 "Use @t1"'
+            resolved, error = await a._resolve_line(line, drawing=True)
+            assert error is None and resolved == 'label 1200 568 "Use @t1"'
+            s.ring.push(Frame(_jpeg(), 1280, 831, s.clock.now(), changed=False))
+            assert (await a._resolve_line("click @t1"))[0] == "click 1200 568"
+            s.ring.newest().meta["region"] = [20, 30, 1280, 831]
+            assert not (await a.tool_act(["click @t1"]))["ok"]
+            assert not (await a.tool_act(["click 1200 568"]))["ok"]
+            assert not (await a.tool_draw(["circle @t1 15"]))["ok"]
+            assert not (await a.tool_draw(["circle 1 1 4"] * 13))["ok"]
+            assert not s.acted
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_drag_endpoints_must_come_from_the_same_screen():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            find = a.resolver.find
+
+            async def move(target):
+                if target == "Search button":
+                    s.ring.push(Frame(_jpeg(), 1280, 831, s.clock.now(), changed=True))
+                return await find(target)
+
+            a.resolver.find = move
+            result = await a.tool_act(['drag @"search field" @"Search button"'])
+            assert not result["ok"] and not result["done"] and "changed" in result["error"]
+            assert not s.acted
+        finally:
+            await s.close()
+
+    asyncio.run(run())

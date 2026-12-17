@@ -232,6 +232,20 @@ This isolates Python HTTP handling and local connection setup. It excludes TLS, 
 
 A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty rotations after one warm-up measured the interval from acknowledgement to sending audio waiting for the new connection. A 100 ms polling loop took 93.2 ms at p50 and 93.6 ms at p95. An event fired on setup completion reduced this to 0.052 ms and 0.112 ms. This isolates local scheduling. Network delay, inference and speech recognition were excluded. Separate tests stop the session during teardown or setup and verify that waiting audio is discarded. The live capture path skips frames received during rotation.
 
+### Finding Live controls
+
+The [label tests](../tests/test_live.py) pair 16 English and Chinese requests with a similar control higher on the screen. These deliberately difficult cases include a search field and button with the same name, and a longer title starting with the same word. In [eac5289](https://github.com/wisdom222/let-it-cook/tree/eac5289), the local matcher picked the intended control twice, chose the other control four times and missed ten. The revised matcher selected all 16 correctly. This set measures those specific ambiguities, without a model or speech recognition.
+
+| Controls on screen | Previous µs per lookup | Revised µs per lookup |
+|---:|---:|---:|
+| 24 | 28.2 | 2.8 |
+| 120 | 139.2 | 9.8 |
+| 300 | 357.5 | 22.4 |
+
+Each measurement is the median of eight alternating process pairs, 30 batches per process and 16 lookups per batch. The remaining rows are numbered buttons. A separate probe changed the screen 10 ms after a simulated Mac Accessibility query found nothing. The next query found the control. Across 16 trials per version, the median wait from frame arrival to resolution fell from 240.1 to 0.11 ms. This measures the polling delay alone.
+
+On a real Mac, ten lookups in each of FixtureApp's main window, popover and menu gave 20 expected targets and ten expected misses. Archive followed the open container and the password field was absent. This check read the app's Accessibility tree without posting input.
+
 ### Live frame pacing
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.

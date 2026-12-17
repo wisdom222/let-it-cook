@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..capture.gate import encode_jpeg
 from ..capture.ring import META_GRACE_S
-from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -152,10 +152,6 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
 
-# Outcome words that mean the line did not run. They also appear inside text
-# the user asked to type, so only the outcome is inspected, never the command.
-_ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
-
 
 def _escaped(text: str, i: int) -> bool:
     """Whether the quote at text[i] is escaped: an odd run of backslashes
@@ -189,39 +185,21 @@ def _trailing_group(text: str) -> str | None:
     return None
 
 
-def act_denied(status: str) -> bool:
-    """True when one `act` or `draw` result says the safety gate or the user
-    denied that line: a bare `denied: ...` or the brain's trailing
-    `(denied: ...)` group."""
+def _outcome(status: str) -> str:
+    """Read the dispatcher's outcome, ignoring the command and any quoted label."""
     text = (status or "").strip()
-    if text.startswith("denied"):
-        return True
-    return (_trailing_group(text) or "").startswith("denied")
+    if text.startswith(("denied:", "error:", "busy:", "held:", "skipped:", "refused:", "not drawn:")):
+        return text
+    return _trailing_group(text) or ""
+
+
+def act_denied(status: str) -> bool:
+    return _outcome(status).startswith("denied")
 
 
 def act_failed(status: str) -> bool:
-    """True when one `act` result says that line did not run.
-
-    A result is either a bare outcome (`busy: ...`, `denied: ...`) or a command
-    plus the outcome the brain appends (`type "busy" (ok)`,
-    `click 1 2 (denied: risk 1.00 (not confirmed))`).
-    """
-    text = (status or "").strip()
-    if not text or text == "no result":
-        return True
-    # Only the brain's own trailing group counts: a reason can quote an
-    # element name such as button "Send (ok)", which must never read as ok.
-    outcome = _trailing_group(text)
-    if outcome is None or not outcome.startswith((*_ACT_FAIL, "ok", "pointer ")):
-        # No outcome group the brain wrote (bare "busy: ...", or a status
-        # that cannot be read): fail closed, so it never lets a batch go on.
-        return not text.endswith("(ok)")
-    if outcome.startswith("ok"):
-        return False
-    if outcome.startswith("pointer "):
-        kind = outcome.split()[1].rstrip(",") if len(outcome.split()) > 1 else ""
-        return kind not in {"done", "pressed"}
-    return outcome.startswith(_ACT_FAIL)
+    result = _outcome(status).partition(",")[0]
+    return result != "ok" and result.partition(" (")[0] not in {"pointer done", "pointer pressed"}
 
 
 class LiveAgent:
@@ -257,6 +235,7 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] | None = None  # Only the benchmark opts into a detailed transcript.
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        self.ref_scope = None
         self.ref_serial = 0
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
@@ -546,10 +525,17 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
+    def _locations(self):
+        scope = self.resolver.context()
+        if scope != self.ref_scope:
+            self.refs.clear()
+            self.ref_scope = scope
+        return self.refs
+
     def _ref(self, found: Found) -> str:
         self.ref_serial += 1  # clearing stale targets must never reuse an old identifier
         key = f"t{self.ref_serial}"
-        self.refs[key] = found
+        self._locations()[key] = found
         if len(self.refs) > 64:
             del self.refs[next(iter(self.refs))]
         return key
@@ -576,18 +562,21 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": ref, "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str, *, drawing=False) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        if drawing and verb not in draw.DRAW_VERBS:
+            return None, f"{line!r}: not a draw line"
+        if (drawing or verb in REF_VERBS) and REF.search(resolved):
             parts: list[str] = []
             pos = 0
+            scope = None
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
             for m in REF.finditer(resolved):
-                if verb == "point" and m.start() != target_at:
-                    continue
+                if (verb == "point" and m.start() != target_at) or '"' in line[pos : m.start()]:
+                    break  # a quoted caption can mention @t1 literally
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
@@ -596,9 +585,12 @@ class LiveAgent:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
                 else:
-                    f = self.refs.get(m.group(3))
+                    f = self._locations().get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if scope is not None and scope != self.ref_scope:
+                    return None, "Screen changed between targets. Find them again."
+                scope = self.ref_scope
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -609,6 +601,8 @@ class LiveAgent:
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
+        if drawing:
+            return (p.raw, None) if p.verb in draw.ALL_DRAW_VERBS else (None, "not a draw line")
         if p.verb in POINTER:
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
@@ -617,7 +611,8 @@ class LiveAgent:
             )
             for x, y in pts:
                 near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
+                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                    for f in self._locations().values()
                 )
                 if not near:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
@@ -673,34 +668,25 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
-        generation = self.s.ring.generation
-        frame = self.s.ring.visible()
+        if len(lines) > ACT_LINE_LIMIT:
+            return {"ok": False, "done": [], "error": f"draw accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        generation, scope = self.s.ring.generation, self.resolver.context()
         ready: list[str] = []
-        for line in lines[:12]:
-            line = line.strip()
-            while m := REF.search(line):
-                desc = m.group(1) or m.group(2)
-                f = await self._find(desc) if desc else self.refs.get(m.group(3))
-                if f is None:
-                    return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
-                if desc:
-                    self._ref(f)
-                line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
-            p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
-            if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:
-                reason = p.reason if isinstance(p, Rejected) else "not a draw line"
-                return {"ok": False, "error": f"{line!r}: {reason}"}
-            ready.append(p.raw)
+        for line in tuple(lines):
+            resolved, err = await self._resolve_line(line.strip(), drawing=True)
+            if err:
+                return {"ok": False, "error": err}
+            ready.append(resolved)
         denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
-            if self.s.ring.blocked(generation):
-                return {"ok": False, "done": [], "error": "Screen capture paused. Find the target again."}
+            if self.s.ring.blocked(generation) or self.resolver.context() != scope:
+                return {"ok": False, "done": [], "error": "Screen changed. Find the target again."}
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
                 self.denials += 1
-        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
+        failed = len(out) != len(ready) or any(map(act_failed, out))
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:

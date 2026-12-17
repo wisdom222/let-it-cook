@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from ..commands import POINTER, Command, parse_line
+from ..capture.ring import FrameRing
+from ..commands import POINTER, Command, element_name, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
@@ -47,55 +49,27 @@ ROLE_WORDS: dict[str, set[str]] = {
     "tab": {"AXTab", "AXRadioButton"},
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
 }
-ORDINALS = {
-    "first": 1,
-    "1st": 1,
-    "second": 2,
-    "2nd": 2,
-    "third": 3,
-    "3rd": 3,
-    "fourth": 4,
-    "4th": 4,
-    "fifth": 5,
-    "5th": 5,
-    "sixth": 6,
-    "6th": 6,
-    "seventh": 7,
-    "eighth": 8,
-    "ninth": 9,
-    "tenth": 10,
-    "last": -1,
+ORDINALS = {w: i for i, w in enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)}
+ORDINALS.update({"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "6th": 6, "last": -1})
+STOP = frozenset(
+    "the a an on in of to at for please that this it one item element named called labeled with list page "
+    "screen window click open press tap".split()
+)
+_ZH_ROLE = {
+    "按钮": "button",
+    "按鈕": "button",
+    "输入框": "field",
+    "輸入框": "field",
+    "框": "field",
+    "链接": "link",
+    "連結": "link",
+    "标签页": "tab",
+    "分頁": "tab",
+    "复选框": "checkbox",
+    "核取方塊": "checkbox",
 }
-STOP = {
-    "the",
-    "a",
-    "an",
-    "on",
-    "in",
-    "of",
-    "to",
-    "at",
-    "for",
-    "please",
-    "that",
-    "this",
-    "it",
-    "one",
-    "item",
-    "element",
-    "named",
-    "called",
-    "labeled",
-    "with",
-    "list",
-    "page",
-    "screen",
-    "window",
-    "click",
-    "open",
-    "press",
-    "tap",
-}
+_ROLE = re.compile(r"(?:\s+(" + "|".join(ROLE_WORDS) + r")|(" + "|".join(_ZH_ROLE) + r"))$")
+_PREFIX = re.compile(r"^(?:[请請]?(?:点击|點擊|按一下)|(?:please )?(?:(?:click|tap|press) )?(?:the )?)")
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
@@ -122,17 +96,19 @@ class Found:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
 
 
-def candidate_text(c: dict) -> str:
-    return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
-
-
 def describe(c: dict) -> str:
-    name = next((c[k] for k in ("title", "label", "placeholder", "id") if c.get(k)), "")
-    return f"{c.get('role', '')} '{name}'".strip()
+    return f"{c.get('role', '')} '{element_name(c)}'".strip()
+
+
+def _usable(c):
+    return c.get("w", 0) > 0 and c.get("h", 0) > 0 and c.get("enabled") is not False and not c.get("inexact")
 
 
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+    role = c.get("role", "")
+    if not _usable(c) or roles and role not in roles:
+        return 0.0
+    cw = set(words(element_name(c) + " " + str(c.get("id") or "")))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
@@ -140,23 +116,37 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
             1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
         )
         s = hit / len(target_words)
-    role = c.get("role", "")
     if roles:
-        s = s + 0.3 if role in roles else s * 0.5
+        s += 0.3
     if role == "AXStaticText":
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
-        s = 0.0
     return min(s, 1.0)
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
-    toks = words(target)
+    # Exact visible names win over prefixes, internal IDs and unrelated field values.
+    text = target.strip().casefold().rstrip("。.!！")
+    suffix = _ROLE.search(text)
+    roles = ROLE_WORDS[suffix[1] or _ZH_ROLE[suffix[2]]] if suffix else None
+    label = _PREFIX.sub("", text[: suffix.start()] if suffix else text).strip(" “”「」‘’\"'")
+    if label and threshold <= 1:
+        exact = [
+            c
+            for c in candidates
+            if (not roles or c.get("role") in roles) and element_name(c).casefold() in (label, text)
+        ]
+        if exact:
+            top = max(exact, key=lambda c: (bool(c.get("layer")), c.get("role") != "AXStaticText", -c.get("y", 0)))
+            return (top, 1.0) if _usable(top) else None
+    if not text.isascii():
+        return None  # Never drop non-Latin words and match only a number or an English fragment.
+    toks = words(text)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
-    roles: set[str] | None = None
+    if suffix and label and ordinal is None:
+        return None  # A named "Save" button cannot become "Save As" by prefix.
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
@@ -177,19 +167,13 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     # results rather than the heading that also says "results"), then count
     # in reading order.
     group = [(s, c) for s, c in scored if s >= best - 0.15]
-    counts: dict[str, int] = {}
-    for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+    counts = Counter(c.get("role", "") for _, c in group)
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
     group = sorted(
         (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )
-    if not group:
-        return None
-    i = len(group) - 1 if ordinal == -1 else ordinal - 1
-    if i >= len(group):
-        return None
-    return group[i], best
+    i = -1 if ordinal == -1 else ordinal - 1
+    return (group[i], best) if i < len(group) else None
 
 
 class ProviderGrounder:
@@ -251,14 +235,13 @@ AX_POLL_S = 0.25
 
 
 class Resolver:
-    """Tiers: AX fuzzy match (free, ms) -> a choice question over the numbered
-    AX table (Decisions API, text only) -> pixel grounder on the frame."""
+    """Try Mac labels first, then a choice over control names, then the screen."""
 
     def __init__(
         self,
         ax_query: AxQuery | None,
         grounder: ProviderGrounder | None,
-        frame: Callable[[], Frame | None],
+        ring: FrameRing,
         chooser=None,
         max_choices: int = 40,
         *,
@@ -267,10 +250,16 @@ class Resolver:
         self.ax_query = ax_query
         self.elements = elements
         self.grounder = grounder
-        self.frame = frame
+        self.ring = ring
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+
+    def context(self):
+        """Invalidate locations on a different screen, crop or AX tree. Keep no image."""
+        frame = self.ring.visible()
+        table = self.elements.latest if self.elements else None
+        return self.ring.changes, frame.layout if frame else None, table.table if table else None
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -286,15 +275,12 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        usable = [c for c in cands if _usable(c)][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
         usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
-        options = [
-            f"{i + 1}. {describe(c)}" + (f" = {c['value'][:40]!r}" if c.get("value") else "")
-            for i, c in enumerate(usable)
-        ]
+        options = [f"{i + 1}. {describe(c)}" for i, c in enumerate(usable)]
         options.append("none of these")
         q = Question(
             name="target",
@@ -315,19 +301,20 @@ class Resolver:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
 
-    async def _wait_for_retry(self, target: str, previous: ElementTable | None, delay: float) -> None:
-        """A matching push wakes a fresh AX query; never act on the pushed coordinates."""
-        if self.elements is None:
-            await asyncio.sleep(delay)
-            return
-        try:
-            async with asyncio.timeout(delay):
-                while True:
-                    previous = await self.elements.next_table(previous)
-                    if match_ax(target, list(previous.elements.values())):
-                        return
-        except TimeoutError:
-            pass  # The table can be truncated or the client may not push one.
+    async def _wait_for_retry(self, target: str, previous: ElementTable | None, changes: int, delay: float):
+        """One wait for changed pixels or a matching AX push. Re-query for live coordinates."""
+        ring = self.ring
+        end = time.perf_counter() + delay
+
+        def changed(_):
+            return ring.held or ring.changes != changes or self.elements and self.elements.latest is not previous
+
+        while await ring.wait_for(changed, end - time.perf_counter()):
+            if ring.held or ring.changes != changes:
+                return
+            previous = self.elements.latest
+            if previous and match_ax(target, list(previous.elements.values())):
+                return
 
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
@@ -335,12 +322,20 @@ class Resolver:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        generation = self.ring.generation
         while self.ax_query is not None:
-            # A table can arrive while the client is answering ax.query.
+            # Both can arrive while the client is answering ax.query.
+            scope = self.context()
             previous = self.elements.latest if self.elements is not None else None
             cands = await self.ax_query()
+            if self.ring.blocked(generation):
+                return None
             if cands is None:  # client cannot answer AX queries
                 break
+            if scope != self.context():
+                if time.perf_counter() >= deadline:
+                    return None
+                continue
             m = match_ax(target, cands)
             if m:
                 c, s = m
@@ -349,20 +344,25 @@ class Resolver:
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
-            await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining))
+            await self._wait_for_retry(target, previous, scope[0], min(AX_POLL_S, remaining))
+            if self.ring.blocked(generation):
+                return None
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
+            if self.ring.blocked(generation) or scope != self.context():
+                return None
             if c is not None:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8)
-        frame = self.frame()
+        frame = self.ring.visible()
         if self.grounder is not None and frame is not None:
+            scope = self.context()
             try:
                 async with asyncio.timeout(15):
                     pt = await self.grounder.locate(target, frame)
             except Exception:
                 pt = None
-            if pt:
+            if pt and self.ring.current(frame) and scope == self.context():
                 self.stats["grounder"] += 1
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
