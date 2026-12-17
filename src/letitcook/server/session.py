@@ -223,7 +223,6 @@ def delivery_warning(brain):
         "replacement_unverified",
         "action_unverified",
         "search_press_failed",
-        "inconsistent AX refusal",
         "no acknowledgement",
     )
     if any(t.extra.get("error") in uncertain for t in getattr(brain, "timings", ())):
@@ -915,9 +914,11 @@ class Session:
                         await self.stop()
                         self.mode = "dry-run"
             case "computer.command.results":
-                for r in d["results"]:
-                    if r["cmd_id"] == getattr(self, "cmd_id", None):
-                        self.resolve(r["cmd_id"], r)
+                current = getattr(self, "cmd_id", None)
+                for row in d["results"]:
+                    if current is not None and isinstance(row, dict) and row.get("cmd_id") == current:
+                        self.resolve(current, row)
+                        break
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     reply = d["approved"] is True
@@ -1438,14 +1439,9 @@ class Session:
                         result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine, strict=routine_only)
-                        if result is None and routine_only:
-                            raise ValueError("A reviewed control changed. Check the app before running again.")
-                        if result is None:
-                            if self.guard_tripped() or self.stopping:
-                                raise ValueError("capture stopped")
-                            hint = routines.handoff(b, routine)
+                        if isinstance(result, str):
                             b = self.planning = self.brain(planning=True, query=routine.request)
-                            b.handoff = hint
+                            b.handoff = result
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
@@ -1512,16 +1508,16 @@ class Session:
         frame = self.ring.get(table.frame_seq) if table else None
         return frame.layout if frame else None
 
-    async def after_typing(self, previous, frame):
-        """A heartbeat may arrive before the field update, or during its AX read."""
+    async def after_typing(self, brain, previous, frame):
+        """The new field value must belong to a frame captured after the edit."""
         try:
             async with asyncio.timeout(self.cfg.app_response_timeout_s):
-                updated = await self.elements.next_table(previous)
-                if updated.frame_seq <= frame.seq:
-                    return None
+                await self.elements.next_table(previous)
+                await self.ring.wait_for(brain.shows_result, newest=True, metadata=True)
                 table = await self.synced_table(timeout=0.3)
                 latest = self.ring.newest()
-                return table if latest and latest.layout == frame.layout else None
+                if latest and latest.layout == frame.layout and self.frame_ready(frame) and brain.shows_result(latest):
+                    return table
         except TimeoutError:
             return None
 
@@ -1585,7 +1581,7 @@ class Session:
                     b.executor.bound_table = table
                 if reading:
                     value = instant.read_value(intent.text, table, px)
-                    if not value or self.guard_tripped() or self.stopping:
+                    if not value or b._stopping():
                         raise instant.InstantError("No unique readable label. Point at one in the shared app.")
                     await self.emit("say", text=value)
                 else:
@@ -1599,17 +1595,11 @@ class Session:
                 ):
                     # A retry could append the same term twice. Submit only once,
                     # on a new table that shows exactly the acknowledged value.
-                    current = table if b.cfg.dry_run else await self.after_typing(table, frame)
+                    current = table if b.cfg.dry_run else await self.after_typing(b, table, frame)
                     expected = "" if b.cfg.dry_run else intent.text
                     same = instant.named(t.title, current, typed=expected)
                     ref = same and table.search_ref(intent.controls, current, same.controls)
-                    if (
-                        not ref
-                        or not self.frame_ready(frame)
-                        or b.interrupted.is_set()
-                        or self.guard_tripped()
-                        or self.stopping
-                    ):
+                    if not ref or not self.frame_ready(frame) or b._stopping():
                         raise instant.InstantError("Search was not submitted. Check the field and try again.")
                     b.executor.bound_table = current
                     if not b.cfg.dry_run:

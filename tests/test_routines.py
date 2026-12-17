@@ -62,9 +62,10 @@ class App:
 
     def frame(self, *elements):
         seq = self.session.ring.seq + 1
-        # A post-Esc frame must be strictly later, even on a coarse Windows clock.
+        # The client timestamp on every post-command frame is later than the 0.5 s acknowledgement.
         self.session.clock.t0_mono -= 0.05
-        self.session.media(HEADER.pack(1, 0.1, seq) + jpeg())
+        self.session.media(HEADER.pack(1, float(seq), seq) + jpeg())
+        self.session.ring.newest().meta.update(captured=float(seq), meta_received=True)
         self.session.elements.put(table(*elements, seq=seq))
 
     def data(self, kind):
@@ -205,6 +206,101 @@ def test_missing_ack_is_not_a_reason_to_repeat_an_action(tmp_path, monkeypatch):
             assert (await client.ask())["state"] == "stopped"
             assert client.lines == ['type #1 "Jev"']
             assert "Check the app" in client.data("error")[-1]["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("when", ["table", "confirmation", "privacy", "ack", "refusal", "next_frame"])
+def test_interrupting_a_replay_never_completes_or_starts_another_planner(tmp_path, monkeypatch, when):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            s = client.session
+            await client.register(search().candidate("done").payload() if when == "next_frame" else send_plan())
+
+            async def stopped(*_):
+                s.planning.killswitch.trigger("stopped")
+                client.frame()  # a missing target would normally switch to the planner
+
+            if when == "table":
+                monkeypatch.setattr(s.elements, "wait_for", stopped)
+            elif when in ("confirmation", "privacy"):
+
+                async def interrupt(*_):
+                    if when == "privacy":
+                        monkeypatch.setattr(s, "guard_tripped", lambda: True)
+                    else:
+                        s.planning.interrupt()
+                    return True
+
+                monkeypatch.setattr(s, "confirm", interrupt)
+            elif when != "next_frame":
+
+                def interrupt_after_send(app):
+                    s.planning.interrupt()
+                    app.frame(SEND)
+
+                client.after = interrupt_after_send
+                if when == "refusal":
+                    client.reply = {"ok": False, "error": "stale_target"}
+            result = await client.ask()
+            assert result["state"] == "stopped"
+            assert len(client.lines) == (0 if when in ("table", "confirmation", "privacy") else 1)
+            assert not s.history and "Routine finished" not in result["notes"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["instant", "reviewed", "routine"])
+@pytest.mark.parametrize("arrives", ["before", "during", "fresh"])
+def test_search_checks_when_the_updated_table_was_captured(tmp_path, monkeypatch, path, arrives):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+
+            def response(app):
+                app.frame(dict(FIELD, value="Jev"), BUTTON)
+                app.session.ring.newest().meta["captured"] = 0.5 if arrives == "during" else 0.4
+                if arrives == "fresh":
+                    asyncio.get_running_loop().call_soon(app.frame, dict(FIELD, value="Jev"), dict(BUTTON, n=5))
+
+            client.after = response
+            if path == "instant":
+                result = await client.ask("Type Jev into the search field, then press the Search button.")
+            else:
+                await client.register()
+                result = await client.ask(routine_only=path == "reviewed")
+            assert (result["state"] == "done") == (arrives == "fresh")
+            assert client.lines == ['type #1 "Jev"'] + (["press #5"] if arrives == "fresh" else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", ["stale_target", "background_focus", "ax_focus_failed"])
+def test_posted_refusal_does_not_repeat_the_action(tmp_path, monkeypatch, error):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            client.after = lambda c: c.frame(FIELD, BUTTON)
+            client.reply = {"ok": False, "error": error, "observed": {"via": "ax-value"}}
+            assert (await client.ask())["state"] == "stopped"
+            assert client.lines == ['type #1 "Jev"']
+            assert "Check the app" in client.data("error")[-1]["message"]
+
+    asyncio.run(run())
+
+
+def test_only_an_ack_for_the_current_command_can_close_the_step(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register(send_plan())
+            client.reply = None
+            await client.receive("input.text.append", text="run weekly report")
+            await asyncio.wait_for(client.blocked.wait(), 2)
+            reply = dict(cmd_id=client.commands[-1]["cmd_id"], ok=True, at=0.5)
+            rows = [None, {}, {"cmd_id": "other", "ok": False}, reply, dict(reply, ok=False)]
+            await client.session.receive(json.dumps(envelope("computer.command.results", {"results": rows})))
+            await asyncio.wait_for(client.session.job, 1)
+            assert client.data("task.updated")[-1]["state"] == "done"
+            assert client.lines == ["press #3"]
 
     asyncio.run(run())
 

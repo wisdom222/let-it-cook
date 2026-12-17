@@ -10,6 +10,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..capture.ring import shows_after
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -302,12 +303,15 @@ class WireSink(Executor):
         if not reply:
             return ExecResult(cmd, error="no acknowledgement")
         observed = reply.get("observed", {})
-        if reply.get("ok") is not True:
-            error = reply.get("error") or "no acknowledgement"
-            if error == AX_FOCUS_FAILED and (
-                reply.get("ok") is not False or not isinstance(observed, dict) or observed.get("via", "none") != "none"
+        if reply.get("ok") is not True or reply.get("error"):
+            error = reply.get("error")
+            if reply.get("ok") is not False or not isinstance(error, str) or not error:
+                return ExecResult(cmd, error="no acknowledgement")
+            # Only a refusal that posted nothing may lead to another attempt.
+            if (error in (AX_FOCUS_FAILED, "stale_target") or recoverable(error, s.mode)) and (
+                not isinstance(observed, dict) or observed.get("via", "none") != "none"
             ):
-                error = "inconsistent AX refusal"
+                error = "no acknowledgement"
             return ExecResult(cmd, error=error)
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -384,6 +388,7 @@ def client_to_session(at, frame):
 
 class SessionBrain(Brain):
     recording: Recording | None = None
+    replaying = False
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -399,6 +404,18 @@ class SessionBrain(Brain):
         another app is in front, or before the first report."""
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
+
+    def shows_result(self, frame):
+        """Past the send, even if the result arrived before the acknowledgement."""
+        return (
+            self._seq_at_mutation is not None
+            and frame.seq > self._seq_at_mutation
+            and shows_after(frame, self._last_dispatch_t, self._last_posted_client_t)
+        )
+
+    def _stopping(self):
+        s = self.executor.s
+        return super()._stopping() or not self._releasing and (s.stopping or s.guard_tripped())
 
     def notes_app(self):
         """The target app when the session has one (input goes only there),
@@ -542,7 +559,8 @@ class SessionBrain(Brain):
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
-            self.interrupt("command rejected")
+            if not self.replaying:  # Replay handles refusals directly. An interrupt still means stop.
+                self.interrupt("command rejected")
             # Only the planner can use a fresh frame to recover. Direct
             # commands stop on a refusal without spending five seconds here.
             if error == "stale_target" and s.planning is self and self.executor.bound_table is None:
