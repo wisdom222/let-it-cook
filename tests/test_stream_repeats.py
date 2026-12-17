@@ -265,20 +265,14 @@ def test_a_live_tool_call_delivered_again_runs_once():
         async def send_tool_result(self, call_id, name, result):
             replies.append((call_id, result))
 
-    agent = LiveAgent.__new__(LiveAgent)
-    agent.backend = Backend()
-    agent.tasks = set()
-    agent._tool_tasks, agent._cancelled_calls, agent._answered = {}, set(), {}
-    agent.repeated_calls = 0
-    agent.trace = []
-
     class S:
         class clock:
             @staticmethod
             def now():
                 return 0.0
 
-    agent.s = S()
+    agent = LiveAgent(S(), Backend(), None, None)
+    agent.trace = []
 
     async def tool(ev):
         ran.append(ev.call_id)
@@ -293,6 +287,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
         await asyncio.sleep(0)
         await asyncio.gather(*agent.tasks)
         await agent._on_event(ev)  # resent after it answered
+        await asyncio.gather(*agent.tasks)
 
     asyncio.run(go())
     assert ran == ["c1"] and agent.repeated_calls == 2

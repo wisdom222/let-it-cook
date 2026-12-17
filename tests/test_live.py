@@ -956,6 +956,127 @@ def test_late_live_audio_cannot_reach_push_to_talk_or_early_transcription():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("request_text", ["stop the timer", "停止计时器", "don't stop"])
+def test_spoken_stop_is_a_complete_command_and_only_fresh_screens_resume(request_text):
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        s.emit_media = AsyncMock()
+        sent, heard = asyncio.Queue(), asyncio.Event()
+
+        async def send(f, note=""):
+            sent.put_nowait((f.seq, note))
+            return True
+
+        await s.live_start(speak=True)
+        a = s.live
+        a.backend.max_fps, a.idle_gap_s, a.backend.idle_s = 1000, 0, 100
+        a.backend.send_frame = send
+        a.backend.send_audio = AsyncMock(side_effect=lambda *_: heard.set())
+        a.tool_act = AsyncMock(return_value={"ok": True})
+        first = s.ring.newest()
+        first.meta.update(client_ts=100, captured=100, meta_received=True)
+        late = LiveEvent("tool_call", call_id="late", name="act", args={"lines": ["press return"]})
+
+        async def say(text, final=True):
+            await a._on_event(LiveEvent("transcript_in", text=text, final=final))
+
+        try:
+            assert await sent.get() == (first.seq, "")
+            await say("stop", False)
+            await say(request_text)
+            assert not a.frame_task.done()
+            await a._on_event(LiveEvent("transcript_out", text="Almost"))
+            a.refs["t1"] = object()
+            await say("停止！")
+            assert s.live is a and a.frame_task.cancelled() and not a.refs
+            assert any(c.kwargs.get("interrupted") for c in s.emit.await_args_list)
+            s.emit.reset_mock()
+            assert a.feed_audio(silence(0.01))
+            await heard.wait()
+            s.ring.push(Frame(jpeg(64, 48), 64, 48, s.clock.now(), meta={"client_ts": 101, "captured": 101}))
+            await say("go", False)
+            await say("[BLANK_AUDIO]")
+            assert a.frame_task.cancelled()
+            await a._on_event(LiveEvent("transcript_out", text="late"))
+            await a._on_event(LiveEvent("audio_out", audio=tone(0.01)))
+            await a._on_event(LiveEvent("turn_complete"))
+            await a._on_event(late)
+            await say(request_text)
+            await asyncio.gather(*a.tasks)
+            assert not a.agent_text and not any(c.kwargs.get("role") == "agent" for c in s.emit.await_args_list)
+            s.emit_media.assert_not_awaited()
+            assert not a._answered["late"]["ok"]
+            await a._on_event(late)
+            await a._on_event(LiveEvent("tool_call", call_id="new", name="act", args=late.args))
+            await a._on_event(LiveEvent("tool_call", call_id="status", name="task", args={"op": "status"}))
+            await a._tool_tasks["status"]
+            assert a._answered["status"]["ok"]
+            # JPEG arrived after the request but its pixels were recorded during the pause.
+            stale = s.ring.push(Frame(first.jpeg, 1280, 831, s.clock.now(), meta={"client_ts": 102}))
+            await asyncio.sleep(0)
+            assert not a._ready(stale)
+            stale.meta.update(meta_received=True, captured=100.5)
+            s.ring.notify()
+            await asyncio.sleep(0)
+            assert not a._ready(stale) and sent.empty()
+            a.tool_act.assert_not_awaited()
+            # Even unchanged pixels must go as a new full screen, without the old crop reference.
+            fresh = s.ring.push(
+                Frame(
+                    first.jpeg,
+                    1280,
+                    831,
+                    s.clock.now(),
+                    meta={"client_ts": 103, "captured": 103, "meta_received": True},
+                )
+            )
+            assert await sent.get() == (fresh.seq, "")
+            await asyncio.gather(*a.tasks)
+            a.tool_act.assert_awaited_once_with(**late.args)
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_stop_cancels_a_pending_upload_and_tools_before_their_first_step():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        uploading, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send(*args):
+            uploading.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        await s.live_start()
+        a = s.live
+        a.backend.send_frame = send
+        a.tool_act = AsyncMock()
+        try:
+            await uploading.wait()
+            await a._on_event(LiveEvent("tool_cancel", args={"ids": ["early"]}))
+            await a._on_event(LiveEvent("tool_call", call_id="early", name="act"))
+            await asyncio.gather(*a.tasks)
+            assert a.backend.results == [("act", {"ok": False, "error": "cancelled"})]
+            for i in range(80):
+                await a._on_event(LiveEvent("tool_call", call_id=str(i), name="act"))
+            await a._on_event(LiveEvent("tool_cancel", args={"ids": list(range(79))}))
+            await a._on_event(LiveEvent("transcript_in", text="stop", final=True))
+            await cancelled.wait()
+            a.tool_act.assert_not_awaited()
+            assert len(a._answered) == 64 and not a.tasks and not a._cancelled_calls
+            assert "79" in a._answered and not a._answered["79"]["ok"]
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
 def test_live_protocol_events_route_audio_and_stop():
     class WS:
         def __init__(self):
@@ -1375,7 +1496,8 @@ async def next_of(sent, kind):
         assert k != "computer.commands", data  # nothing reaches the app first
 
 
-def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_it(monkeypatch):
+@pytest.mark.parametrize("spoken", [False, True])
+def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_it(monkeypatch, spoken):
     async def run():
         s, sent = live_confirm_session(monkeypatch)
         await s.live_start()
@@ -1408,7 +1530,10 @@ def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_i
                     await s.call("act", lines=["press return"])
                 with pytest.raises(ValueError, match="busy"):
                     await s.call("set_mode", mode="dry-run")
-                await s.stop()
+                if spoken:
+                    await s.live._on_event(LiveEvent("transcript_in", text="请停止！", final=True))
+                else:
+                    await s.stop()
                 # Stop waited for the Live batch: the turn is free and the question is gone.
                 assert act.done() and drawing.done() and not s.acting and ask["confirm_id"] not in s.pending
                 s.idle()
@@ -1425,7 +1550,8 @@ def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_i
     asyncio.run(run())
 
 
-def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
+@pytest.mark.parametrize("spoken", [False, True])
+def test_live_stop_tool_cancels_delegated_job_and_allows_followup(spoken):
     """Ported from public #287 (Theskr142): `task stop` is itself a Live tool;
     stopping must not cancel the stop call and leave the session busy."""
 
@@ -1447,9 +1573,12 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
                 drawn = await s.live.tool_draw(["box 1 1 20 20"])
                 assert not drawn["ok"] and drawn["done"][0].startswith("busy"), drawn
                 # Dispatch through Live so the stop call itself is in the set of active tools.
-                await s.live._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
+                if spoken:
+                    await s.live._on_event(LiveEvent("transcript_in", text="Stop!", final=True))
+                else:
+                    await s.live._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
                 await asyncio.gather(*s.live.tasks, return_exceptions=True)
-                assert s.live.backend.results == [("task", {"ok": True})], s.live.backend.results
+                assert s.live.backend.results == ([] if spoken else [("task", {"ok": True})])
                 assert s.job.cancelled() and not s.pending and not s.stopping
                 assert (await s.call("task_status", id=task["task_id"]))["state"] == "stopped"
 
@@ -1573,6 +1702,30 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_gemini_assembles_the_full_utterance_before_classifying_a_stop():
+    b = GeminiLiveBackend(api_key="k")
+    b.session = StubGeminiSession(
+        [
+            {"serverContent": {"inputTranscription": {"text": text, "finished": final}}}
+            for text, final in [
+                ("停", False),
+                ("止", True),
+                ("stop", False),
+                ("", True),
+                ("don't ", False),
+                ("stop", True),
+                ("请", False),
+                ("请停止", True),
+            ]
+        ]
+    )
+
+    async def run():
+        return [e.text async for e in b.events() if e.kind == "transcript_in" and e.final]
+
+    assert asyncio.run(run()) == ["停止", "stop", "don't stop", "请停止"]
 
 
 def test_gemini_events_respects_interaction_status_and_tool_cancel():

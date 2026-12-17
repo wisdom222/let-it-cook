@@ -1892,6 +1892,9 @@ class Session:
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            if self.live is not None and notify:
+                # Flush speech on the Mac while cancelled tools are sending replies.
+                waits.append(self.emit("live.activity", who="agent", active=False, interrupted=True))
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
                 # its "stopped by the user" reply. A stalled provider socket can
