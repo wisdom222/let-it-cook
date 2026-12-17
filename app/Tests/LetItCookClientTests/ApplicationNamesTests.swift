@@ -58,6 +58,34 @@ import Testing
         #expect(path(resolve(id)) == real(first))
     }
 
+    @Test func translationsAreRecheckedWhenTheirSourceChanges() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = try writeApp(in: dir, localized: "Original")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        let locale = try otherLocale()
+        let strings = resources.appendingPathComponent("\(locale).lproj/InfoPlist.strings")
+        #expect(ApplicationNames.match("Original", url: app) == .localized)
+        let replacement = ["CFBundleDisplayName": "Revised"]
+        try PropertyListSerialization.data(fromPropertyList: replacement, format: .binary, options: 0)
+            .write(to: strings, options: .atomic)
+        #expect(ApplicationNames.match("Original", url: app) == nil)
+        #expect(ApplicationNames.match("REVISED", url: app) == .localized)
+    }
+
+    @Test func oneLocaleCanSupplyTwoNamesFromDifferentFiles() throws {
+        guard #available(macOS 15.4, *) else { return }
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = try writeApp(in: dir, localized: "Classic")
+        let file = app.appendingPathComponent("Contents/Resources/InfoPlist.loctable")
+        let table = [try otherLocale(): ["CFBundleName": "Modern"], "LocProvenance": ["CFBundleName": "Metadata"]]
+        try PropertyListSerialization.data(fromPropertyList: table, format: .binary, options: 0).write(to: file)
+        #expect(ApplicationNames.match("Classic", url: app) == .localized)
+        #expect(ApplicationNames.match("Modern", url: app) == .localized)
+        #expect(ApplicationNames.match("Metadata", url: app) == nil)
+    }
+
     /// An app's translated name never takes another app's filename, bundle
     /// identifier or Info.plist name: the bundle that really has it wins.
     @Test func localizedNameNeverMatchesAnotherAppsBundle() throws {

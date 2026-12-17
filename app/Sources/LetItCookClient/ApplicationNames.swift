@@ -6,8 +6,17 @@ import LetItCookCore
 enum ApplicationNames {
     /// How a name matched a bundle. `identity`: its filename, bundle
     /// identifier, or a name in its own Info.plist. `localized`: only a
-    /// translated name from one of its InfoPlist.strings.
+    /// translated name in its bundle resources.
     enum Match: Equatable { case identity, localized }
+
+    /// Read small translation tables once per lookup. Only Bundle can confirm
+    /// a match. An unknown layout or oversized resource uses Bundle directly.
+    private static func translations(_ file: String) -> NSDictionary? {
+        var info = stat()
+        guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 1_048_576,
+              let data = FileManager.default.contents(atPath: file) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? NSDictionary
+    }
 
     static func match(_ query: String, url: URL) -> Match? {
         func equal(_ candidate: String?) -> Bool {
@@ -18,8 +27,17 @@ enum ApplicationNames {
         if equal(bundle.bundleIdentifier) { return .identity }
         let keys = ["CFBundleDisplayName", "CFBundleName"]
         if keys.contains(where: { equal(bundle.infoDictionary?[$0] as? String) }) { return .identity }
-        for key in keys {
-            for tag in bundle.localizations {
+        let root = bundle.resourcePath
+        var table: NSDictionary?
+        if #available(macOS 15.4, *) { table = root.flatMap { translations($0 + "/InfoPlist.loctable") } }
+        for tag in bundle.localizations where !tag.contains("/") && !tag.contains("\0") {
+            let row = tag == "Base" ? nil : table?[tag] as? NSDictionary
+            // One locale can publish the two names in different files.
+            let strings = keys.allSatisfy { row?[$0] != nil } ? nil : root.flatMap {
+                translations($0 + "/\(tag).lproj/InfoPlist.strings")
+            }
+            for key in keys {
+                if let name = row?[key] ?? strings?[key], !equal(name as? String) { continue }
                 let value: String?
                 if #available(macOS 15.4, *), tag != "Base" {
                     value = bundle.localizedString(forKey: key, value: nil, table: "InfoPlist",

@@ -212,6 +212,19 @@ The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5
 
 Across seven pairs in alternating order, scanning the whole corpus took a median 1,715 ms with the Python routines at 4ddb9ab and 557 ms with Let it Cook. Ordinary text skips the extra scanner. Each quote interpretation branches again only when a NUL may truncate a word. These results cover two local checks. They cannot establish safety for arbitrary shell input. The regression suite includes unfinished quotes, nested scopes, ordinary punctuation and a growth check at the 2,000-character input limit.
 
+### Localized application names
+
+The Mac consults [installed application names](../app/Sources/LetItCookClient/ApplicationNames.swift) after ordinary filename and running-app lookup fail. Each scan can discard names that disagree with the matching entry in a small translation file. The Mac still checks a candidate with Foundation. It keeps no index between requests. When no entry is available the resolver asks Foundation directly. Filenames, bundle identifiers and Info.plist names take precedence over translations and an ambiguous match at the winning level resolves to nothing.
+
+We compiled both versions with Swift optimization and alternated the order of ten pairs of separate processes. Each process looked up one absent name, then ten localized and absent names. These are process starts on a warm filesystem. None of the trials opened an app.
+
+| Resolver | First lookup p50 | Following 100 p50 / p95 | Median peak process RSS |
+|---|---:|---:|---:|
+| [Previous](https://github.com/wisdom222/let-it-cook/commit/65b5f2583d9ae066ff8820545061a418957c5e92) | 340.87 ms | 185.55 / 190.30 ms | 30.37 MiB |
+| Translation files checked first | 103.49 ms | 54.52 / 55.90 ms | 14.96 MiB |
+
+On this Mac the original resolver returned 1,668 distinct translated names counted per bundle across 98 apps. Both implementations gave the same result for every name on its own bundle. The [tests](../app/Tests/LetItCookClientTests/ApplicationNamesTests.swift) also cover ambiguous names, changes on disk, splitting the two keys across formats, and Private mode. These timings exclude transcription, opening the target and ordinary filename matches.
+
 ## Local recall
 
 `make bench-memory` runs seven samples. The first builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
