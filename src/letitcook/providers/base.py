@@ -23,10 +23,12 @@ Adapter conventions (all providers, including the OpenAI ones):
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
+from ..config import APP_KEYS_ENV, DEFAULT_KEY_ENVS
 from ..types import Frame, Message, ToolSpec
 
 __all__ = [
@@ -68,6 +70,15 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
         self.status = status
         self.retry_after = retry_after
+
+
+def require_key(vendor: str, key: str | None) -> str:
+    """A launched app gets its credentials from Keychain. Never substitute another account."""
+    if key:
+        return key
+    if APP_KEYS_ENV in os.environ:
+        raise ProviderError(f"Add a key for {vendor} in Settings > Models or choose another model.")
+    raise ProviderError(f"Missing {vendor} API key (set {DEFAULT_KEY_ENVS[vendor][0]})")
 
 
 class ReplyCut(ProviderError):

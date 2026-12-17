@@ -1,30 +1,33 @@
 """OpenRouter: one key, most models. Any model id OpenRouter lists works,
 e.g. openrouter:google/gemini-3.1-flash-lite or openrouter:qwen/qwen2.5-vl-72b-instruct."""
 
-from __future__ import annotations
-
-from typing import Sequence
-
-from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider
+
+# Some models require reasoning. Keep the configured total token cap.
+MANDATORY = {"effort": "low", "exclude": True}
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
+    reasoning_required = False
 
-    def headers(self) -> dict[str, str]:
-        if not self._key:
-            raise ProviderError("no OpenRouter API key (set OPENROUTER_API_KEY)")
-        h = super().headers()
-        h["x-title"] = "Let it Cook"
-        return h
+    def headers(self):
+        return super().headers() | {"x-title": "Let it Cook"}
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+    def payload(self, messages, images, max_tokens, *, tools=()):
         p = super().payload(messages, images, max_tokens)
-        # Keep latency low: no reasoning tokens unless the model requires them.
-        p["reasoning"] = {"enabled": False}
+        p["reasoning"] = MANDATORY.copy() if self.reasoning_required else {"enabled": False}
         p["usage"] = {"include": True}
         return p
+
+    def _adapt(self, payload, error):
+        if payload["reasoning"].get("enabled") is False and "reasoning is mandatory" in str(error).lower():
+            payload["reasoning"] = MANDATORY.copy()
+            return True
+        return False
+
+    def _remember_adaptation(self):
+        self.reasoning_required = True
 
 
 def create(model: str, config) -> OpenRouterProvider:

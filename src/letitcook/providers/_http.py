@@ -9,9 +9,9 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from ..config import _is_loopback
+from ..config import DEFAULT_KEY_ENVS, SELF_HOSTED, _is_loopback
 from ..redact import redact_provider_text
-from .base import ProviderError, StreamTiming
+from .base import ProviderError, StreamTiming, require_key
 
 USER_AGENT = "letitcook/0.1"
 
@@ -20,6 +20,52 @@ USER_AGENT = "letitcook/0.1"
 # so a client from a finished loop must never be handed to the next one: the
 # CLI runs several asyncio.run() blocks in one process.
 _clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+
+
+class SSEProvider:
+    """Check credentials before encoding the screen. Reuse the body on one compatible HTTP 400."""
+
+    vendor: str
+    supports_images = supports_retry_check = True
+    supports_audio_in = False
+
+    def __init__(self, model: str, api_key: str | None, base_url: str):
+        self.model = model
+        self.name = f"{self.vendor}:{model}"
+        self._key = api_key
+        self.base_url = (base_url or "").rstrip("/")
+        self.timing = StreamTiming()
+
+    def _adapt(self, payload: dict, error: ProviderError) -> bool:
+        return False
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800, allow_retry=None) -> AsyncIterator[str]:
+        if not self.base_url:
+            raise ProviderError(f"no base URL for {self.vendor}")
+        if self.vendor in DEFAULT_KEY_ENVS and self.vendor not in SELF_HOSTED:
+            require_key(self.vendor, self._key)
+        self.timing = StreamTiming()
+        payload = self.payload(messages, images, max_tokens, tools=tools)
+        for retry in (False, True):
+            yielded = False
+            try:
+                async for text in self._chunks(payload, images, tools):
+                    if not yielded:
+                        self.timing.mark_token()
+                        # Any output prevents a retry. Only useful output validates an adaptation.
+                        yielded = not retry or not text.isspace()
+                    yield text
+            except ProviderError as exc:
+                if retry or yielded or exc.status != 400 or not self._adapt(payload, exc):
+                    raise
+                if allow_retry is not None and not await allow_retry():
+                    raise
+                self.timing = StreamTiming()
+                continue
+            if retry and yielded:
+                self._remember_adaptation()
+            self.timing.mark_done()
+            return
 
 
 def _origin(url: str) -> str:
@@ -129,23 +175,6 @@ async def _finish_stream(lines):
         pass  # the terminal event was already received
 
 
-async def _sse_data(lines) -> AsyncIterator[str | None]:
-    """Mark event boundaries with None, including a missing final blank line."""
-    async for line in lines:
-        if not line:
-            yield None
-        elif line.startswith("data:"):
-            data = line[5:].strip()
-            if data == "[DONE]":
-                await _finish_stream(lines)
-                yield None  # finish any multiline event before the terminator
-                yield data
-                return
-            if data:
-                yield data
-    yield None
-
-
 async def sse_json(
     url: str,
     *,
@@ -168,39 +197,45 @@ async def sse_json(
             raise _http_error(resp, headers, payload)
         pending: list[str] = []
         lines = resp.aiter_lines()
-        seen = False
-        async for data in _sse_data(lines):
-            if data == "[DONE]":
-                return
-            if data is None:
+        decode = json.JSONDecoder().decode
+        seen = done = False
+        while not done:
+            line = await anext(lines, None)
+            if line:
+                if not line.startswith("data:") or not (raw := line[5:].strip()):
+                    continue
+                if raw == "[DONE]":
+                    done = True
+                    await _finish_stream(lines)
+                elif pending:
+                    pending.append(raw)
+                    continue
+            else:
+                done = line is None
+            if not line or done:
                 if not pending:
                     continue
                 raw = "\n".join(pending)
                 pending.clear()
-            elif pending:
-                pending.append(data)
-                continue
-            else:
-                # Some compatible servers omit separators between complete objects.
-                raw = data
             try:
-                event = json.loads(raw)
+                # Most events fit one line. Some servers even omit the blank separator.
+                event = decode(raw)
             except json.JSONDecodeError as exc:
                 # Only an incomplete first line can continue after a newline.
-                if data is not None and exc.pos == len(raw):
-                    pending.append(data)
+                if line and not done and exc.pos == len(raw):
+                    pending.append(raw)
                 elif seen or terminal:
                     raise ProviderError(f"{httpx.URL(url).host} sent a reply that is not valid JSON") from None
                 continue
             if not isinstance(event, dict):
                 raise ProviderError("Invalid stream event")
             seen = True
-            if terminal and event.get("type") == terminal:
+            if terminal and event.get("type") == terminal and not done:
                 await _finish_stream(lines)
                 yield event
                 return
             yield event
-        if not seen:
+        if not seen and line is None:
             kind = resp.headers.get("content-type", "").split(";")[0] or "no content type"
             raise ProviderError(f"{httpx.URL(url).host} sent no stream events (reply type {kind})")
 

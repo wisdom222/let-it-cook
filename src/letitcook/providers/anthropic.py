@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from typing import Sequence
 
-from ._http import sse_json
-from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
+from ._http import SSEProvider, sse_json
+from .base import Frame, Message, ProviderError, ReplyCut
 
 API_VERSION = "2023-06-01"
 
@@ -31,30 +31,14 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     return payload
 
 
-class AnthropicProvider:
-    supports_images = True
-    supports_audio_in = False
+class AnthropicProvider(SSEProvider):
+    vendor = "anthropic"
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
-        self.model = model
-        self.name = f"anthropic:{model}"
-        self._key = api_key
-        self.base_url = base_url
-        self.timing = StreamTiming()
+    def payload(self, messages, images, max_tokens, *, tools=()):
+        return build_payload(self.model, messages, images, max_tokens)
 
-    async def stream(
-        self,
-        messages: list[Message],
-        *,
-        images: Sequence[Frame] = (),
-        tools: Sequence[ToolSpec] = (),
-        max_tokens: int = 800,
-    ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
-        self.timing = StreamTiming()
+    async def _chunks(self, payload, images, tools):
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,
@@ -74,7 +58,6 @@ class AnthropicProvider:
                 if not isinstance(text, str):
                     raise ProviderError("Anthropic sent an invalid content block delta")
                 if text:
-                    self.timing.mark_token()
                     yield text
             elif kind == "message_start":
                 self.timing.tokens(ev.get("message", {}).get("usage"))
@@ -91,7 +74,6 @@ class AnthropicProvider:
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":
-                self.timing.mark_done()
                 return
         raise ProviderError("Anthropic stream ended before message_stop")
 

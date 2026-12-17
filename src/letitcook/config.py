@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# Present even with no saved keys when the Mac launches its own service.
+APP_KEYS_ENV = "LET_IT_COOK_APP_KEYS"
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],

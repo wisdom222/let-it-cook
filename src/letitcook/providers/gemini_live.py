@@ -26,7 +26,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
 from ..redact import redact
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, require_key
 
 DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -662,12 +662,10 @@ class GeminiLiveProvider:
         max_tokens: int | None = None,
     ) -> GeminiLiveSession:
         """Create a persistent `GeminiLiveSession` async context manager."""
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         session_state = self.state if self.persist_resumption else LiveSessionState()
         return GeminiLiveSession(
             model=self.model,
-            api_key=self._key,
+            api_key=require_key("gemini", self._key),
             base_url=self.base_url,
             config=self.config,
             system_instruction=system_instruction,
@@ -699,9 +697,6 @@ class GeminiLiveProvider:
         """Run one Live turn: send screen frames (<= 1 fps), messages, and optional
         mic PCM audio chunks, yielding text deltas as soon as they arrive.
         """
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
-
         self.timing = StreamTiming()
         system_instruction = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
         non_system = [m for m in messages if m.role != "system"]

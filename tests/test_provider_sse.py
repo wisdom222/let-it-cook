@@ -37,6 +37,11 @@ def test_blank_line_discards_incomplete_event_and_eof_keeps_last_event(monkeypat
     assert collect(monkeypatch, body) == ["last"]
 
 
+def test_terminator_flushes_only_the_last_multiline_event(monkeypatch):
+    body = 'data: {"choices":\ndata: [{"delta":{"content":"last"}}]}\ndata: [DONE]\n'
+    assert collect(monkeypatch, body + 'data: {"choices":[{"delta":{"content":"extra"}}]}') == ["last"]
+
+
 def test_single_line_events_without_blank_separators(monkeypatch):
     body = (
         'data: {"choices": [{"delta": {"content": "one"}}]}\n'

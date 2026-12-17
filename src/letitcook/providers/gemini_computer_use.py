@@ -355,7 +355,7 @@ class GeminiComputerUseProvider(GeminiProvider):
         # Keep the exact model, endpoint and account. No computerUse declarations or command conversion.
         return GeminiProvider(self.model, self._key, self.base_url).stream(messages, max_tokens=max_tokens)
 
-    def _payload(self, messages, images, tools, max_tokens):
+    def payload(self, messages, images, max_tokens, *, tools=()):
         return build_payload(
             messages,
             images,
@@ -367,7 +367,7 @@ class GeminiComputerUseProvider(GeminiProvider):
             thinking_level=self.thinking_level,
         )
 
-    async def _chunks(self, parts, images):
+    async def _chunks(self, payload, images, tools):
         width = images[-1].width if images else self.default_width
         height = images[-1].height if images else self.default_height
         buffer = []
@@ -378,7 +378,7 @@ class GeminiComputerUseProvider(GeminiProvider):
             if text:
                 yield format_say(text) + "\n"
 
-        async for part in parts:
+        async for part in self._parts(payload):
             call = part.get("functionCall") or part.get("function_call")
             if isinstance(call, Mapping):
                 for chunk in flush():

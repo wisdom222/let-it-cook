@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, _is_loopback, key_vendor as _key_vendor, load_config, split_spec
+from .config import (
+    APP_KEYS_ENV,
+    DEFAULT_KEY_ENVS,
+    Config,
+    ConfigError,
+    _is_loopback,
+    key_vendor as _key_vendor,
+    load_config,
+    split_spec,
+)
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -182,14 +191,7 @@ def _local_up(local: list[tuple[str, str]]) -> set[str]:
     return {v for v, s in local if s.startswith("reachable") and not s.endswith("(0 models)")}
 
 
-KEY_ENV_FOR = {
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-    "deepseek": "DEEPSEEK_API_KEY",
-    "vercel": "AI_GATEWAY_API_KEY",
-}
+KEY_ENV_FOR = {k: DEFAULT_KEY_ENVS[k][0] for k in (*DEFAULT_PING_MODELS, "vercel")}
 
 # Let it Cook.app: provider names in Settings -> brain vendor. Keys live in the
 # login Keychain (service io.github.wisdom222.let-it-cook, account = env var name) and reach
@@ -206,9 +208,6 @@ APP_PROVIDERS = {
     "local": "ollama",
     "demo": "fake",
 }
-# Set by Let it Cook.app on the brain it starts: the key env var names it supplied
-# from the Keychain (names only, never values). Present = the app started us.
-APP_KEYS_ENV = "LET_IT_COOK_APP_KEYS"
 
 
 def app_keychain_service() -> str:

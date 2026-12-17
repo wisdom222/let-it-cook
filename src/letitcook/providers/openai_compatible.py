@@ -3,14 +3,14 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from typing import Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import first_choice, sse_json
-from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
+from ._http import SSEProvider, first_choice, sse_json
+from .base import Frame, Message, ProviderError, ReplyCut
 
 OLLAMA_PORT = 11434
 # Thinking off on Ollama. /v1/chat/completions reads `reasoning_effort`
@@ -40,10 +40,9 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     }
 
 
-class OpenAICompatibleProvider:
-    supports_images = True
-    supports_audio_in = False
+class OpenAICompatibleProvider(SSEProvider):
     vendor = "openai-compatible"
+    coordinate_space = None
 
     def __init__(
         self,
@@ -62,12 +61,8 @@ class OpenAICompatibleProvider:
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
-        self.model = model
-        self.name = f"{self.vendor}:{model}"
-        self._key = api_key
-        self.base_url = base_url
-        self.timing = StreamTiming()
-        self.coordinate_space = model_space(model)
+        super().__init__(model, api_key, base_url)
+        self.coordinate_space = self.coordinate_space or model_space(model)
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
@@ -75,7 +70,7 @@ class OpenAICompatibleProvider:
             h["authorization"] = f"Bearer {self._key}"
         return h
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+    def payload(self, messages, images, max_tokens, *, tools=()):
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
@@ -83,24 +78,7 @@ class OpenAICompatibleProvider:
             p["reasoning_effort"] = self.reasoning_effort
         return p
 
-    async def stream(
-        self,
-        messages: list[Message],
-        *,
-        images: Sequence[Frame] = (),
-        tools: Sequence[ToolSpec] = (),
-        max_tokens: int = 800,
-    ) -> AsyncIterator[str]:
-        if not self.base_url:
-            raise ProviderError(f"no base URL for {self.vendor}")
-        self.timing = StreamTiming()
-        payload = self.payload(messages, images, max_tokens)
-        async for text in self._chunks(payload, tools):
-            self.timing.mark_token()
-            yield text
-        self.timing.mark_done()
-
-    async def _chunks(self, payload, tools):
+    async def _chunks(self, payload, images, tools):
         async for delta, _ in self._deltas(payload):
             if text := delta.get("content"):
                 yield text

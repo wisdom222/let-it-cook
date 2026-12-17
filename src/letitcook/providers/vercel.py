@@ -12,7 +12,6 @@ from .base import ProviderError, ToolSpec
 from .openai_compatible import OpenAICompatibleProvider
 
 BASE_URL = "https://ai-gateway.vercel.sh/v1"
-KEY_ENV = "AI_GATEWAY_API_KEY"
 
 
 def _unique(pairs):
@@ -60,12 +59,7 @@ def tool_call_line(name: str, arguments: str, tools: Sequence[ToolSpec]) -> str:
 class VercelProvider(OpenAICompatibleProvider):
     vendor = "vercel"
 
-    def headers(self) -> dict[str, str]:
-        if not self._key:
-            raise ProviderError(f"no Vercel AI Gateway key (set {KEY_ENV})")
-        return super().headers()
-
-    async def _chunks(self, payload, tools):
+    async def _chunks(self, payload, images, tools):
         if tools:
             payload["tools"] = [{"type": "function", "function": asdict(t)} for t in tools]
             for item in payload["tools"]:

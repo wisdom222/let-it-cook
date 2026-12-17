@@ -131,6 +131,93 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_openrouter_mandatory_reasoning_reuses_one_payload_and_keeps_the_token_limit(mock, monkeypatch):
+    def reply(request):
+        if len(seen) == 1:
+            return httpx.Response(400, json={"error": {"message": "Reasoning is mandatory for this model"}})
+        return sse([{"choices": [{"delta": {"content": "wait 5\n", "reasoning": "click 5 5"}}]}])
+
+    seen = mock(reply)
+    encoded = []
+    monkeypatch.setattr(Frame, "b64", lambda frame: encoded.append(frame) or "c2NyZWVu")
+    provider = get_provider("openrouter:vendor/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="t"))
+    assert collect(provider) == ["wait 5\n"]
+    assert encoded == [FRAME]
+    assert collect(provider) == ["wait 5\n"]
+    initial, retry, next_turn = [json.loads(r.content) for r in seen]
+    assert initial["reasoning"] == {"enabled": False}
+    assert initial["max_tokens"] == 50
+    assert retry == next_turn == initial | {"reasoning": {"effort": "low", "exclude": True}}
+    assert encoded == [FRAME, FRAME]
+
+
+@pytest.mark.parametrize("status", [200, 401, 403, 429, 500])
+def test_openrouter_only_adapts_to_a_real_bad_request(mock, monkeypatch, status):
+    err = {"error": {"message": "Reasoning is mandatory"}}
+    seen = mock(lambda _: sse([err]) if status == 200 else httpx.Response(status, json=err))
+    provider = get_provider("openrouter:vendor/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="t"))
+    with pytest.raises(ProviderError):
+        collect(provider)
+    assert len(seen) == 1
+
+
+def test_openrouter_rejected_or_blank_fallback_is_not_remembered(mock, monkeypatch):
+    def error():
+        return httpx.Response(400, text="Reasoning is mandatory")
+
+    replies = iter([error(), error(), error(), sse([]), sse([])])
+    seen = mock(lambda _: next(replies))
+    provider = get_provider("openrouter:vendor/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="t"))
+    with pytest.raises(ProviderError):
+        collect(provider)
+    assert collect(provider) == collect(provider) == []
+    assert len(seen) == 5 and seen[0].content == seen[2].content == seen[4].content
+
+
+@pytest.mark.parametrize(
+    "vendor",
+    [
+        "openai",
+        "openai-realtime",
+        "anthropic",
+        "openrouter",
+        "deepseek",
+        "gemini",
+        "gemini-computer-use",
+        "gemini-live",
+        "vercel",
+    ],
+)
+def test_builtin_service_routes_missing_keys_to_settings_before_encoding(vendor, monkeypatch):
+    monkeypatch.setenv("LET_IT_COOK_APP_KEYS", "")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(_http, "client", lambda *a, **kw: pytest.fail("unexpected HTTP request"))
+    monkeypatch.setattr(
+        "letitcook.providers.openai_realtime.connect", lambda *a, **kw: pytest.fail("unexpected socket")
+    )
+    monkeypatch.setattr(Frame, "b64", lambda _: pytest.fail("encoded private content before checking the key"))
+    cfg = Config(key_envs={})
+    provider = get_provider(f"{vendor}:fixture", cfg)
+    with pytest.raises(ProviderError) as caught:
+        collect(provider)
+    message = str(caught.value)
+    assert "Settings > Models" in message and "_KEY" not in message
+
+
+@pytest.mark.parametrize("vendor", ["openai", "openai-realtime"])
+def test_openai_never_substitutes_an_unselected_environment_key(mock, monkeypatch, vendor):
+    seen = mock(lambda _: sse([]))
+    monkeypatch.setattr(
+        "letitcook.providers.openai_realtime.connect", lambda *a, **kw: pytest.fail("unexpected socket")
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "not-selected")
+    cfg = Config(key_envs={"openai": ["MISSING_FIXTURE_KEY"]})
+    provider = get_provider(f"{vendor}:fixture", cfg)
+    with pytest.raises(ProviderError, match="OPENAI_API_KEY"):
+        collect(provider)
+    assert not seen
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

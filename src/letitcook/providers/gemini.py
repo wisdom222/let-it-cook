@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import AsyncIterator, Sequence
+from typing import Sequence
 
 from ..redact import redact_provider_text
-from ._http import first_choice, sse_json
-from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
+from ._http import SSEProvider, first_choice, sse_json
+from .base import Frame, Message, ProviderError, ReplyCut
 
 
 def default_thinking(model: str) -> dict | None:
@@ -80,24 +80,19 @@ def visible_parts(event: dict):
             yield part
 
 
-class GeminiProvider:
-    supports_retry_check = True
-    supports_images = True
+class GeminiProvider(SSEProvider):
+    vendor = "gemini"
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
     # Gemini writes points on a 0-1000 grid whatever the prompt asks; the brain
     # converts them to the frame's pixels (commands.grid_to_frame).
     coordinate_space = "norm1000"
 
     def __init__(self, model: str, api_key: str | None, base_url: str, thinking: dict | None | str = "auto"):
-        self.model = model.removeprefix("models/")
-        self.name = f"gemini:{self.model}"
-        self._key = api_key
-        self.base_url = base_url
+        super().__init__(model.removeprefix("models/"), api_key, base_url)
         # Flash models think by default; for a control loop latency matters more.
         self.thinking = default_thinking(self.model) if thinking == "auto" else thinking
-        self.timing = StreamTiming()
 
-    def _payload(self, messages, images, tools, max_tokens):
+    def payload(self, messages, images, max_tokens, *, tools=()):
         return build_payload(messages, images, max_tokens, self.thinking)
 
     async def _parts(self, payload):
@@ -114,47 +109,16 @@ class GeminiProvider:
             for part in visible_parts(event):
                 yield part
 
-    async def _chunks(self, parts, images):
-        async for part in parts:
+    async def _chunks(self, payload, images, tools):
+        async for part in self._parts(payload):
             if isinstance(text := part.get("text"), str) and text:
                 yield text
 
-    async def stream(
-        self,
-        messages: list[Message],
-        *,
-        images: Sequence[Frame] = (),
-        tools: Sequence[ToolSpec] = (),
-        max_tokens: int = 800,
-        allow_retry=None,
-    ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
-        payload = self._payload(messages, images, tools, max_tokens)
-        for retry in (False, True):
-            self.timing = StreamTiming()
-            yielded = False
-            try:
-                async for chunk in self._chunks(self._parts(payload), images):
-                    self.timing.mark_token()
-                    # Never retry after emitting output. A blank retry alone
-                    # does not establish that the fallback works.
-                    yielded = yielded or not retry or not chunk.isspace()
-                    yield chunk
-            except ProviderError as exc:
-                if (
-                    not retry
-                    and not yielded
-                    and exc.status == 400
-                    and payload["generationConfig"].pop("thinkingConfig", None)
-                    and (allow_retry is None or await allow_retry())
-                ):
-                    continue
-                raise
-            if retry and yielded:
-                self.thinking = None
-            self.timing.mark_done()
-            return
+    def _adapt(self, payload, error):
+        return payload["generationConfig"].pop("thinkingConfig", None) is not None
+
+    def _remember_adaptation(self):
+        self.thinking = None
 
 
 def create(model: str, config) -> GeminiProvider:

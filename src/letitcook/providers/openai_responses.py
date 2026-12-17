@@ -1,11 +1,10 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
 import json
-import os
 from dataclasses import asdict
 
-from ._http import _safe_error_text, sse_json
-from .base import Frame, Message, ProviderError, ReplyCut, StreamTiming
+from ._http import SSEProvider, _safe_error_text, sse_json
+from .base import Frame, ProviderError, ReplyCut
 
 
 def image_part(frame: Frame):
@@ -23,18 +22,13 @@ def inputs(messages, images):
     return items
 
 
-class OpenAIResponses:
-    supports_images = True
-    supports_audio_in = False
+class OpenAIResponses(SSEProvider):
+    vendor = "openai"
 
     def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
-        self.model = model
-        self.name = f"openai:{model}"
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
+        super().__init__(model, api_key, base_url)
 
-    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
-        self.timing = StreamTiming()
+    def payload(self, messages, images, max_tokens, *, tools=()):
         body = {
             "model": self.model,
             "input": inputs(messages, images),
@@ -44,9 +38,10 @@ class OpenAIResponses:
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
-        key = self.api_key or os.environ.get("OPENAI_API_KEY")
-        if not key:
-            raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
+        return body
+
+    async def _chunks(self, body, images, tools):
+        key = self._key
         async for event in sse_json(
             f"{self.base_url}/responses",
             headers={"Authorization": f"Bearer {key}"},
@@ -61,14 +56,12 @@ class OpenAIResponses:
                 if not isinstance(text, str):
                     raise ProviderError("Invalid OpenAI text delta")
                 if text:
-                    self.timing.mark_token()
                     yield text
             elif kind == "response.completed":
                 response = event.get("response")
                 if not isinstance(response, dict) or response.get("status", "completed") != "completed":
                     raise ProviderError("Incomplete OpenAI response")
                 self.timing.tokens(response.get("usage"))
-                self.timing.mark_done()
                 return
             elif kind in ("error", "response.failed", "response.incomplete", "response.refusal.done"):
                 if kind == "response.incomplete" and isinstance(response := event.get("response"), dict):
