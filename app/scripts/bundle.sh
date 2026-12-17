@@ -46,13 +46,13 @@ if [ -z "$SIGN_ID" ] && [ "${LET_IT_COOK_LOCAL_SIGN:-0}" = 1 ]; then
 fi
 
 sign() {
-  if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
+  if [ -n "$SIGN_ID" ]; then set -- "$TIMESTAMP" --sign "$SIGN_ID" "$@"; else set -- --sign - "$@"; fi
+  if [ -n "$SIGN_KC" ]; then set -- --keychain "$SIGN_KC" "$@"; fi
+  codesign --force --options runtime "$@"
 }
 
 echo "==> swift build -c $CONFIG (LetItCookApp, FixtureApp, let-it-cook-client)"
-swift build -c "$CONFIG" --product LetItCookApp
-swift build -c "$CONFIG" --product FixtureApp
-swift build -c "$CONFIG" --product let-it-cook-client
+swift build -c "$CONFIG"
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
@@ -67,11 +67,7 @@ make_app() {
     cp ../LICENSE "$app/Contents/Resources/LICENSE.txt"
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
-  if [ -n "$SIGN_ID" ]; then
-    sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
-  else
-    codesign --force --options runtime --entitlements "$ents" --sign - "$app"
-  fi
+  sign --entitlements "$ents" "$app"
   codesign --verify --strict "$app"
   echo "    built $app ($(codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature)' | tr '\n' ' '))"
 }
@@ -81,11 +77,8 @@ make_app "Let it Cook" LetItCookApp Resources/LetItCook-Info.plist Resources/Let
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/let-it-cook-client" "$OUT/let-it-cook-client"
-if [ -n "$SIGN_ID" ]; then
-  sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/let-it-cook-client"
-else
-  codesign --force --options runtime --sign - "$OUT/let-it-cook-client"
-fi
+sign "$OUT/let-it-cook-client"
+codesign --verify --strict "$OUT/let-it-cook-client"
 
 plutil -lint "$OUT/Let it Cook.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
 echo "==> done: $OUT/Let it Cook.app $OUT/FixtureApp.app $OUT/let-it-cook-client"
