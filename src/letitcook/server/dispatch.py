@@ -218,6 +218,7 @@ class WireSink(Executor):
         self.clipboard_said = False
         self.scroll_target = None  # only a repeat of the user’s direct scroll
         self.bound_table = self.search = None  # reviewed controls and direct named actions
+        self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -270,7 +271,12 @@ class WireSink(Executor):
         decided = s.clock.now()
         await s.label("Working")
         bound = self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS
-        table = await s.synced_table() if bound and not self.stopping() else None
+        point = cmd.activation if not self.releasing() and s.elements.expected else None
+        if bound or point:
+            checked = self.bound_table if bound else self.checked_table
+            table = s.current_table()
+            if table is None and checked is not None and not self.stopping():
+                table = await s.synced_table()
         if self.stopping():
             # The label or the AX check could have yielded to a stop.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
@@ -278,8 +284,14 @@ class WireSink(Executor):
             return ExecResult(cmd, error=s.held_message())
         # The label can yield long enough for a new display or crop to arrive.
         latest = s.ring.newest()
-        if bound and (latest is None or latest.layout != frame.layout or table is not self.bound_table):
-            return ExecResult(cmd, error="stale_target")
+        if bound or point:
+            if latest is None or latest.layout != frame.layout:
+                return ExecResult(cmd, error="stale_target")
+            # An unrelated refresh may preserve a pixel target. Named actions require the reviewed table.
+            if checked is not table and (
+                bound or table is None or checked is None or table.at(*point) != checked.at(*point)
+            ):
+                return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()) or (
             self.scroll_target is not None and self.scroll_target != s.scroll_target()
         ):
@@ -492,6 +504,7 @@ class SessionBrain(Brain):
 
     async def _dispatch_checked(self, cmd, timing, frame, assessment, plan):
         s = self.executor.s
+        self.executor.checked_table = self.table
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         preview = await self._begin_attempt(cmd, timing, frame)
@@ -592,17 +605,36 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        self.table = table = self.elements.for_frame(frame) if self.elements else None
+        # Resolve every #N against the original frame once. A later dialog may reuse N.
+        table = None
+        if self.elements and any("#" in line for line in lines):
+            table = await self.elements.wait_for(frame, timeout=0.12)
+        self.table = table
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        self._planned_held = set(self.gate.held)
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
+                    step = frame
+                    if self.elements:
+                        # Refresh the gate's view after each step, keeping the original coordinate space.
+                        if cmd.uses_button:
+                            self.table = await self.executor.s.synced_table()
+                            latest = self.ring.newest()
+                            if (
+                                latest
+                                and latest.layout == frame.layout
+                                and not stale(cmd, frame, latest, self.clock.now())
+                            ):
+                                step = latest
+                        elif cmd.verb in ("move", "scroll"):
+                            self.table = self.elements.for_frame(self.ring.newest() or frame)
                     t = self.clock.now()
-                    timing = ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t)
-                    await self._dispatch(cmd, timing, frame)
+                    timing = ActionTiming(1, i, cmd.raw, step.t, t, t, t, t)
+                    await self._dispatch(cmd, timing, step)
                     if self._stopping() or timing.extra.get("verdict") == "deny" and not timing.extra.get("soft"):
                         break
             finally:

@@ -201,6 +201,14 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # Planned position, even if later streamed lines have already moved the pointer.
+    activation: tuple[int, int] | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def uses_button(self) -> bool:
+        return self.verb in ("click", "double", "drag") or (
+            self.verb in ("hold", "release") and self.args.get("key") in ("mouse", "all")
+        )
 
     def summary(self) -> str:
         return self.raw

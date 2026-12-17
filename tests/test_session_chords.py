@@ -51,6 +51,15 @@ def test_ordinary_quit_and_escape_chords_still_run(keys):
 
 
 @pytest.mark.parametrize("mode", ["private_drive", "background"])
+@pytest.mark.parametrize("line", ["press space", "hold tab", "press shift+4", "press option+escape"])
+def test_a_held_modifier_cannot_hide_an_app_wide_shortcut(mode, line):
+    brain, _, backend, _ = make(f"hold rightcmd\n{line}\npress a\n", max_turns=1, **{mode: True})
+    asyncio.run(brain.run("edit"))
+    assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "rightcmd"), ("key_up", "rightcmd")]
+    assert not brain.gate.held
+
+
+@pytest.mark.parametrize("mode", ["private_drive", "background"])
 def test_a_lock_chord_is_refused_with_the_rest_of_its_turn(monkeypatch, mode):
     brain, provider, backend, _ = make(
         ['press ctrl+cmd+q\ntype "x"\ndone "locked"\n', 'done "ok"\n'],

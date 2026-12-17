@@ -51,6 +51,7 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    _unside,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -209,67 +210,44 @@ class BrainConfig:
     private_drive: bool = False
 
 
-# macOS chords loginwindow handles even when posted to one app's process
-# (verified: control+cmd+q sent to a single pid locks the screen): lock,
-# log out, Force Quit, sleep, restart and shut down. Never sent in Background
-# or Private Drive; the client refuses them in every acting mode too.
-SESSION_COMBOS_MACOS = [
+# Match the Mac executor. Session controls reach loginwindow even when
+# posted to a single application. App-only input also excludes screenshots.
+SESSION_CHORDS = [
     {"control", "cmd", "q"},
     {"cmd", "shift", "q"},
     {"cmd", "option", "shift", "q"},
     {"cmd", "option", "escape"},
     {"cmd", "option", "shift", "escape"},
 ]
-
-# Also handled by the system on macOS: the Dock, VoiceOver and the keyboard
-# focus keys (menu bar, Dock, status menus).
-SYSTEM_COMBOS_MACOS = [
-    {"cmd", "option", "d"},
-    {"cmd", "f5"},
-    {"cmd", "option", "f5"},
-    {"control", "f2"},
-    {"control", "f3"},
-    {"control", "f8"},
-]
-
-GLOBAL_COMBOS = [
-    {"cmd", "space"},
-    {"cmd", "option", "space"},
-    {"cmd", "tab"},
-    {"cmd", "shift", "tab"},
-    *SESSION_COMBOS_MACOS,
-    *SYSTEM_COMBOS_MACOS,
-]
-
-# macOS screenshot chords: cmd+shift+3/4/5 save or (with control) copy
-# the whole screen or a part of it, outside the shared app.
-SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+APP_CHORDS = (
+    SESSION_CHORDS
+    + [
+        {"cmd", "space"},
+        {"cmd", "option", "space"},
+        {"cmd", "tab"},
+        {"cmd", "shift", "tab"},
+        {"cmd", "option", "d"},
+        {"cmd", "f5"},
+        {"cmd", "option", "f5"},
+        {"control", "f2"},
+        {"control", "f3"},
+        {"control", "f8"},
+    ]
+    + [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+)
 
 
-def chord_keys(keys: list[str]) -> set[str]:
-    """The keys of a chord as compared: right-hand modifiers as left, fn and
-    globe dropped (only control, cmd, option, shift and the main key count)."""
-    out = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in keys}
-    return out - {"fn", "globe"}
-
-
-def private_drive_shortcut(cmd: Command) -> bool:
-    """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
-    if global_shortcut(cmd):
-        return True
-    if cmd.verb != "press":
+def global_shortcut(cmd: Command, held=(), *, app_only=True) -> bool:
+    if cmd.verb not in ("press", "hold"):
         return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in SCREENSHOT_COMBOS
+    keys = cmd.args["keys"] if cmd.verb == "press" else [cmd.args["key"]]
+    chord = {_unside(k) for k in keys} - {"fn", "globe"}
+    blocked = APP_CHORDS if app_only else SESSION_CHORDS
+    # A stale key report must not hide a forbidden chord written in full.
+    return chord in blocked or bool(held) and chord | (set(held) - {"fn", "globe"}) in blocked
 
 
-def global_shortcut(cmd: Command) -> bool:
-    """True for a `press` of a system-wide shortcut such as cmd+space."""
-    if cmd.verb != "press":
-        return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in GLOBAL_COMBOS
+private_drive_shortcut = global_shortcut
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -389,7 +367,6 @@ class Brain:
         # Bundle id of the app in front when the turn began, until a planned
         # line may bring another forward (`_plan`); None = unknown.
         self._plan_app: str | None = None
-        self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
@@ -601,21 +578,20 @@ class Brain:
 
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
-        """Guide mode never acts: True for every line it does not allow.
-        Background mode: True for global shortcuts and the rest of their turn,
-        but never for the move back and release that let go of the mouse."""
-        if self.cfg.background and not self._releasing and (self._refused_turn or global_shortcut(cmd)):
-            return True
-        if self.cfg.private_drive and not self._releasing and (self._refused_turn or private_drive_shortcut(cmd)):
-            return True
-        return self.cfg.guide and cmd.verb not in GUIDE_VERBS
+        if self.cfg.guide:
+            return cmd.verb not in GUIDE_VERBS
+        if self._releasing:
+            return False
+        if self._refused_turn or cmd.verb not in ("press", "hold"):
+            return self._refused_turn
+        app_only = self.cfg.background or self.cfg.private_drive
+        return (app_only or not self.cfg.dry_run) and global_shortcut(cmd, self.gate.held_keys(), app_only=app_only)
 
     def _not_run(self, cmd: Command) -> None:
         """Discard the focus and mouse hold planned for a line that did not run."""
         if moves_focus(cmd):
             self._focus = None
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            self._hold_points.pop(id(cmd), None)
             self._planned_held.discard("mouse")
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
@@ -633,7 +609,9 @@ class Brain:
             return
         else:
             self._refused_turn = True  # Never accept done for a plan we could not run.
-            if self.cfg.private_drive:
+            if not (self.cfg.background or self.cfg.private_drive):
+                mode, hint = "system", "Mac session controls are unavailable."
+            elif self.cfg.private_drive:
                 mode = "private"
                 hint = (
                     "in Private mode keys go only to the shared app, so system shortcuts (app search, "
@@ -785,28 +763,19 @@ class Brain:
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
-            matches = self._targets(*self._pointer_at)
-            if v in ("click", "double"):
-                targets = matches
-                # Overlapping controls cannot establish text focus or the next app.
-                hit = matches[0] if len(matches) == 1 else None
-            elif matches:
-                hit = matches[0]
         elif v == "drag":
             self._pointer_at = (a["x2"], a["y2"])
-            targets = self._targets(*self._pointer_at)
-        elif (
-            v in ("hold", "release")
-            and (a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in held))
-            and self._pointer_at is not None
-        ):
-            targets = self._targets(*self._pointer_at)
+        if cmd.uses_button and (a.get("key") != "all" or "mouse" in held):
+            cmd.activation = self._pointer_at
+            if cmd.activation:
+                targets = self._targets(*cmd.activation)
+                if v in ("click", "double") and len(targets) == 1:
+                    hit = targets[0]  # overlapping controls cannot establish text focus
+        elif v in ("move", "scroll") and self._pointer_at:
+            hit = next(iter(self._targets(*self._pointer_at)), None)
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             targets = self._focused()
-        if v == "hold" and a.get("key") == "mouse":
-            self._hold_points[id(cmd)] = self._pointer_at
-            self._planned_held.add("mouse")
-        elif v == "hold":
+        if v == "hold":
             self._planned_held.add(a["key"])
         elif v == "release" and a.get("key") == "all":
             self._planned_held.clear()
@@ -834,9 +803,7 @@ class Brain:
             self._plan_app = None
         plan = {"targets": targets, "held": held, "app": app}
         if self.table is None and self.elements and self.elements.expected:
-            plan["stale_point"] = v in ("click", "double", "drag") or (
-                v in ("hold", "release") and a.get("key") in ("mouse", "all")
-            )
+            plan["stale_point"] = cmd.uses_button
         return plan
 
     async def _let_go_before_exit(self, why: str, *, keys: bool = False) -> None:
@@ -870,7 +837,7 @@ class Brain:
         move left the pointer, not over the control the drag ended on."""
         try:
             async with asyncio.timeout(LET_GO_TIMEOUT_S):
-                await self._let_go_before_exit(why)
+                await self._let_go_before_exit(why, keys=self._refused_turn)
         except BaseException:
             pass  # best effort; held input is released after this either way
         if self._moving_back:
@@ -1259,10 +1226,9 @@ class Brain:
             plan = self._plan(cmd)
             assessment = asyncio.create_task(self._assess(cmd, frame, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
-        hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)
         line = self.gate.typed_line, self.gate.typed_overflow
-        if mouse and cmd.verb == "hold" and hold_at is None:
+        if mouse and cmd.verb == "hold" and cmd.activation is None:
             # A refused release must be able to move back to the press point.
             assessment.cancel()
             verdict = Verdict("deny", "hold mouse needs a move or click first, so a refused release can let go safely")
@@ -1327,7 +1293,7 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.applied(cmd)
         if mouse and res.error is None:
-            self._held_at = hold_at if cmd.verb == "hold" else None
+            self._held_at = cmd.activation if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
         if cmd.verb in MUTATING and (res.error is None or posted):

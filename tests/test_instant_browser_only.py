@@ -25,6 +25,8 @@ NOT_BROWSERS = [
     "Outlook",
     "Finder",
     "Arcade",  # a name that only starts like a browser
+    "Tor Browser Installer",
+    "Mullvad VPN",
     "",
     None,  # the brain does not know the app (no target, nothing reported)
 ]
@@ -37,6 +39,8 @@ BROWSERS = [
     "Chromium",
     "Firefox",
     "Firefox Developer Edition",
+    "Tor Browser.app",
+    "Mullvad Browser",
     "firefox",
     "Microsoft Edge",
     "Microsoft Edge Beta.app",

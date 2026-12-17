@@ -555,6 +555,9 @@ class LabelSession:
     label update is the sink's last await before it posts the line."""
 
     def __init__(self, brain_ref, on_label=None):
+        from letitcook.elements import ElementStore
+
+        self.elements = ElementStore()
         self.brain_ref = brain_ref
         self.on_label = on_label
         self.mode, self.local, self.cmd_id = "background", False, "c_000000000001"

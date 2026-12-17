@@ -138,7 +138,7 @@ def test_stop_in_preview_keeps_only_the_first_action(tmp_path, monkeypatch, line
             client.session.emit = interrupt
             await b.run("test")
             assert client.lines == b._turn_actions == ["click 4 6"]
-            assert not b._hold_points and "mouse" not in b._planned_held
+            assert b._held_at is None and "mouse" not in b._planned_held
 
     asyncio.run(run())
 

@@ -19,7 +19,7 @@ from letitcook.server import Hub
 from letitcook.server.session import ACTION_TIMES_KEPT
 from letitcook.types import Frame
 
-from test_server import frame, send, until
+from test_server import ack, frame, send, until
 from ws_test_server import socket_dir, ws_connection
 
 
@@ -342,6 +342,63 @@ async def client(
             yield ws, s
 
 
+def test_direct_action_waits_for_the_control_list_in_flight():
+    async def run():
+        async with client() as (ws, s):
+            s.elements.expected = True
+            work = asyncio.create_task(s.live_act(["press #2"]))
+            await asyncio.sleep(0.02)
+            await send(ws, "ax.elements", **payload(SEARCH))
+            assert not work.done()
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["element"] == {"table": "t1", "n": 2}
+            await ack(ws, c)
+            assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["click 20 65", "double 20 65", "drag 4 8 20 65"])
+def test_direct_batch_checks_the_dialog_opened_by_its_first_command(line):
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            s.elements.put(table(SEARCH))
+            work = asyncio.create_task(s.call("act", lines=["press #2", line]))
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ws.send(frame(18, "red"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "ax.elements", **payload(SEND, seq=18, table="t2"))
+            await ack(ws, first)
+            assert (await until(ws, "computer.safety.started"))["frame_seq"] == 18
+            q = await until(ws, "confirm.request")
+            assert "Send" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_approval_follows_the_control_at_the_point_only(changed):
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            s.elements.put(table(SEND))
+            work = asyncio.create_task(s.call("act", lines=["click 20 65"]))
+            q = await until(ws, "confirm.request")
+            assert "Send" in q["summary"]
+            button = dict(SEND, id="other", title="Delete") if changed else SEND
+            s.elements.put(table(button, SEARCH, table="t2"))
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            if changed:
+                assert "stale_target" in (await asyncio.wait_for(work, 1))[-1]
+                assert not s.acted
+            else:
+                await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+                assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
 def test_element_command_reaches_the_client_with_its_table():
     async def run():
         async with client() as (ws, s):
@@ -354,6 +411,23 @@ def test_element_command_reaches_the_client_with_its_table():
                 assert c["line"] == want and c["element"]["table"] == "t1" and c["mode"] == "background"
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
             assert all("ok" in line for line in await work)
+
+    asyncio.run(run())
+
+
+def test_new_controls_do_not_rebind_a_number_in_a_direct_batch():
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            s.elements.put(table(FIELD, SEARCH))
+            work = asyncio.create_task(s.call("act", lines=['type #1 "test"', "press #2"]))
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            s.elements.put(table(FIELD, dict(SEND, n=2), table="other"))
+            await ack(ws, first)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            # The Mac verifies the original AX handle itself and may reject it.
+            assert second["element"] == {"table": "t1", "n": 2}
+            await ack(ws, second, ok=False)
+            assert "stale_target" in (await work)[-1]
 
     asyncio.run(run())
 

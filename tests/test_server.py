@@ -159,6 +159,20 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     asyncio.run(run())
 
 
+def test_direct_batch_releases_held_key_after_a_refused_shortcut():
+    async def run():
+        async with client("background") as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=["hold cmd", "press tab", "press a"]))
+            for line in ("hold cmd", "release cmd"):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == line
+                await ack(ws, cmd)
+            assert any("refused" in line for line in await work)
+            assert not s.held
+
+    asyncio.run(run())
+
+
 def test_confirmations_off_never_asks():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
