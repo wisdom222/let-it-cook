@@ -15,12 +15,13 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, TextIO
 
-from ..act.events import HeldState, OSEvent
-from ..act.executor import ExecResult
-from ..act.focus import FrontApp, bring_to_front
+from ..act.events import OSEvent
+from ..act.executor import Executor, ExecResult
+from ..act.focus import MacFrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.ring import FrameRing
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -313,22 +314,6 @@ def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
 
-class FrameSource(Protocol):
-    def latest(self, n: int = 1) -> list[Frame]: ...
-    def newest(self) -> Frame | None: ...
-    async def wait_first(self, timeout: float = 5) -> Frame | None: ...
-    async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None: ...
-    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None: ...
-
-
-class CommandSink(Protocol):
-    held: HeldState
-    killswitch: KillSwitch
-
-    async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult: ...
-    def release_all(self) -> list[OSEvent]: ...
-
-
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -342,8 +327,8 @@ class Brain:
         *,
         provider: Provider,
         decider: Decider | None,
-        ring: FrameSource,
-        executor: CommandSink,
+        ring: FrameRing,
+        executor: Executor,
         gate: SafetyGate,
         clock: SessionClock,
         telemetry: Telemetry | None = None,
@@ -357,7 +342,7 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
-        front_app: FrontApp | None = None,
+        front_app: MacFrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
     ):
@@ -638,48 +623,38 @@ class Brain:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
-        if not self.cfg.guide:
-            # Background: never a `done` from a turn whose plan could not run.
-            if self._refused_turn:
-                self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
-            else:
-                self._refused_turn = True
-                if self.cfg.private_drive:
-                    self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
-                    why = (
-                        "in Private mode keys go only to the shared app, so system shortcuts (app search, "
-                        "the app switcher) and screenshots do nothing"
-                    )
-                    self.feedback.append(
-                        f"{cmd.as_written} refused: {why}. Work inside the shared app. "
-                        "The rest of that turn was skipped."
-                    )
-                    self.print(f"  REFUSED {cmd.raw}: private mode")
-                    self._log("private_refused", line=cmd.raw)
-                    self._finish_timing(timing)
-                    return
-                self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client
-                how = (
-                    'To launch or switch to an app write open "App Name".'
-                    if can_open
-                    else "Work inside the app you are given, or click inside one of its windows."
-                )
-                self.feedback.append(
-                    f"{cmd.as_written} refused: in Background mode keys reach only the app in front, so system "
-                    f"shortcuts (app search, the app switcher) do nothing. {how} The rest of that turn was skipped."
-                )
-                self.print(f"  REFUSED {cmd.raw}: background mode")
-                self._log("background_refused", line=cmd.raw)
+        if self.cfg.guide:
+            mode, reason = "guide", "guide mode never acts"
+            hint = "Guide mode never acts. Show it with point, circle or arrow and let the user do it."
+        elif self._refused_turn:
+            self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             self._finish_timing(timing)
             return
-        self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
-        self.feedback.append(
-            f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
-            "and let the user do it."
-        )
-        self.print(f"  REFUSED {cmd.raw}: guide mode")
-        self._log("guide_refused", line=cmd.raw)
+        else:
+            self._refused_turn = True  # Never accept done for a plan we could not run.
+            if self.cfg.private_drive:
+                mode = "private"
+                hint = (
+                    "in Private mode keys go only to the shared app, so system shortcuts (app search, "
+                    "the app switcher) and screenshots do nothing. Work inside the shared app."
+                )
+            else:
+                mode = "background"
+                how = (
+                    'To launch or switch to an app write open "App Name".'
+                    if self.cfg.app_client
+                    else "Work inside the app you are given, or click inside one of its windows."
+                )
+                hint = (
+                    "in Background mode keys reach only the app in front, so system shortcuts "
+                    f"(app search, the app switcher) do nothing. {how}"
+                )
+            reason = f"{mode} mode"
+            hint += " The rest of that turn was skipped."
+        self.confirmed.append(f"{cmd.as_written} (refused: {reason})")
+        self.feedback.append(f"{cmd.as_written} refused: {hint}")
+        self.print(f"  REFUSED {cmd.raw}: {mode} mode")
+        self._log(f"{mode}_refused", line=cmd.raw)
         self._finish_timing(timing)
 
     def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
@@ -1038,10 +1013,20 @@ class Brain:
         self._log("stop_skipped", line=cmd.raw)
         self._finish_timing(timing)
 
+    async def _begin_attempt(self, cmd: Command, timing: ActionTiming, frame: Frame) -> bool:
+        """The app assigns an id per attempt. The CLI has no remote preview."""
+        return False
+
+    def _assess(self, cmd: Command, frame: Frame, **plan):
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        return self.gate.assess(cmd, frame, context, **plan)
+
     async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
         """gate.finalize. In the CLI the user answers a confirmation at the
         terminal, and the input monitor sees those keys: while the prompt is
         open they are the answer, not a takeover (`interrupt`)."""
+        if self._stopping():
+            return assessed  # no prompt after a stop during assessment
         confirm = self.gate.confirm
         if confirm is None or self.cfg.app_client:
             return await self.gate.finalize(cmd, assessed)
@@ -1072,7 +1057,7 @@ class Brain:
                 if front is None or front != self._answered_in:
                     self._refocus_target = front
                     self._target_pending = False
-            ok = await confirm(c, v)
+            ok = not self._stopping() and await confirm(c, v)
         finally:
             self._answering = False
             self._answered_t = time.monotonic()
@@ -1156,6 +1141,8 @@ class Brain:
                 result = "target_is_terminal"
             return self._refuse_keys(cmd, result)
         front = await asyncio.to_thread(self.front_app.front_pid)
+        if self._stopping():
+            return None
         if self._target_pending:
             if front is None or front == answered_in:
                 return self._refuse_keys(cmd, "pending_terminal_in_front")
@@ -1175,7 +1162,9 @@ class Brain:
             self._log("refocus", line=cmd.verb, result="adopted")
         elif front != target and front != answered_in:
             return self._refuse_keys(cmd, "other_app_in_front")
-        how = await asyncio.to_thread(bring_to_front, self.front_app, target)
+        how = await asyncio.to_thread(bring_to_front, self.front_app, target, stopping=self._stopping)
+        if self._stopping():
+            return None
         self._log("refocus", line=cmd.verb, result="ok" if how else "not_in_front", via=how)
         if not how:
             return self._refuse_keys(cmd, None)
@@ -1313,15 +1302,14 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
-            assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
+            assessment = asyncio.create_task(self._assess(cmd, frame, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
-        held = set(self.gate.held)  # restored if a stop skips this line after finalize
+        held = set(self.gate.held)
+        line = self.gate.typed_line, self.gate.typed_overflow
         if mouse and cmd.verb == "hold" and hold_at is None:
-            # With no known point, a refused release could not move back to
-            # where the button went down: refuse the hold instead.
+            # A refused release must be able to move back to the press point.
             assessment.cancel()
             verdict = Verdict("deny", "hold mouse needs a move or click first, so a refused release can let go safely")
             self.feedback.append(
@@ -1329,80 +1317,53 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
-        timing.extra["verdict"] = verdict.action
-        if verdict.fast:
-            timing.extra["risk_backend"] = verdict.backend
-        if verdict.risk is not None:
-            timing.extra["risk"] = round(verdict.risk, 3)
-            timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
-            timing.extra["risk_backend"] = verdict.backend
-        if verdict.action == "deny":
-            if cmd.verb in draw.ALL_DRAW_VERBS:
-                self.draw_budget.release(cmd)
-            timing.dispatched_t = self.clock.now()
-            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
-            self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
-            self._finish_timing(timing)
-            lets_go = cmd.verb == "release" and (
-                cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and self._held_at is not None)
-            )
-            if lets_go:
-                await self._release_where_pressed(cmd, timing, frame)
-            elif mouse and cmd.verb == "hold":
-                self._planned_held.discard("mouse")  # the button never went down
-            self._not_run(cmd)  # the planned focus never happened
-            self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
-            return
+
         self._send_to = None
-        refocus_error = await self._refocus(cmd)
-        if self._stopping():
-            # Stopped while the gate ran (a decider call, a confirmation):
-            # a stopped run sends nothing more.
-            self._skip_stopped(cmd, timing, held)
-            return
-        refocus_error = refocus_error or await self._still_in_front(cmd)
-        changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
-        seq0 = getattr(self.ring, "seq", None)
-        if refocus_error:
-            res = ExecResult(cmd, error=refocus_error)
-        else:
-            res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
-            )
-        if res.error == STOPPED_BEFORE_SEND:
-            self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
-            return
-        if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
-            # The fast path assumed AX focus. The field refused it, and the
-            # client did not fall back to a click or keys at the element's
-            # centre (`ax_only`). Check the line the normal way (the decider,
-            # and the user if it asks), then send it without the flag.
-            self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
-            self._log("fast_path_fallback", line=cmd.raw)
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-            again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
-            verdict = await self._finalize(cmd, again)
-            timing.extra["verdict"] = verdict.action
-            timing.extra["risk_backend"] = verdict.backend
-            if verdict.risk is not None:
-                timing.extra["risk"] = round(verdict.risk, 3)
-            if verdict.action == "deny":
-                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
-                return
-            elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
-                res = ExecResult(cmd, error=refocus_error)
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
-                return
-            elif refocus_error := await self._still_in_front(cmd):
-                res = ExecResult(cmd, error=refocus_error)
-            else:
-                res = await self.executor.execute(cmd, frame)
-                if res.error == STOPPED_BEFORE_SEND:
+        for retry in (False, True):
+            if retry:
+                # The Mac explicitly refused AX focus without clicking or typing.
+                # Reuse the original plan. Planning again would advance its state.
+                self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
+                self._log("fast_path_fallback", line=cmd.raw)
+                await self._begin_attempt(cmd, timing, frame)
+                if self._stopping():
                     self._skip_stopped(cmd, timing, held)
                     return
+                again = await self._assess(cmd, frame, allow_fast=False, **(plan or {}))
+                verdict = await self._finalize(cmd, again)
+            timing.extra["verdict"] = verdict.action
+            if verdict.fast or retry or verdict.risk is not None:
+                timing.extra["risk_backend"] = verdict.backend
+            if verdict.risk is not None:
+                timing.extra["risk"] = round(verdict.risk, 3)
+                timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
+            if verdict.action == "deny" and not self._stopping():
+                await self._denied(cmd, timing, frame, verdict, mouse)
+                return
+
+            error = await self._refocus(cmd)
+            if not error and not self._stopping():
+                error = await self._still_in_front(cmd)
+            # Even the final front-app read can yield to Stop or a takeover.
+            if self._stopping():
+                error = STOPPED_BEFORE_SEND
+            if error:
+                res = ExecResult(cmd, error=error)
+            else:
+                send = replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd
+                before = self.ring.mark() if cmd.verb in MUTATING else None
+                res = await self.executor.execute(send, frame)
+            if not error and (res.injected or res.posted_t is not None or res.posted_client_t is not None):
+                break  # never retry a command that might have posted input
+            if res.error not in (STOPPED_BEFORE_SEND, AX_FOCUS_FAILED, TARGET_NOT_IN_FRONT):
+                break
+            # Only definite non-delivery can undo finalize's input tracking.
+            self.gate.typed_line, self.gate.typed_overflow = line
+            if res.error == STOPPED_BEFORE_SEND or self._stopping():
+                self._skip_stopped(cmd, timing, held)
+                return
+            if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
+                break
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -1419,8 +1380,8 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
-                self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
-                self._seq_at_mutation = seq0
+                self._last_mutating_cmd = cmd
+                self._seq_at_mutation, self._changes_at_mutation = res.before_send or before
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
@@ -1445,6 +1406,23 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    async def _denied(self, cmd, timing, frame, verdict, mouse) -> None:
+        if cmd.verb in draw.ALL_DRAW_VERBS:
+            self.draw_budget.release(cmd)
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+        self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+        self._finish_timing(timing)
+        lets_go = cmd.verb == "release" and (
+            cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and self._held_at is not None)
+        )
+        if lets_go:
+            await self._release_where_pressed(cmd, timing, frame)
+        elif mouse and cmd.verb == "hold":
+            self._planned_held.discard("mouse")  # the button never went down
+        self._not_run(cmd)  # the planned focus never happened
+        self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1804,9 +1782,8 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                assessment = asyncio.create_task(self._assess(p, frame, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":
@@ -2071,7 +2048,7 @@ class Brain:
         the input does not count, even when it arrived after the input was
         sent; one captured at the input's own time does."""
         c0 = self._changes_at_mutation
-        changes = getattr(self.ring, "changes", 0)
+        changes = self.ring.changes
         if c0 is None or changes <= c0:
             return False
         if client_t is None or self._seq_at_mutation is None:

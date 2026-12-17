@@ -14,7 +14,7 @@ import subprocess
 import pytest
 
 from letitcook.act import focus
-from letitcook.act.focus import MacFrontApp, bring_to_front, make_front_app
+from letitcook.act.focus import MacFrontApp, bring_to_front
 from letitcook.brain import loop
 from letitcook.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
 from letitcook.commands import parse_line
@@ -52,13 +52,13 @@ class FakeFront:
         self.reads += 1
         return self.front
 
-    def activate(self, pid):
+    def activate(self, pid, stopping):
         self.activated.append(pid)
         if self.obeys:
             self.front = pid
         return self.accepts
 
-    def open_app(self, pid):
+    def open_app(self, pid, stopping):
         self.opened.append(pid)
         if self.opens:
             self.front = pid
@@ -563,7 +563,7 @@ def test_an_app_that_comes_forward_during_activation_refuses_the_line(monkeypatc
     class Steals(FakeFront):
         script: list = []
 
-        def activate(self, pid):
+        def activate(self, pid, stopping):
             self.activated.append(pid)
             self.script = [TARGET, OTHER]  # read-back sees the target, the next read sees B
             return True
@@ -784,6 +784,23 @@ def test_sends_keys(line, keys):
 
 
 # ------------------------------------------------ act/focus.py
+@pytest.mark.parametrize("stop_at", [3, 4, 5])
+def test_stop_during_front_read_prevents_later_activation_and_open(stop_at):
+    class StoppedFront(FakeFront):
+        def front_pid(self):
+            pid = super().front_pid()
+            if self.reads == stop_at:
+                ks.trigger("Stop")
+            return pid
+
+    front = StoppedFront(obeys=False, opens=True)
+    brain, sink, ks, sent = cli_brain(front)
+    timing = dispatch(brain, 'type "hello"')
+    assert timing.extra["skipped"] == "interrupted" and not sent
+    assert front.activated == ([TARGET] if stop_at == 5 else [])
+    assert not front.opened
+
+
 def test_bring_to_front_does_nothing_when_the_target_is_in_front():
     front = FakeFront(front=TARGET)
     assert bring_to_front(front, TARGET, sleep=lambda s: None)
@@ -792,7 +809,7 @@ def test_bring_to_front_does_nothing_when_the_target_is_in_front():
 
 def test_bring_to_front_waits_for_the_target_to_be_read_back():
     class Slow(FakeFront):
-        def activate(self, pid):
+        def activate(self, pid, stopping):
             self.activated.append(pid)
             self.pending = 3
             return True
@@ -844,10 +861,6 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    assert isinstance(make_front_app(), MacFrontApp)
-
-
 # ------------------------------------------------ activation fallback
 def test_bring_to_front_says_activation_brought_it():
     front = FakeFront(front=TERMINAL)
@@ -864,7 +877,7 @@ def test_bring_to_front_falls_back_to_open_by_bundle_id(obeys, accepts):
 
 def test_bring_to_front_fails_closed_when_the_fallback_does_not_bring_it_either():
     class OpensWrongInstance(FakeFront):
-        def open_app(self, pid):
+        def open_app(self, pid, stopping):
             self.opened.append(pid)
             self.front = OTHER  # another app with the same bundle id came forward
             return True
@@ -892,6 +905,12 @@ def fake_mac(monkeypatch, bundle_out, open_rc=0):
 
     monkeypatch.setattr(focus.subprocess, "run", run)
     return calls
+
+
+def test_stop_during_bundle_lookup_prevents_opening_the_app(monkeypatch):
+    calls = fake_mac(monkeypatch, '"CFBundleIdentifier"="com.example.FixtureApp"')
+    assert not MacFrontApp().open_app(4242, lambda: bool(calls))
+    assert [c[0] for c in calls] == [focus.LSAPPINFO]
 
 
 def test_mac_open_app_opens_the_bundle_id_with_a_fixed_argv(monkeypatch):

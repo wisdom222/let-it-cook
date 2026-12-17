@@ -65,6 +65,8 @@ class Sink(Executor):
         self.sent.append((cmd.raw, bool(cmd.args.get("ax_only"))))
         if cmd.args.get("ax_only"):
             return ExecResult(cmd, error=AX_FOCUS_FAILED)
+        if cmd.verb == "el_type":
+            return ExecResult(cmd, posted_t=self.clock.now())
         return await super().execute(cmd, frame)
 
 
@@ -131,6 +133,77 @@ def test_without_a_stop_the_recheck_still_resends():
     brain, gate, sink, _ = build()
     dispatch(brain, 'type #1 "Jev"')
     assert sink.sent == [('type #1 "Jev"', True), ('type #1 "Jev"', False)]
+    assert gate.typed_line == "Jev"
+
+
+@pytest.mark.parametrize("line", ["press tab", 'type #1 "Jev"'])
+@pytest.mark.parametrize("how", ["stop", "interrupt"])
+def test_stop_during_final_front_app_read_prevents_each_send(line, how):
+    brain, gate, sink, _ = build()
+    gate.typed_line = "prefix"
+
+    async def verify(cmd):
+        if "#" not in line or sink.sent:
+            stop_on(brain, how)
+
+    brain._still_in_front = verify
+    timing = dispatch(brain, line)
+    assert sink.sent == ([(line, True)] if "#" in line else [])
+    assert timing.extra["skipped"] == "interrupted" and not brain._turn_actions
+    assert gate.typed_line == "prefix"
+
+
+def test_skipped_return_does_not_forget_the_previous_input():
+    brain, gate, sink, _ = build()
+    gate.typed_line, gate.typed_overflow = "unfinished", True
+    gate.hook = lambda kw: brain.interrupted.set()
+    dispatch(brain, "press return")
+    assert sink.sent == [] and gate.typed_line == "unfinished" and gate.typed_overflow
+
+
+@pytest.mark.parametrize("error", [AX_FOCUS_FAILED, "ax_focus_failed_after_post", "no acknowledgement"])
+def test_only_explicit_ax_failure_while_still_running_can_start_a_recheck(error):
+    brain, gate, sink, _ = build()
+
+    async def execute(cmd, frame):
+        if error == AX_FOCUS_FAILED:
+            brain.interrupted.set()
+        return ExecResult(cmd, error=error)
+
+    sink.execute = execute
+    timing = dispatch(brain, 'type #1 "Jev"')
+    assert len(gate.calls) == 1
+    if error == AX_FOCUS_FAILED:
+        assert timing.extra["skipped"] == "interrupted"
+    else:
+        assert timing.extra["error"] == error
+
+
+@pytest.mark.parametrize("posted", [{"injected": True}, {"posted_t": 0.0}, {"posted_client_t": 0.0}])
+def test_an_ax_error_with_evidence_of_delivery_never_retries(posted):
+    brain, gate, sink, _ = build()
+
+    async def execute(cmd, frame):
+        return ExecResult(cmd, error=AX_FOCUS_FAILED, **posted)
+
+    sink.execute = execute
+    timing = dispatch(brain, 'type #1 "Jev"')
+    assert timing.extra["error"] == AX_FOCUS_FAILED and len(gate.calls) == 1
+
+
+def test_screen_changes_during_a_recheck_are_not_feedback_for_the_later_send():
+    brain, gate, sink, _ = build()
+
+    def update(kw):
+        if kw.get("allow_fast") is False:
+            brain.ring.push(Frame(b"changed", 1280, 831, brain.clock.now(), display=DISPLAY))
+
+    gate.hook = update
+    timing = dispatch(brain, 'type #1 "Jev"')
+    assert len(sink.sent) == 2
+    assert brain._seq_at_mutation == brain.ring.seq == 2
+    assert brain._changes_at_mutation == brain.ring.changes == 2
+    assert timing.extra["risk_ms"] >= 0
 
 
 def test_the_recheck_gets_the_same_plan_keywords():
@@ -177,6 +250,21 @@ def test_a_yes_given_after_stop_sends_nothing():
     holder["brain"] = brain
     t = dispatch(brain, "click 10 10")
     assert sink.sent == [] and t.extra["skipped"] == "interrupted"
+
+
+@pytest.mark.parametrize("line", ["click 10 10", 'type #1 "Jev"'])
+def test_a_stop_during_risk_assessment_does_not_open_a_confirmation(line):
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append(cmd.raw)
+        return True
+
+    brain, gate, sink, _ = build(risk=4, confirm=confirm)
+    gate.hook = lambda kw: stop_on(brain, "stop") if "#" not in line or kw.get("allow_fast") is False else None
+    timing = dispatch(brain, line)
+    assert not asked and timing.extra["skipped"] == "interrupted"
+    assert sink.sent == ([(line, True)] if "#" in line else [])
 
 
 def test_a_stop_that_lands_during_a_hold_mouse_gate_leaves_the_button_up():
@@ -487,6 +575,30 @@ class LabelSession:
     async def request(self, key, kind, timeout, **data):
         self.posted.append(data)
         return {"ok": True}
+
+
+@pytest.mark.parametrize("after_send", [False, True])
+def test_changes_during_the_working_label_are_before_the_input(after_send):
+    from letitcook.server.dispatch import WireSink
+
+    brain, *_ = build()
+
+    def capture(b):
+        b.ring.push(Frame(b"changed", 1280, 831, b.clock.now(), display=DISPLAY))
+
+    s = LabelSession({"brain": brain}, capture)
+    s.clock, s.ring = brain.clock, brain.ring
+
+    async def request(*args, **kwargs):
+        if after_send:
+            capture(brain)  # new frame before the ack
+        return {"ok": True}
+
+    s.request = request
+    brain.executor = WireSink(s)
+    dispatch(brain, "click 10 10")
+    assert brain._seq_at_mutation == brain._changes_at_mutation == 2
+    assert brain._moved_since_mutation(None) is after_send
 
 
 @pytest.mark.parametrize("how", [None, "stop", "interrupt"])

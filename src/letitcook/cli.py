@@ -780,7 +780,7 @@ async def _run_async(args, cfg: Config) -> int:
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
-    from .act.focus import make_front_app
+    from .act.focus import MacFrontApp
 
     brain = Brain(
         provider=provider,
@@ -797,7 +797,7 @@ async def _run_async(args, cfg: Config) -> int:
         ax_chain=element_chain,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
-        front_app=make_front_app() if live else None,
+        front_app=MacFrontApp() if live else None,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,

@@ -28,6 +28,7 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    before_send: tuple[int, int] | None = None  # frame ring mark after any client setup
 
 
 class Executor:

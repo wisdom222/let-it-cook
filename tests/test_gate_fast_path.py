@@ -408,7 +408,7 @@ def test_config_default_and_untrusted_cwd_config():
 
 
 # ---------------------------------------------- brain and server, no model
-async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0):
+async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0, events=None):
     """Fake planner writes `script` against FIELD/SEARCH/SEND; returns
     (lines the client ran, first line of each risk question). `reply(cmd)`
     gives the client's result fields for a command (default ok); `sent`
@@ -426,6 +426,8 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
             while True:
                 event = json.loads(await ws.recv())
                 kind, data = event["type"], event["data"]
+                if events is not None:
+                    events.append((kind, data))
                 if kind == "computer.commands":
                     for c in data["cmds"]:
                         if sent is not None:
@@ -448,30 +450,50 @@ def test_a_fast_line_whose_ax_focus_fails_is_checked_again_and_resent(monkeypatc
     # The client refuses an `ax_only` line when the field refuses AX focus
     # (it would otherwise click its centre); the brain asks the decider and
     # sends the same line again without the flag.
-    sent = []
-
-    def reply(c):
-        return dict(ok=False, error="ax_focus_failed") if c.get("ax_only") else {}
-
-    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\ndone "typed"\n', reply=reply, sent=sent))
-    typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
-    assert [c.get("ax_only") for c in typed] == [True, None]
-    assert risk == ['Proposed action: type #1 "Jev"']
-    assert ran[0] == 'type #1 "Jev"'
-
-
-def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch):
-    # The decider now scores it risky; the test declines the confirmation.
-    sent = []
+    sent, events = [], []
 
     def reply(c):
         return dict(ok=False, error="ax_focus_failed") if c.get("ax_only") else {}
 
     ran, risk = asyncio.run(
-        run_task(monkeypatch, 'type #1 "Jev"\ndone "typed"\n', reply=reply, sent=sent, risk_score=4)
+        run_task(monkeypatch, 'type #1 "Jev"\ndone "typed"\n', reply=reply, sent=sent, events=events)
+    )
+    typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
+    assert [c.get("ax_only") for c in typed] == [True, None]
+    # Mac SeenCommands runs each id once. Reusing the failed id loses the retry.
+    ids = [c["cmd_id"] for c in sent]
+    assert len(set(ids)) == len(ids)
+    assert [d["cmd_id"] for k, d in events if k == "computer.safety.started"] == ids
+    assert [d["cmd_id"] for k, d in events if k == "computer.safety.finished"] == ids
+    assert risk == ['Proposed action: type #1 "Jev"']
+    assert ran[0] == 'type #1 "Jev"'
+
+
+def test_an_ax_refusal_that_also_reports_input_never_gets_a_retry(monkeypatch):
+    sent = []
+
+    def reply(c):
+        return dict(ok=False, error="ax_focus_failed", observed={"via": "ax-insert"})
+
+    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\n', reply=reply, sent=sent))
+    assert not ran and not risk and len(sent) == 1 and sent[0]["ax_only"]
+
+
+def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch):
+    # The decider now scores it risky; the test declines the confirmation.
+    sent, events = [], []
+
+    def reply(c):
+        return dict(ok=False, error="ax_focus_failed") if c.get("ax_only") else {}
+
+    ran, risk = asyncio.run(
+        run_task(monkeypatch, 'type #1 "Jev"\ndone "typed"\n', reply=reply, sent=sent, risk_score=4, events=events)
     )
     typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
     assert [c.get("ax_only") for c in typed] == [True]  # declined: never sent again
+    (confirmation,) = [d["cmd_id"] for k, d in events if k == "confirm.request"]
+    assert confirmation != typed[0]["cmd_id"]
+    assert [d["cmd_id"] for k, d in events if k == "computer.safety.finished" and d.get("withdrawn")] == [confirmation]
     assert risk == ['Proposed action: type #1 "Jev"'] and ran == []
 
 

@@ -14,7 +14,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
+from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -277,16 +277,25 @@ class WireSink(Executor):
         # The label can yield long enough for a new display or crop to arrive.
         latest = s.ring.newest()
         if self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS:
-            if s.current_table() is not self.bound_table or latest.layout != frame.layout:
+            if latest is None or latest.layout != frame.layout or s.current_table() is not self.bound_table:
                 return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()) or (
             self.scroll_target is not None and self.scroll_target != s.scroll_target()
         ):
             return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
+        before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if not reply or reply.get("ok") is not True:
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        if not reply:
+            return ExecResult(cmd, error="no acknowledgement")
+        observed = reply.get("observed", {})
+        if reply.get("ok") is not True:
+            error = reply.get("error") or "no acknowledgement"
+            if error == AX_FOCUS_FAILED and (
+                reply.get("ok") is not False or not isinstance(observed, dict) or observed.get("via", "none") != "none"
+            ):
+                error = "inconsistent AX refusal"
+            return ExecResult(cmd, error=error)
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -307,8 +316,7 @@ class WireSink(Executor):
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
-        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
-        observed = reply.get("observed")
+        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -451,6 +459,22 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def _next_command(self):
+        s = self.executor.s
+        s.serial += 1
+        s.cmd_id = f"c_{s.serial:012d}"
+        return s.cmd_id
+
+    async def _begin_attempt(self, cmd, timing, frame):
+        # The Mac accepts each id once, including an AX-only refusal. A fresh
+        # preview, safety reply and command share the id of the new attempt.
+        s = self.executor.s
+        timing.extra["cmd_id"] = self._next_command()
+        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
+        where = dict(target=preview, frame_seq=frame.seq) if preview else {}
+        await s.emit("computer.safety.started", cmd_id=s.cmd_id, **where)
+        return preview is not None
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if not self._releasing and cmd.verb != "release" and self.frame_ready and not self.frame_ready(frame):
             if assessment:
@@ -467,7 +491,7 @@ class SessionBrain(Brain):
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
-        if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
+        if self._stopping():
             self._not_run(cmd)
             if assessment:
                 assessment.cancel()
@@ -478,27 +502,17 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
-        s.serial += 1
-        s.cmd_id = f"c_{s.serial:012d}"
-        # Where the line will act, so the overlay can fly there while the gate
-        # decides (feedback only: nothing is posted before the gate allows it,
-        # and a denied or stopped line never reaches the client).
-        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
-        cmd_id = s.cmd_id
-        if preview:
-            await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
-        else:
-            await s.emit("computer.safety.started", cmd_id=cmd_id)
+        preview = await self._begin_attempt(cmd, timing, frame)
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
+            cmd_id = timing.extra["cmd_id"]  # an AX recheck has its own attempt
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
                 # takes the overlay back instead of leaving it on that target.
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
-        timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
@@ -607,7 +621,5 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if s.local or frame is None:
             return
-        s.serial += 1
-        s.cmd_id = f"c_{s.serial:012d}"
-        item = dict(cmd_id=s.cmd_id, line="release mouse", seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
+        item = dict(cmd_id=self._next_command(), line="release mouse", seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
         await s.emit("computer.commands", cmds=[item])

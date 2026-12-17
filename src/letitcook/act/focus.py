@@ -13,9 +13,7 @@ app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
 macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
 which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+the main run loop, which the CLI does not run, so it can be stale.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from __future__ import annotations
 import re
 import subprocess
 import time
-from typing import Callable, Protocol
+from typing import Callable
 
 LSAPPINFO = "/usr/bin/lsappinfo"
 OPEN = "/usr/bin/open"
@@ -39,26 +37,9 @@ _BUNDLE = re.compile(r'"CFBundleIdentifier"\s*=\s*"([A-Za-z0-9][A-Za-z0-9.\-]*)"
 _NAME = re.compile(r'"LSDisplayName"\s*=\s*"(.*)"\s*$', re.M)
 
 
-class FrontApp(Protocol):
-    def front_pid(self) -> int | None:
-        """The frontmost app's process id, None if it cannot be read."""
-
-    def activate(self, pid: int) -> bool:
-        """Ask for the app with this pid to come to the front."""
-
-    def open_app(self, pid: int) -> bool:
-        """Fallback: open the app with this pid by its bundle id."""
-
-    def bundle_id(self, pid: int) -> str | None:
-        """The app's bundle id, None if it cannot be read."""
-
-    def app_name(self, pid: int) -> str | None:
-        """The app's display name, None if it cannot be read."""
-
-
 class MacFrontApp:
     def _run(self, *args: str) -> str:
-        return subprocess.run([LSAPPINFO, *args], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
+        return subprocess.run([LSAPPINFO, *args], capture_output=True, text=True, timeout=2, check=True).stdout.strip()
 
     def front_pid(self) -> int | None:
         try:
@@ -70,12 +51,12 @@ class MacFrontApp:
             return None
         return int(m.group(1)) if m else None
 
-    def activate(self, pid: int) -> bool:
+    def activate(self, pid: int, stopping: Callable[[], bool] = lambda: False) -> bool:
         try:
             from AppKit import NSRunningApplication
 
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            return bool(app is not None and app.activateWithOptions_(ACTIVATE_IGNORING_OTHER_APPS))
+            return bool(app is not None and not stopping() and app.activateWithOptions_(ACTIVATE_IGNORING_OTHER_APPS))
         except Exception:
             return False
 
@@ -98,12 +79,12 @@ class MacFrontApp:
         name = "".join(ch for ch in m.group(1) if ch.isprintable())[:60].strip()
         return name or None
 
-    def open_app(self, pid: int) -> bool:
+    def open_app(self, pid: int, stopping: Callable[[], bool] = lambda: False) -> bool:
         """`/usr/bin/open -b <bundle id>`: a fixed argv, no shell. If several
         instances share the bundle id, another may come forward; the caller
         reads the front app back by pid, so that fails closed."""
         bundle = self.bundle_id(pid)
-        if bundle is None:
+        if bundle is None or stopping():
             return False
         try:
             done = subprocess.run([OPEN, "-b", bundle], capture_output=True, text=True, timeout=5, check=False)
@@ -113,11 +94,12 @@ class MacFrontApp:
 
 
 def bring_to_front(
-    front: FrontApp,
+    front: MacFrontApp,
     pid: int,
     timeout_s: float = REFOCUS_TIMEOUT_S,
     poll_s: float = REFOCUS_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """Bring `pid` to the front and wait until it is frontmost. Returns how it
     got there ("already", "activate", "open") only once the frontmost app has
@@ -128,17 +110,14 @@ def bring_to_front(
 
     def read_back() -> bool:
         for _ in range(max(1, round(timeout_s / poll_s))):
+            if stopping():
+                return False
             sleep(poll_s)
             if front.front_pid() == pid:
                 return True
         return False
 
-    if front.activate(pid) and read_back():
-        return "activate"
-    if front.open_app(pid) and read_back():
-        return "open"
+    for name, request in (("activate", front.activate), ("open", front.open_app)):
+        if not stopping() and request(pid, stopping) and read_back():
+            return name
     return None
-
-
-def make_front_app() -> FrontApp | None:
-    return MacFrontApp()
