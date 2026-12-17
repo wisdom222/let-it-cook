@@ -224,6 +224,92 @@ def test_qwen_dispatches_on_arguments_done():
     assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
 
 
+def test_live_heartbeat_skips_decode_but_a_new_layout_always_sends_the_whole_frame(monkeypatch):
+    agent = LiveAgent(None, FakeLiveBackend(), None, None)
+    agent.backend.prefers_crops = True
+    base = Frame(jpeg(320, 160), 320, 160, 1, meta={"region": [10, 10, 320, 160]})
+    _, _, thumb = agent._frame_update(base, None)
+    assert thumb.mode == "L" and thumb.size == (160, 80)
+    current = Frame(base.jpeg, 320, 160, 2, meta=dict(base.meta))
+    with monkeypatch.context() as patch:
+        patch.setattr(Image, "open", lambda *_: pytest.fail("decoded an exact heartbeat"))
+        assert agent._frame_update(current, (base, thumb)) is None
+    for change in ({"display": 2}, {"region": [-5, 10, 320, 160]}, {"windows": 2}, {"scale": 2}):
+        current.meta = base.meta | change
+        sent, note, _ = agent._frame_update(current, (base, thumb))
+        assert sent is current and not note
+
+
+def test_live_retries_a_declined_crop_against_the_last_accepted_screen():
+    async def run():
+        s = Session(Config())
+        backend = FakeLiveBackend()
+        backend.prefers_crops = True
+        agent = LiveAgent(s, backend, None, None)
+        agent.frame_gap = lambda: 0
+        screen = Image.new("RGB", (320, 160))
+        screen.paste("white", (32, 32, 62, 62))
+        buf = BytesIO()
+        screen.save(buf, "JPEG")
+        sends = []
+
+        async def send(frame, note):
+            sends.append((frame.jpeg, frame.meta.get("crop"), note))
+            if len(sends) == 3:
+                raise StopAsyncIteration
+            s.ring.push(Frame(buf.getvalue(), 320, 160, s.clock.now()))
+            return len(sends) == 1
+
+        backend.send_frame = send
+        s.ring.push(Frame(jpeg(320, 160), 320, 160, s.clock.now()))
+        try:
+            async with asyncio.timeout(1):
+                with pytest.raises(StopAsyncIteration):
+                    await agent._frames()
+            assert sends[1] == sends[2] and sends[1][1]
+            assert agent.metrics.frames_sent == 1 and agent.metrics.crops_sent == 0
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_live_waits_for_mac_crop_coordinates_and_drops_frames_across_a_hold(hold):
+    async def run():
+        s = Session(Config())
+        backend = FakeLiveBackend()
+        agent = LiveAgent(s, backend, None, None)
+        sent = []
+
+        async def send(f, note):
+            sent.append((f.seq, f.meta.get("region")))
+            raise StopAsyncIteration
+
+        backend.send_frame = send
+        frame = s.ring.push(Frame(jpeg(160, 80), 160, 80, 1, meta={"client_ts": 1}))
+        task = asyncio.create_task(agent._frames())
+        try:
+            await asyncio.sleep(0)
+            assert not sent and s.ring._waiters
+            if hold:
+                s.ring.set_held(True)
+                s.ring.set_held(False)
+                s.ring.push(Frame(frame.jpeg, 160, 80, 2))
+            else:
+                frame.meta.update(region=[-80, 0, 160, 80], meta_received=True)
+                s.ring.notify()
+            async with asyncio.timeout(1):
+                with pytest.raises(StopAsyncIteration):
+                    await task
+            assert sent == ([(2, None)] if hold else [(1, [-80, 0, 160, 80])])
+        finally:
+            task.cancel()
+            await s.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("limit", "resume", "expected"), [(1, None, "FFFFF"), (2, None, "FCFFC"), (3, None, "FCCFC"), (3, 3, "FCFFC")]
 )

@@ -26,6 +26,8 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
+from ..capture.gate import encode_jpeg
+from ..capture.ring import META_GRACE_S
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -146,26 +148,6 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
         return False
     samples = a[::4]
     return math.sqrt(sum(x * x for x in samples) / len(samples)) / 32768 > threshold
-
-
-def diff_box(
-    prev: Image.Image | None, cur: Image.Image, threshold: int = 24
-) -> tuple[float, tuple[int, int, int, int] | None]:
-    """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
-    if prev is None or prev.size != cur.size:
-        return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
-    d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
-    box = d.getbbox()
-    if box is None:
-        return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
-    full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
-    frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
-    return frac, full
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -389,38 +371,56 @@ class LiveAgent:
             f = ring.visible()
             if f is None:
                 continue
-            if generation != f.generation:
-                generation, prev = f.generation, None  # restart with a full image, never an old crop
-            last_seq = f.seq
+            # The Mac sends crop coordinates just after the JPEG. A crop is
+            # relative to the last accepted image in the same viewport.
+            if "client_ts" in f.meta and not f.meta.get("meta_received"):
+                await ring.wait_for(
+                    lambda g, target=f: not ring.current(target) or (g is target and g.meta.get("meta_received")),
+                    META_GRACE_S,
+                )
+                if not ring.current(f):
+                    continue
+            generation, last_seq = f.generation, f.seq
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+                update = self._frame_update(f, prev)
+            except (OSError, ValueError, Image.DecompressionBombError):
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if update is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
+            send, note, thumb = update
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
+                if send is not f:
+                    self.metrics.crops_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev = f, thumb
 
-    def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
-        x0, y0, x1, y1 = box
-        pad = 24
-        x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
-        x1, y1 = min(img.width, x1 + pad), min(img.height, y1 + pad)
-        buf = BytesIO()
-        img.crop((x0, y0, x1, y1)).save(buf, "JPEG", quality=75)
+    def _frame_update(self, f: Frame, prev: tuple[Frame, Image.Image] | None) -> tuple[Frame, str, Image.Image] | None:
+        """Retain a small grayscale reference, never a full decoded screen between sends."""
+        same = prev and f.layout == prev[0].layout
+        if same and f.jpeg == prev[0].jpeg:
+            return None
+        with Image.open(BytesIO(f.jpeg)) as source:
+            img = source if source.mode == "RGB" else source.convert("RGB")
+            w = 160
+            h = max(1, min(1280, round(img.height * w / img.width)))
+            thumb = img.convert("L").resize((w, h))
+            if not same:
+                return f, "", thumb
+            box = ImageChops.difference(prev[1], thumb).point(lambda v: 255 if v > 24 else 0).getbbox()
+            if box is None:
+                return None
+            x0, y0, x1, y1 = box
+            if not self.backend.prefers_crops or (x1 - x0) * (y1 - y0) / (w * h) >= self.crop_below:
+                return f, "", thumb
+            sx, sy = img.width / w, img.height / h
+            x0, y0 = max(0, int(x0 * sx) - 24), max(0, int(y0 * sy) - 24)
+            x1, y1 = min(img.width, int(x1 * sx) + 25), min(img.height, int(y1 * sy) + 25)
+            jpeg = encode_jpeg(img.crop((x0, y0, x1, y1)), quality=75)
         note = f"Screen update: only the region x={x0} y={y0} w={x1 - x0} h={y1 - y0} of the {img.width}x{img.height} screen changed; this image is that region."
-        return Frame(
-            buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])
-        ), note
+        crop = Frame(jpeg, x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0]))
+        return crop, note, thumb
 
     async def _events(self) -> None:
         async for ev in self.backend.events():

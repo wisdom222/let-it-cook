@@ -196,6 +196,16 @@ A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty ro
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.
 
+The Live comparison now retains the accepted JPEG and a grayscale thumbnail. For a 1280 × 831 screen, the decoded reference holds 16,640 grayscale samples in place of 3,191,040 RGB channel values. This excludes the compressed bytes and transient buffers. A changed capture generation, display, region, scale or window count forces a full update.
+
+Against Freefall 4ddb9ab, 1,008 synthetic inputs (seven sizes, RGB, grayscale and CMYK JPEGs, full and crop backends, including rejected sends) produced matching skip decisions, image bytes, crop bounds and text for unchanged layouts. With crop support, 21 alternating batches of 18 frames after two warm-ups measured the following mean cost per frame, including the initial full image. These are local decode, comparison and crop times. They exclude capture, transport and model work.
+
+| 1280 × 831 sequence | Freefall median / p95 ms | Let it Cook median / p95 ms |
+|---|---:|---:|
+| Random edits | 3.20 / 3.79 | 2.38 / 2.95 |
+| Edits with every fourth frame repeated | 3.65 / 4.27 | 2.30 / 2.62 |
+| Same JPEG throughout | 3.00 / 3.27 | 0.123 / 0.138 |
+
 ### Long Live sessions
 
 A Python 3.12 probe fed 5,000 synthetic turns to the Live event handler. Each turn contained speech start and end, 12 user fragments, a final user transcript, 12 answer fragments and a completed turn. All 140,000 emitted events had the same combined SHA-256 digest before and after the change, including roles, final flags and text.

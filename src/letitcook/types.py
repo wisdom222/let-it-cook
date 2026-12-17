@@ -58,6 +58,10 @@ class Frame:
         return self.width, self.height, self.display, m.get("display"), m.get("scale"), m.get("region")
 
     @property
+    def layout(self):
+        return self.generation, self.viewport, self.meta.get("windows")
+
+    @property
     def changed_rect(self) -> list[int] | None:
         """A heartbeat is []. Missing or invalid bounds cannot rule out a new target."""
         r = self.meta.get("changed_rect")
