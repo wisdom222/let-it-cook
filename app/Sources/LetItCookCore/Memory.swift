@@ -184,7 +184,8 @@ public final class MemoryStore {
 
     private static let privateTerms = try? NSRegularExpression(pattern:
         #"\b(type|paste|dictate|otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer\b"#
-        + #"|do not remember|don['’]t remember|never remember|不要记住|不要記住|别记住|別記住"#
+        + #"|(?:do not|don['’]?t|never) (?:remember|memorize|(?:save|store|record|keep|retain)(?: (?:this|that|it|my|any|in memory)|[.!?。！]?$))"#
+        + #"|(?:不[要用必]|[别別勿]) ?再?(?:[把将將].{0,16}?)?(?:[记記](?:住|下|[录錄]|[忆憶]|[我这這]|$)|保存|存[入到]|[录錄]音)"#
         + #"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|输入|粘贴|听写"#
         + #"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞|輸入|貼上|聽寫"#
         + #"|sk-proj-|github_pat_|ghp_|(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#)

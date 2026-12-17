@@ -337,6 +337,27 @@ extension CompanionTests {
         #expect(MemoryStore(directory: dir).snapshot(scope: "Notes", at: now).preferences == ["Always reply in French"])
     }
 
+    @Test func optOutAppliesBeforeTruncationAndOnReload() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let store = MemoryStore(directory: dir)
+        let requests = ["Dont remember this", "Please don’t save that", "do not store this", "Never record my address",
+                        "我喜欢深色模式，别记下来", "不要记录我的名字", "請別保存到記憶", "请别把这句话记住", "不要 記錄", "别存入记忆",
+                        "我叫小顾，do not remember我", "这个 don't save!"]
+        for text in requests {
+            try store.record(task: String(repeating: "x", count: 201) + " " + text)
+            #expect(throws: MemoryError.invalidPreference) { try store.addPreference(text) }
+        }
+        #expect(store.contents.isEmpty)
+        var legacy = MemoryStore.Contents()
+        legacy.tasks = requests.map { .init(text: $0, at: Date()) }
+        try store.save(legacy)
+        #expect(store.load().isEmpty)
+        for text in ["Save this document", "Don't open Mail", "不要打开备忘录", "帮我记录这句话"] {
+            #expect(!MemoryStore.isPrivate(text))
+        }
+    }
+
     @Test func secretsAndDictatedTextNeverBecomePreferences() throws {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }

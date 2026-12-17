@@ -40,6 +40,18 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var landed: Bool { state == "done" }
     static let privateTitle = "Private request"
     var canReplay: Bool { title != Self.privateTitle && !title.isEmpty }
+
+    /// A later status update cannot undo an earlier decision to hide this run.
+    mutating func setDetails(_ name: String, _ details: [String]?) {
+        if title == Self.privateTitle || name == Self.privateTitle || MemoryStore.isPrivate(name) {
+            title = Self.privateTitle
+            notes = []
+            routine = nil
+        } else {
+            title = name
+            if let details { notes = details.filter { !MemoryStore.isPrivate($0) } }
+        }
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -59,24 +71,22 @@ enum TaskBook {
 
     /// Applies a task update; a task first seen gets a new record (fresh
     /// UUID, start time and mode) even when an older run had the same task id.
-    static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
+    @discardableResult
+    static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) -> Bool {
         let key = run(session: session, task: t.task_id)
-        let hidden = MemoryStore.isPrivate(t.title)
-        let title = hidden ? TaskRecord.privateTitle : t.title
-        let notes = hidden ? [] : t.notes?.filter { !MemoryStore.isPrivate($0) }
-        if let i = tasks.firstIndex(where: { $0.run == key }) {
-            tasks[i].state = t.state
-            tasks[i].title = title
-            if let notes { tasks[i].notes = notes }
-            if hidden || t.state != "done" { tasks[i].routine = nil }
-            if t.state == "active" || t.state == "queued" { tasks[i].ended = nil }
-            if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
-        } else {
-            let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
-            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: notes ?? []), at: 0)
+        let existing = tasks.firstIndex { $0.run == key }
+        if existing == nil {
+            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: "", state: t.state, started: now, mode: mode), at: 0)
         }
+        let i = existing ?? 0
+        tasks[i].state = t.state
+        tasks[i].setDetails(t.title, t.notes)
+        if t.state != "done" { tasks[i].routine = nil }
+        if t.state == "active" || t.state == "queued" { tasks[i].ended = nil }
+        if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
+        let visible = tasks[i].canReplay
         tasks = retainingHistory(tasks, session: session)
+        return visible
     }
 
     /// The only variable we infer is one search term. The model cannot add
@@ -1452,14 +1462,14 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         discardMemoryCard()
-        TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
-        if suggestRoutines, forcedMode == nil, session?.supportsRoutines == true,
+        let visible = TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if visible, suggestRoutines, forcedMode == nil, session?.supportsRoutines == true,
            let i = tasks.firstIndex(where: { $0.run == TaskBook.run(session: brainSession, task: t.task_id) }) {
             if t.startedByUser || t.state == "stopped" { tasks[i].routineTarget = sharedApp }
             if let plan = TaskBook.reviewedPlan(t, target: sharedApp, mode: effectiveMode) { tasks[i].routine = plan }
         }
         // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
+        if visible, MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
@@ -1556,7 +1566,9 @@ final class HistoryStore {
 
     func load() -> [TaskRecord] {
         guard let url, let data = PrivateRecords.read(url, limit: limit) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: data)) ?? []
+        guard var rows = try? JSONDecoder().decode([TaskRecord].self, from: data) else { return [] }
+        for i in rows.indices { rows[i].setDetails(rows[i].title, rows[i].notes) }
+        return rows
     }
 
     /// The app submits snapshots on the main thread. Keep only the latest

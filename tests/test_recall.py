@@ -57,6 +57,32 @@ def test_spacing_cannot_turn_a_private_request_into_personal_memory(text):
     assert Recall(dict(preferences=[text], tasks=[])).preferences == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dont remember this",
+        "Please don’t save that",
+        "do not store this",
+        "Never record my address",
+        "我喜欢深色模式，别记下来",
+        "不要记录我的名字",
+        "請別保存到記憶",
+        "请别把这句话记住",
+        "不要 記錄",
+        "别存入记忆",
+        "我叫小顾，do not remember我",
+        "这个 don't save!",
+    ],
+)
+def test_memory_opt_out_blocks_storage_and_access_to_earlier_turns(text):
+    from letitcook.redact import retainable
+
+    assert not retainable(text)
+    memory = Recall(dict(preferences=["Reply in French", text], tasks=[text]))
+    assert memory.preferences == ["Reply in French"] and not memory.task_terms
+    assert memory.select(text, [("Open Notes", "done", True)]) == ("", [])
+
+
 def test_private_turns_and_external_requests_cannot_enter_structured_recall():
     from types import SimpleNamespace
 
@@ -69,6 +95,9 @@ def test_private_turns_and_external_requests_cannot_enter_structured_recall():
             s.remember(SimpleNamespace(id="user", title="other"), "here is a password")
             s.remember(SimpleNamespace(id="user", title="日历"), "完成")
             assert s.history == [("日历", "完成", True)]
+            s.memory = "legacy preferences"
+            assert not s.recall("不要记录我的名字", guide=False)
+            assert s.recall("日历", guide=False)
 
     asyncio.run(run())
 
@@ -373,7 +402,9 @@ def test_guide_follows_up_without_leaking_other_topics_or_crossing_modes():
             for query in ["and then?", "然后呢？", "下一步呢", "what's next?"]:
                 assert "Type in the field" in hints(query)
                 assert "Calendar" not in hints(query)
-            record("Don't remember this request")
+            for request in ["Don't remember this request", "别记下来", "Please don't save this"]:
+                record(request)
+                assert not hints("and then?") and not hints("again") and len(session.history) == 2
             record("Secret", "not for later")
             record("Follow this", "Your password is private")
             record("App-generated task", key="other")

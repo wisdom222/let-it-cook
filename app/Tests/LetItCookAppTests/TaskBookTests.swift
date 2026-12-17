@@ -345,6 +345,23 @@ private func step(_ id: String, _ line: String) -> Step {
                    started: Date(timeIntervalSince1970: 100), mode: "background")
     }
 
+    @Test func optedOutTitlesAndNotesStayHiddenAcrossUpdatesAndReload() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = HistoryStore(url: file)
+        var rows = [row("1"), row("2")]
+        rows[0].title = "不要记录这段话"
+        rows[0].notes = ["private phrase"]
+        rows[1].notes = ["public", "don't save this"]
+        #expect(store.save(rows, session: "s"))
+        rows = store.load()
+        #expect(!rows[0].canReplay && rows[0].notes.isEmpty)
+        #expect(rows[1].notes == ["public"])
+        var event = TaskUpdated(taskID: "1", state: "done", title: "replacement")
+        event.notes = ["private phrase"]
+        #expect(!TaskBook.update(event, session: "s", mode: "background", in: &rows))
+        #expect(!rows[0].canReplay && rows[0].notes.isEmpty)
+    }
+
     @Test func burstsSaveTheLatestClockAndClearWins() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = HistoryStore(url: file)

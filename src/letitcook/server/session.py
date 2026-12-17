@@ -30,7 +30,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
-from ..redact import error_text, redact, retainable
+from ..redact import error_text, private_text, redact, retainable
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
@@ -1088,6 +1088,8 @@ class Session:
                     if earlier and any(row is selected for selected in earlier):
                         self._turn_until = min(self._turn_until, until)
                         self._memory_until = min(self._memory_until, end)
+        elif context and query and private_text(unicodedata.normalize("NFKC", query)):
+            return []  # legacy memory.set text
         hints = [memory_hint(context)] if context else []
         if earlier:
             hints.append(history_hint(earlier))
