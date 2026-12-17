@@ -267,6 +267,21 @@ The Swift comparison uses the frame history and element ordering from [Freefall 
 
 Frame batches contain 20,000 fixed-geometry frames, with one small update for every two heartbeats and 64 entries retained. Table batches cycle through eight synthetic trees with overlapping positions, transient layers and disabled controls. Across 972 input and limit combinations the two versions returned identical ordered rows, numbers, references and truncation flags. Let it Cook sorts keys and copies only the selected entries. Table reuse also requires the same live controls, snapshots and truncation status. The executor reads the selected control again before acting.
 
+### Reading real Mac controls
+
+The release clients for Freefall 4ddb9ab, [Let it Cook be6e9e3](https://github.com/wisdom222/let-it-cook/commit/be6e9e3642721bb983326239925acd73380dc08c) and the revised client read the same local test windows through Accessibility. The first three cases used FixtureApp. The fourth used an AppKit window with 120 synthetic controls, including five password fields. Each block discarded two warm-ups and timed 32 reads. Three rounds rotated the order and repeated it in reverse, for 192 reads per build per window. The table gives median / p95 milliseconds to produce the numbered table.
+
+| Window | Rows | Freefall | Earlier Let it Cook | Batched attributes |
+|---|---:|---:|---:|---:|
+| Search | 11 | 12.37 / 15.62 | 8.91 / 15.40 | 7.10 / 14.24 |
+| Open menu | 13 | 13.52 / 22.68 | 12.31 / 21.50 | 5.98 / 10.36 |
+| Open popover | 14 | 14.23 / 25.33 | 12.29 / 19.52 | 6.39 / 13.71 |
+| Mixed controls | 116 | 70.33 / 108.18 | 45.01 / 72.87 | 22.11 / 31.72 |
+
+All 2,304 tables matched in content and order within each window. The separate check of every listed control against a fresh snapshot found no mismatches in 88,704 comparisons. The fixtures stayed still, and no clicks, screen capture, audio or planning were timed. Apps with slower Accessibility implementations and changing content can behave differently.
+
+We also repeated the spoken “maple” search described above in the small FixtureApp window with debug clients. We ran four blocks of 24 searches in A–B–B–A order, then four in B–A–A–B order. Both the earlier and batched clients returned the right result 96/96 times. From clip submission to task completion, median / p95 changed from 203.5 / 430 to 211 / 349 ms. From the field write to the button press it changed from 101 / 157 to 101.5 / 173 ms. The faster table reads did not translate to a faster median for that request.
+
 ### Text safety checks
 
 The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/clients/brain/gate/tests/fixtures/gate_cases.json) yielded 37,274 distinct strings across texts, probes and fuzz cases. Two checks were compared using the same Mac deny patterns in both implementations. First examine alternate spellings for a deny, then check remaining strings for an encoded letter or digit that calls for confirmation. Both versions denied 11,566 and flagged another 129. The older normalization at 9f629e4 denied 10,813. No fixture command was executed.

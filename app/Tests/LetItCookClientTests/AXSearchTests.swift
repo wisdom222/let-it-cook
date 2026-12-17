@@ -1,10 +1,98 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
 @Suite struct AXSearchTests {
+    private let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: -100, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+
+    func layout(_ role: String, _ subrole: String? = nil, x: Double = -40) -> AXNode.Attributes {
+        var p = CGPoint(x: x, y: 20), s = CGSize(width: 64, height: 10)
+        var attrs: AXNode.Attributes = [kAXRoleAttribute: role as NSString, kAXEnabledAttribute: false as NSNumber,
+                                      kAXPositionAttribute: AXValueCreate(.cgPoint, &p)!, kAXSizeAttribute: AXValueCreate(.cgSize, &s)!]
+        attrs[kAXSubroleAttribute] = subrole as NSString?
+        return attrs
+    }
+
+    @Test func aSuccessfulAXBatchCanStillContainErrors() {
+        let names = [kAXRoleAttribute, kAXSubroleAttribute]
+        let role = "AXTextField" as NSString
+        #expect(AXNode.checked(names, [role]) == nil)
+        #expect(AXNode.checked(names, [role, NSNull()])?.count == 1)
+        for var error in [AXError.noValue, .attributeUnsupported, .cannotComplete, .invalidUIElement, .apiDisabled, .failure] {
+            let result = AXNode.checked(names, [role, AXValueCreate(.axError, &error)!])
+            if error == .noValue || error == .attributeUnsupported {
+                #expect(result?.count == 1 && result?[kAXRoleAttribute] as? String == "AXTextField")
+            } else { #expect(result == nil) }
+        }
+    }
+
+    @Test func secureAndUnknownRolesNeverRequestNamesValuesOrChildren() {
+        for (info, failed) in [(layout("AXSecureTextField"), false), (layout("AXTextField", "AXSecureTextField"), false),
+                               (layout(""), true), ([kAXRoleAttribute: "AXTextField" as NSString, kAXSubroleAttribute: 2 as NSNumber], true)] {
+            var calls = [[String]](), incomplete = false
+            let result = ElementReader.Control({ keys in calls.append(keys); return info }, mapping: map, incomplete: { incomplete = true })
+            #expect(result == nil && incomplete == failed)
+            #expect(calls == [ElementReader.Control.layout])
+            #expect(Set(calls[0]).isDisjoint(with: [kAXChildrenAttribute, kAXValueAttribute, kAXTitleAttribute]))
+        }
+    }
+
+    @Test func aRoleChangeOrAnIncompleteReadCannotExposeTheOtherControl() {
+        let ordinary = layout("AXTextField")
+        for next: AXNode.Attributes? in [nil, layout("AXTextField", "AXSecureTextField"), layout("AXButton")] {
+            var incomplete = false
+            let result = ElementReader.Control({ $0 == ElementReader.Control.layout ? ordinary : next },
+                                               mapping: map, incomplete: { incomplete = true })
+            #expect(result == nil && incomplete)
+        }
+    }
+
+    @Test func anOffscreenGroupStillLetsUsReachVisibleChildrenWithoutReadingItsValue() throws {
+        let info = layout("AXGroup", x: 50), child = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
+        var requested = [String]()
+        let group = try #require(ElementReader.Control({ keys in
+            requested = keys
+            var fields = info
+            if keys.contains(kAXChildrenAttribute) { fields[kAXChildrenAttribute] = [child.element] as NSArray }
+            return fields
+        }, mapping: map))
+        #expect(group.box == nil && group.children.count == 1)
+        #expect(!requested.contains(kAXValueAttribute) && !requested.contains(kAXHelpAttribute))
+    }
+
+    @Test func malformedAndNonfiniteBoundsDoNotProduceAFrame() {
+        let info = layout("AXButton")
+        #expect(AXNode.rect(info[kAXSizeAttribute], info[kAXPositionAttribute]) == nil)
+        #expect(AXNode.rect(nil, info[kAXSizeAttribute]) == nil)
+        #expect(AXNode.rect(layout("AXButton", x: .nan)[kAXPositionAttribute], info[kAXSizeAttribute]) == nil)
+    }
+
+    @Test func onlyTheVisibleTableRequestsAValueAndARecheckDoesNotWalkDescendants() throws {
+        for x in [-40.0, 10] {
+            let info = layout("AXTextField", "AXSearchField", x: x)
+            for mapping in [map, nil] {
+                var calls = [[String]]()
+                let item = try #require(ElementReader.Control({ keys in
+                    calls.append(keys)
+                    var fields = info
+                    if keys.contains(kAXIdentifierAttribute) { fields[kAXIdentifierAttribute] = "search" as NSString }
+                    if keys.contains(kAXValueAttribute) { fields[kAXValueAttribute] = 42 as NSNumber }
+                    return fields
+                }, mapping: mapping))
+                let listed = x < 0 && mapping != nil
+                #expect(item.reportedRole == "AXSearchField" && !item.enabled)
+                #expect(item.value == (listed ? "42" : "") && (item.box != nil) == listed)
+                #expect(calls.count == 2 && !calls[1].contains(kAXChildrenAttribute))
+                #expect(calls[1].contains(kAXValueAttribute) == listed)
+                let snap = item.snapshot(try #require(item.frame), pid: 42)
+                if mapping == nil || listed { #expect(snap.name == "\u{1F}\u{1F}\u{1F}search") }
+            }
+        }
+    }
+
     @Test func sharingIndicatorRequiresTheNonmodalTitleBarPanel() {
         let window = CGRect(x: -840, y: 30, width: 420, height: 368)
         let panel = CGRect(x: -830, y: 34, width: 66, height: 20)

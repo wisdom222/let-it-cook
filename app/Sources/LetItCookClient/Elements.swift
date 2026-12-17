@@ -11,28 +11,71 @@ public enum ElementReader {
     /// Roles the model acts on directly (listed first).
     static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
 
-    private static func snapshot(_ n: AXNode, _ role: String, _ f: CGRect, _ names: String?...) -> ElementSnapshot {
-        ElementSnapshot(role: role, name: names.map { $0 ?? "" }.joined(separator: "\u{1F}"),
-                        frame: [f.minX, f.minY, f.width, f.height], enabled: n.enabled, pid: n.pid)
+    /// One reading, never stored on the live AX handle. Only a non-secure
+    /// element with a known role may be asked for labels or traversed.
+    struct Control {
+        static let layout = AXNode.roleKeys + [kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute]
+        static let names = AXNode.labels + [kAXIdentifierAttribute, "AXPlaceholderValue"]
+        static let content = names + [kAXHelpAttribute, kAXValueAttribute]
+        let role, subrole, title, label, id, placeholder, help, value: String
+        let frame: CGRect?
+        let enabled: Bool
+        let box: (x: Int, y: Int, w: Int, h: Int)?
+        let children: [AXNode]
+
+        init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil, incomplete: () -> Void = {}) {
+            guard let layout = read(Self.layout), let kind = AXNode.kind(layout),
+                  layout[kAXEnabledAttribute] == nil || layout[kAXEnabledAttribute] is Bool else {
+                incomplete()
+                return nil
+            }
+            (role, subrole) = kind
+            guard !AXSearch.isSecure(role: role, subrole: subrole) else { return nil }
+            frame = AXNode.rect(layout[kAXPositionAttribute], layout[kAXSizeAttribute])
+            enabled = layout[kAXEnabledAttribute] as? Bool ?? true
+            if let m = mapping, AXSearch.roles.contains(role), let f = frame, f.width > 1, f.height > 1,
+               let a = m.toShot(f.minX, f.minY),
+               let b = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5), min(f.maxY, m.display.y + m.display.heightPt - 0.5)) {
+                box = (a.x, a.y, max(1, b.x - a.x), max(1, b.y - a.y))
+            } else { box = nil }
+            // A pre-action check needs only the name. Off-screen containers
+            // can contribute a label to their children, never their value.
+            var keys = mapping == nil ? Self.names : box == nil ? AXNode.labels : Self.content
+            if mapping != nil && !AXNode.textRoles.contains(role) { keys.append(kAXChildrenAttribute) }
+            guard let fields = read(keys), let current = AXNode.kind(fields), current == kind else { incomplete(); return nil }
+            func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
+            title = text(kAXTitleAttribute)
+            label = text(kAXDescriptionAttribute)
+            id = text(kAXIdentifierAttribute)
+            placeholder = text("AXPlaceholderValue")
+            help = String(text(kAXHelpAttribute).prefix(ElementContext.nameLimit))
+            value = String(text(kAXValueAttribute).prefix(120))
+            children = (fields[kAXChildrenAttribute] as? [AXUIElement])?.map(AXNode.init) ?? []
+        }
+
+        var reportedRole: String { AXSearch.reportedRole(role: role, subrole: subrole) }
+
+        func snapshot(_ f: CGRect, pid: pid_t) -> ElementSnapshot {
+            ElementSnapshot(role: reportedRole, name: [title, label, placeholder, id].joined(separator: "\u{1F}"),
+                            frame: [f.minX, f.minY, f.width, f.height], enabled: enabled, pid: pid)
+        }
     }
 
     /// The executor always takes a fresh reading, including the field's current subrole.
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
-        let role = n.role, subrole = n.subrole
-        guard !role.isEmpty, !AXSearch.isSecure(role: role, subrole: subrole), let f = n.frame else { return nil }
-        return snapshot(n, AXSearch.reportedRole(role: role, subrole: subrole), f,
-                        n.title, n.label, n.string("AXPlaceholderValue"), n.identifier)
+        guard let control = Control(n.read), let f = control.frame else { return nil }
+        return control.snapshot(f, pid: n.pid)
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, entries) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000) { node, info, f in
-            let snap = snapshot(node, info.role, f, info.title, info.label, info.placeholder, info.id)
+        let (_, entries, incomplete) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000) { node, info, control, f in
+            let snap = control.snapshot(f, pid: node.pid)
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
-        return (numbered, cut || entries.count >= limit * 3)
+        return (numbered, cut || incomplete)
     }
 }

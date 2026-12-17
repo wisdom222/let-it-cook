@@ -695,14 +695,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         guard pe == .success else { return AXRead(pe, nil) }
         let se = AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s)
         guard se == .success else { return AXRead(se, nil) }
-        guard let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else {
-            return .failed(.illegalArgument)
-        }
-        var point = CGPoint.zero, size = CGSize.zero
-        guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else {
-            return .failed(.illegalArgument)
-        }
-        return .value(CGRect(origin: point, size: size))
+        guard let frame = AXNode.rect(p, s) else { return .failed(.illegalArgument) }
+        return .value(frame)
     }
 
     // MARK: - The scan (best effort)

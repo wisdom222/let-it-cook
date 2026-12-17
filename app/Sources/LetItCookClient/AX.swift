@@ -18,10 +18,55 @@ public struct AXNode: CustomStringConvertible {
     }
 
     public func string(_ name: String) -> String? {
-        guard let v = attr(name) else { return nil }
-        if let s = v as? String { return s }
-        if let n = v as? NSNumber { return n.stringValue }
-        return nil
+        Self.text(attr(name))
+    }
+
+    static func text(_ value: CFTypeRef?) -> String? {
+        value as? String ?? (value as? NSNumber)?.stringValue
+    }
+
+    typealias Attributes = [String: AnyObject]
+    static let roleKeys = [kAXRoleAttribute, kAXSubroleAttribute]
+    static let labels = roleKeys + [kAXTitleAttribute, kAXDescriptionAttribute]
+
+    static func kind(_ fields: Attributes) -> (role: String, subrole: String)? {
+        guard let role = fields[kAXRoleAttribute] as? String, !role.isEmpty,
+              fields[kAXSubroleAttribute] == nil || fields[kAXSubroleAttribute] is String else { return nil }
+        return (role, fields[kAXSubroleAttribute] as? String ?? "")
+    }
+
+    /// Ignore only absent attributes. Any other per-slot failure invalidates
+    /// the read, even when macOS reports success for the whole batch.
+    static func checked(_ names: [String], _ items: [AnyObject]) -> Attributes? {
+        guard items.count == names.count else { return nil }
+        var values = Attributes(minimumCapacity: names.count)
+        for (key, value) in zip(names, items) {
+            if value is NSNull { continue }
+            if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError {
+                var error = AXError.success
+                guard AXValueGetValue(value as! AXValue, .axError, &error), error == .noValue || error == .attributeUnsupported else { return nil }
+            } else {
+                values[key] = value
+            }
+        }
+        return values
+    }
+
+    func read(_ names: [String]) -> Attributes? {
+        var raw: CFArray?
+        let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw)
+        if error == .notImplemented {
+            var values = Attributes()
+            for name in names {
+                var value: CFTypeRef?
+                let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+                guard status == .success || status == .noValue || status == .attributeUnsupported else { return nil }
+                if status == .success { values[name] = value }
+            }
+            return values
+        }
+        guard error == .success, let values = raw as? [AnyObject] else { return nil }
+        return Self.checked(names, values)
     }
 
     public var role: String { string(kAXRoleAttribute) ?? "" }
@@ -66,12 +111,14 @@ public struct AXNode: CustomStringConvertible {
 
     /// Frame in Quartz global points (top-left origin).
     public var frame: CGRect? {
-        guard let p = attr(kAXPositionAttribute), let s = attr(kAXSizeAttribute) else { return nil }
-        var point = CGPoint.zero
-        var size = CGSize.zero
-        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        AXValueGetValue(p as! AXValue, .cgPoint, &point)
-        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        Self.rect(attr(kAXPositionAttribute), attr(kAXSizeAttribute))
+    }
+
+    static func rect(_ p: CFTypeRef?, _ s: CFTypeRef?) -> CGRect? {
+        var point = CGPoint.zero, size = CGSize.zero
+        guard let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size),
+              point.x.isFinite, point.y.isFinite, size.width.isFinite, size.height.isFinite else { return nil }
         return CGRect(origin: point, size: size)
     }
 
@@ -163,12 +210,12 @@ public struct AXNode: CustomStringConvertible {
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
     public var summary: [String: String] {
-        let role = self.role
-        var d = ["role": role]
-        d["title"] = title.nilIfEmpty
-        d["id"] = identifier.nilIfEmpty
-        d["label"] = label.nilIfEmpty
-        if !AXSearch.isSecure(role: role, subrole: subrole), let v = value?.nilIfEmpty { d["value"] = String(v.prefix(200)) }
+        guard let fields = read(Self.labels + [kAXIdentifierAttribute]), let kind = Self.kind(fields) else { return [:] }
+        var d = ["role": kind.role]
+        d["title"] = Self.text(fields[kAXTitleAttribute])?.nilIfEmpty
+        d["id"] = Self.text(fields[kAXIdentifierAttribute])?.nilIfEmpty
+        d["label"] = Self.text(fields[kAXDescriptionAttribute])?.nilIfEmpty
+        if !AXSearch.isSecure(role: kind.role, subrole: kind.subrole), let v = value?.nilIfEmpty { d["value"] = String(v.prefix(200)) }
         return d
     }
 

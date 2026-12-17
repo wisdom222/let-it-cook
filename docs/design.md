@@ -15,6 +15,8 @@ Selection questions and source lookup have their own paths. A selection requires
 
 The input queue checks for a stop between drag steps, key presses and text chunks, and again before an Accessibility edit, press or app launch. A change of display or crop also interrupts a running action tied to a point or control. Cleanup releases keys and returns a drag to its starting point before lifting the button. An action already handed to macOS can still take effect. Check the target app before repeating an interrupted action.
 
+The Mac reads a control’s role, bounds and enabled state together. A password field ends the walk down that branch. A second read checks the role again and requests values only for eligible controls inside the frame. A failed attribute read or a cut-off walk can hide a duplicate name, so direct matching skips incomplete lists. Before acting, the client reads the control again without requesting its value or descendants. A reviewed search also checks the exact field value immediately before pressing the button.
+
 A still display can stop delivering idle frames. After a full heartbeat of silence, the client requests one fresh image from ScreenCaptureKit. In Private mode it can also request an image immediately after a verified write to a numbered field. A queued older frame cannot cancel that refresh. A newer complete frame wins and triggers an Accessibility read even if the change was too small for the pixel grid. Both paths keep the stream’s filter, crop, process binding and password masking. Changing the crop or filter, suspending the stream or stopping capture invalidates the pending image.
 
 ## Short speech on a Mac
