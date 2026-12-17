@@ -211,6 +211,21 @@ import Testing
         #expect(m.verdict(.app(7)) == .mask([CGRect(x: 1, y: 1, width: 5, height: 5)]))  // never another app's fields
     }
 
+    @Test func aDisplayMoveWaitsForPasswordBoundsFromTheNewDisplay() {
+        let (m, box) = mask { _ in .none }
+        let scope = SecureFieldMask.Scope.app(42)
+        _ = m.verdict(scope)
+        box.t = 0.1
+        #expect(m.verdict(scope, afterMove: 0.1) == .hold(.movingDisplay))
+        box.queued.removeFirst()()  // a late answer from the previous display
+        box.t = 0.2
+        #expect(m.verdict(scope, afterMove: 0.1) == .hold(.movingDisplay))
+        m.scan = { _ in .init(rects: [Self.secureField]) }
+        box.queued.removeFirst()()
+        #expect(m.verdict(scope, afterMove: 0.1) == .mask([Self.secureField]))
+        #expect(box.queued.isEmpty)
+    }
+
     @Test func wholeScreenAsksSystemWideFocusEvenWithoutAFrontApp() {
         // A password prompt in a non-activating panel: the front app is unknown
         // or another one, but the system-wide focus is that prompt.

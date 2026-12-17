@@ -28,7 +28,8 @@ import Testing
         return (s, overlay)
     }
 
-    @MainActor @Test func holdCancelsQueuedInputAndRejectsLateCommandsAfterResume() async throws {
+    @MainActor @Test(arguments: [SecureFieldMask.Hold.noBounds, .movingDisplay])
+    func holdCancelsQueuedInputAndRejectsLateCommandsAfterResume(_ reason: SecureFieldMask.Hold) async throws {
         let (s, _) = session()
         let mapping = try #require(s.latest)
         s.lastFrameSeq = 1
@@ -41,7 +42,7 @@ import Testing
         }
         s.queue = [line("waiting", 1, "wait 20"), line("queued", 1)]
         s.pump()
-        s.heldFrames(.noBounds, since: 0)
+        s.heldFrames(reason, since: 0)
         #expect(!s.inputUnfinished && s.tables.latest == nil && s.pendingElements == nil)
         #expect(s.latest == nil && s.history.entries.isEmpty && !s.acceptsFrame(2))
         s.heldFrames(nil, since: 0)

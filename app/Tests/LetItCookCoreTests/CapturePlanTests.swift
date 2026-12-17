@@ -97,6 +97,29 @@ import Testing
         #expect(CaptureSource.cropRegion(windows: [(x: 5000, y: 5000, w: 300, h: 300)], display: d) == nil)
     }
 
+    @Test func privateCaptureFollowsOnlyAUniqueDisplayContainingEveryNormalWindow() {
+        let main = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2)
+        let left = DisplayGeometry(id: 2, x: -1920, y: -300, widthPt: 1920, heightPt: 1080, scale: 1)
+        let a = (x: -1800.5, y: -260.25, w: 500.5, h: 200.25)
+        let b = (x: -200.0, y: 120.0, w: 200.0, h: 200.0)
+        let c = (x: 100.0, y: 100.0, w: 200.0, h: 100.0)
+        let split = (x: -50.0, y: 40.0, w: 80.0, h: 90.0)
+        let tiny = (x: 200.0, y: 80.0, w: 4.0, h: 4.0)
+        let displays = [main, left]
+        #expect(CaptureSource.singleDisplay(windows: [a, b, tiny], displays: displays) == left)
+        #expect(CaptureSource.singleDisplay(windows: [a, c], displays: displays) == nil)
+        #expect(CaptureSource.singleDisplay(windows: [split], displays: displays) == nil)
+        #expect(CaptureSource.singleDisplay(windows: [], displays: displays) == nil)
+        #expect(CaptureSource.singleDisplay(windows: [tiny], displays: displays) == nil)
+        var mirror = left
+        mirror.id = 3
+        #expect(CaptureSource.singleDisplay(windows: [a], displays: displays + [mirror]) == nil)
+        #expect(CaptureSource.cropRegion(windows: [a, b, c], display: main) == CaptureSource.cropRegion(windows: [c], display: main))
+        #expect(CaptureSource.cropRegion(windows: [a, b], display: main) == nil)
+        #expect(CaptureSource.cropRegion(windows: [a], display: left) ==
+            DisplayGeometry(id: 2, x: -1809, y: -269, widthPt: 517, heightPt: 217, scale: 1))
+    }
+
     /// Two windows 100 pt apart, inside a padded crop: presses in the gap or
     /// in the padding are refused; presses on a window pass.
     @Test func offWindowFindsGapAndPaddingPoints() {

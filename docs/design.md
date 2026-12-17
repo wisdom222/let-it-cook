@@ -29,6 +29,8 @@ Guide favors controls in open menus, popovers and dialogs when elements overlap.
 
 A still display can stop delivering idle frames. After a full heartbeat of silence, the client requests one fresh image from ScreenCaptureKit. In Private mode it can also request an image immediately after a verified write to a numbered field. A queued older frame cannot cancel that refresh. A newer complete frame wins and triggers an Accessibility read even if the change was too small for the pixel grid. Both paths keep the stream’s filter, crop, process binding and password masking. Changing the crop or filter, suspending the stream or stopping capture invalidates the pending image.
 
+Private capture reuses the window rectangles from masking to notice a move before encoding a partial view. If every normal window moves onto one other display, the Mac suspends input and updates both the process filter and the crop. A failed switch remains paused, even if the app moves back. Recovery requires the same process and start time, a fresh password scan and a new frame. A split or mirrored arrangement cannot select a new display.
+
 ## Short speech on a Mac
 
 [Local speech](../src/letitcook/audio/local_speech.py) reuses the bundled ONNX Runtime, NumPy and filter bank front end. The optional [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) model by Alibaba (iic, FunAudioLLM) uses the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). The k2-fsa conversion is pinned to one revision. Both files are checked by SHA-256 during installation. No speech weights ship in the app.

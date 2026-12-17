@@ -205,6 +205,17 @@ A Mac client sent “Click the Search button” as soon as it sent each frame, b
 
 All 96 requests arrived in that gap. The earlier service requested a planner 48 times. The revised one completed all 48 requests with one native button acknowledgement each, with median latency of 22.5 ms and p95 of 35 ms from sending text to task completion. A separate 12-request trial without warm-up completed 11 actions. It stopped once when the first press changed the result label. A task can wait up to 120 ms for a pending control list, then requires the same table and layout. These trials measure direct execution during a timing conflict. They exclude transcription and cannot measure what a planner would have accomplished.
 
+### Following the shared window
+
+On a Mac with one active display, the same FixtureApp window moved 80 points horizontally and 60 vertically, then back. Each version ran 12 moves twice, in alternating order with delays of 50 to 1,320 ms between receiving a correct frame and moving again. The timer measured from the Accessibility move to a frame with the correct new crop. The old-frame column counts all intervening frames with the previous crop.
+
+| Private capture | Correct crops | Median ms | p95 ms | Old frames |
+|---|---:|---:|---:|---:|
+| [Periodic checks](https://github.com/wisdom222/let-it-cook/commit/b3496e6) | 24/24 | 652 | 1,005 | 20 |
+| Check the mask’s window list before encoding | 24/24 | 193.5 | 323 | 0 |
+
+Separate tests simulated switching between 1× and 2× displays, including identical output dimensions, a failed update, a move back, and late pixels and password scans. Physical multi-display behavior still needs a second monitor.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.

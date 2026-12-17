@@ -67,28 +67,40 @@ public enum CaptureSource: String, Equatable, Sendable {
         windows.contains { $0.pid == pid && $0.onScreen && $0.layer == 0 }
     }
 
-    /// The crop around the target's windows (the same windows the mask
-    /// keeps): their bounding box grown by `pad` points, rounded outward and
-    /// clipped to the display. Nil without a window on this display. The
-    /// result is a display-like geometry, so `Mapping` maps it unchanged.
-    public static func cropRegion(windows: [(x: Double, y: Double, w: Double, h: Double)], display d: DisplayGeometry,
-                                  pad: Double = 8) -> DisplayGeometry? {
-        var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
+    public typealias Bounds = (x: Double, y: Double, w: Double, h: Double)
+
+    private static func extent(_ windows: [Bounds], within display: DisplayGeometry? = nil) -> CGRect {
+        var box = CGRect.null
         for r in windows where r.w >= 8 && r.h >= 8 {
-            x0 = min(x0, r.x); y0 = min(y0, r.y); x1 = max(x1, r.x + r.w); y1 = max(y1, r.y + r.h)
+            let rect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+            let visible = display.map { rect.intersection($0.bounds) } ?? rect
+            if !visible.isEmpty { box = box.union(visible) }
         }
-        guard x1 > x0, y1 > y0 else { return nil }
-        let cx0 = max(d.x, (x0 - pad).rounded(.down)), cy0 = max(d.y, (y0 - pad).rounded(.down))
-        let cx1 = min(d.x + d.widthPt, (x1 + pad).rounded(.up)), cy1 = min(d.y + d.heightPt, (y1 + pad).rounded(.up))
-        guard cx1 - cx0 >= 16, cy1 - cy0 >= 16 else { return nil }
-        return DisplayGeometry(id: d.id, x: cx0, y: cy0, widthPt: cx1 - cx0, heightPt: cy1 - cy0, scale: d.scale)
+        return box
+    }
+
+    /// A split, straddling, hidden or mirrored app has no unique destination.
+    public static func singleDisplay(windows: [Bounds], displays: [DisplayGeometry]) -> DisplayGeometry? {
+        let box = extent(windows)
+        guard !box.isEmpty else { return nil }
+        let matches = displays.filter { $0.bounds.contains(box) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// Clip each window first so a window on another display cannot expand the capture.
+    public static func cropRegion(windows: [Bounds], display d: DisplayGeometry, pad: Double = 8) -> DisplayGeometry? {
+        let box = extent(windows, within: d)
+        guard !box.isEmpty else { return nil }
+        let crop = box.insetBy(dx: -pad, dy: -pad).integral.intersection(d.bounds)
+        guard crop.width >= 16, crop.height >= 16 else { return nil }
+        return DisplayGeometry(id: d.id, x: crop.minX, y: crop.minY, widthPt: crop.width, heightPt: crop.height, scale: d.scale)
     }
 
     /// Frame-pixel rectangles [x, y, w, h] of the target's windows (Quartz
     /// global points), clipped to the frame. Everything outside them is
     /// blacked out before a frame leaves the client, whatever the capture
     /// filter returned. Windows on other displays are dropped.
-    public static func maskRects(windows: [(x: Double, y: Double, w: Double, h: Double)], mapping m: Mapping) -> [[Int]] {
+    public static func maskRects(windows: [Bounds], mapping m: Mapping) -> [[Int]] {
         let d = m.display
         var out: [[Int]] = []
         for r in windows {
@@ -110,7 +122,7 @@ public enum CaptureSource: String, Equatable, Sendable {
     /// reaches whatever app is under that point. A press without a point
     /// (`hold_mouse`) acts at `pointer`. A release without a point is never
     /// refused, so a held button can always be let go. Nil when all are on a window.
-    public static func offWindow(_ planned: [OSEvent], windows: [(x: Double, y: Double, w: Double, h: Double)],
+    public static func offWindow(_ planned: [OSEvent], windows: [Bounds],
                                  pointer: (x: Double, y: Double)) -> (x: Double, y: Double)? {
         offWindow(planned, stack: windows.map { StackedWindow(x: $0.x, y: $0.y, w: $0.w, h: $0.h, isTarget: true) }, pointer: pointer)
     }

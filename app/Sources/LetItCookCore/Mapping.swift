@@ -19,6 +19,8 @@ public struct DisplayGeometry: Equatable, Sendable, Codable {
         self.scale = scale
     }
 
+    public var bounds: CGRect { CGRect(x: x, y: y, width: widthPt, height: heightPt) }
+
     public func contains(_ gx: Double, _ gy: Double) -> Bool {
         gx >= x && gx < x + widthPt && gy >= y && gy < y + heightPt
     }

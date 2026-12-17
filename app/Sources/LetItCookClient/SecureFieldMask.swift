@@ -43,6 +43,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     public enum Hold: String, Equatable, Sendable {
+        case movingDisplay = "frame held: the shared app moved to another display"
         case focusedUnknown = "frame held: the focused element may be a password field and could not be checked"
         case noBounds = "frame held: focused password field has no bounds"
         case noAccess = "frame held: Accessibility is off, so password fields cannot be hidden"
@@ -53,6 +54,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
             switch self {
+            case .movingDisplay: return "Waiting for the shared window"
             case .noAccess: return "Allow Accessibility to share the screen"
             case .noBounds: return "Screen paused: a password field is focused"
             case .focusedUnknown: return "Let it Cook can't check the focused field for a password. Click into the app to continue."
@@ -87,13 +89,13 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private let lock = NSLock()
     /// The last scan: its app, when, and the password fields found.
-    private var last: (pid: pid_t, at: Double, rects: [CGRect])?
+    private var last: (pid: pid_t, started: Double, at: Double, rects: [CGRect])?
     private var scanning = false
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
     private var trust: (at: Double, ok: Bool)?
 
-    public func verdict(_ scope: Scope) -> Verdict {
+    public func verdict(_ scope: Scope, afterMove: Double? = nil) -> Verdict {
         guard isTrusted() else { return .hold(.noAccess) }
         var out: [CGRect]
         var webPage: Int?
@@ -118,15 +120,18 @@ public final class SecureFieldMask: @unchecked Sendable {
         let pageHold = webPage.flatMap { self.pageHold($0) }
         guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
         lock.lock()
-        let known = last?.pid == pid ? last?.rects ?? [] : []
-        let due = !scanning && (last?.pid != pid || now() - (last?.at ?? 0) >= ttl)
+        let started = now()
+        let known = last?.pid == pid ? last : nil
+        // A scan that started on the old display can finish after the window moved.
+        let moved = afterMove.map { (known?.started ?? -.infinity) < $0 } ?? false
+        let due = !scanning && (moved || known == nil || started - (known?.at ?? 0) >= ttl)
         if due { scanning = true }
         lock.unlock()
         if due {
             let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
-                last = (pid, now(), found.rects)
+                last = (pid, started, now(), found.rects)
                 scanning = false
                 let first = found.capped && cappedLogged.insert(pid).inserted
                 lock.unlock()
@@ -144,7 +149,8 @@ public final class SecureFieldMask: @unchecked Sendable {
             }
         }
         if let pageHold { return .hold(pageHold) }
-        out += known
+        if moved { return .hold(.movingDisplay) }
+        out += known?.rects ?? []
         return .mask(out)
     }
 

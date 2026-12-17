@@ -896,7 +896,7 @@ public final class ClientSession {
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
-            overlay?.model.showError(why.overlayText)
+            if why != .movingDisplay { overlay?.model.showError(why.overlayText) }
         } else {
             events.log("frames flow again")
         }
@@ -1167,9 +1167,7 @@ public final class ClientSession {
         return m.map { [Self.area($0)] }
     }
 
-    static func area(_ m: Mapping) -> CGRect {
-        CGRect(x: m.display.x, y: m.display.y, width: m.display.widthPt, height: m.display.heightPt)
-    }
+    static func area(_ m: Mapping) -> CGRect { m.display.bounds }
 
     /// Point and draw lines: what they show, in global points (pure, testable).
     /// `area`: the element's frame for `#N` lines; `bounds`: its display.

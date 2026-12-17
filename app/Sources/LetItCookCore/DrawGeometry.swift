@@ -413,9 +413,7 @@ public enum OverlayGeometry {
         CGPoint(x: p.x - d.x, y: p.y - d.y)
     }
 
-    public static func frame(of d: DisplayGeometry) -> CGRect {
-        CGRect(x: d.x, y: d.y, width: d.widthPt, height: d.heightPt)
-    }
+    public static func frame(of d: DisplayGeometry) -> CGRect { d.bounds }
 
     /// Displays a drawing touches (its panels draw it; each clips to itself).
     public static func displays(touching r: CGRect, in ds: [DisplayGeometry]) -> [DisplayGeometry] {
