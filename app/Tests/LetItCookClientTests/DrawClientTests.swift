@@ -20,7 +20,7 @@ import Testing
         var cfg = SessionConfig()
         cfg.mode = mode
         cfg.inputTap = false
-        let s = ClientSession(config: cfg, overlay: OverlayController())
+        let s = verifiedSession(config: cfg, overlay: OverlayController())
         s.latest = m
         s.drawLookup = { _, _, window in (window ? (id: 9, origin: CGPoint(x: 100, y: 50), pid: 1) : nil, fields) }
         let done = Box<[(String, ExecOutcome)]>([])

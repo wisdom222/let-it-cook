@@ -497,12 +497,19 @@ public struct MemoryLookup: Codable, Equatable, Sendable {
     public var slot: MemoryTopic
 }
 
+public struct ServiceDestination: Codable, Equatable, Sendable {
+    public var vendor: String
+    public var route: String?
+    public var host: String?
+}
+
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
     public var provider: String?
     public var decider: String?
+    public var services: [String: ServiceDestination]? = nil
     /// Local recognition blocks Live. Disabled push to talk leaves Live opt-in.
     public var voice_local: Bool?
     public var ptt_disabled: Bool? = nil

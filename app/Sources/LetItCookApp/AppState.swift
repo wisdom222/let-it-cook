@@ -691,14 +691,13 @@ final class AppState: ObservableObject {
     var voiceKeptLocal: Bool { !speechModel.isEmpty && speechModel != BrainLaunch.Voice.cloudSTT }
     var brainArguments: [String] { BrainLaunch.Voice(language: voiceLanguage, model: speechModel).serveArguments }
 
-    /// What the connected brain says about its speech-to-text
-    /// (`session.created.voice_local`); nil before it says so or for an older brain.
+    /// Resolved services from the handshake, retained while reviewing new recipients.
     @Published var voiceSession: SessionCreated?
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: voiceSession?.voice_local) }
+    var voiceStaysLocal: Bool { remoteBrain == nil && BrainLaunch.Voice.staysLocal(brainReported: voiceSession?.voice_local) }
 
     var automaticSpeechNote: String {
         if voiceSession?.ptt_disabled == true {
@@ -710,13 +709,27 @@ final class AppState: ObservableObject {
 
     // MARK: - What leaves the Mac
 
-    /// Who receives data: the model's company, the Live model's (only while
-    /// Live is on), and OpenAI when its key is saved (speech-to-text and the
-    /// safety check).
+    var remoteBrain: String? {
+        Disclosure.remoteBrain(session?.config.brainURL ?? BrainLaunch.sessionURL(brainURL))
+    }
+
+    func sharing(includeLive: Bool) -> Disclosure.Sharing? {
+        guard let services = voiceSession?.services else { return nil }
+        let stream = includeLive && voiceSession?.voice_local != true ? LiveProviders.forApp(liveProvider) : nil
+        let reply = liveVoice && voiceEngine == .openai && keyIsSaved("OPENAI_API_KEY")
+        return Disclosure.Sharing(services, brain: remoteBrain, live: stream, cloudReply: reply)
+    }
+
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+        if let actual = sharing(includeLive: includeLive) { return actual.recipients }
+        var names = Disclosure.recipients(provider: provider, model: model,
+                                         liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                         openAIKey: keyIsSaved("OPENAI_API_KEY"),
+                                         localBaseURL: provider == "Local" ? localBaseURL : nil,
+                                         voiceLocal: voiceStaysLocal)
+        if let remoteBrain { names.append(remoteBrain) }
+        if voiceSession != nil { names.append("services this older connection cannot identify") }
+        return names
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -727,17 +740,26 @@ final class AppState: ObservableObject {
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/letitcook/config.toml")
+        let info = try? config.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        let readable = info?.isRegularFile == true && (info?.fileSize ?? .max) <= 1 << 20
         return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
-                                  configText: try? String(contentsOf: config, encoding: .utf8))
+                                  configText: readable ? try? String(contentsOf: config, encoding: .utf8) : nil)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        if let remoteBrain { return remoteBrain }
+        if let services = voiceSession?.services { return services["planner"]?.name }
+        if voiceSession != nil { return "an unverified planner" }
+        return Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        if let report = sharing(includeLive: live || wantsLive) {
+            guard companion.memoryEnabled else { return report.summary }
+            return report.summary + " " + (notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent)
+        }
+        return Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -749,8 +771,12 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+        if let report = sharing(includeLive: live) {
+            let scope = captureMode == .app ? "Private • \(sharedApp ?? "Pick an app"). " : ""
+            return scope + report.summary
+        }
+        return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+                                    active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Let it Cook.
@@ -789,7 +815,16 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+        if let remoteBrain { return "Connected to \(remoteBrain)" }
+        if let report = sharing(includeLive: live) {
+            if listening && !report.voice.isEmpty { return "Voice → " + Disclosure.list(report.voice) }
+            if report.screen.isEmpty && !report.recipients.isEmpty {
+                return "Voice services • " + Disclosure.list(report.recipients)
+            }
+            return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: report.screen,
+                                           active: menuBarActivity.isActive)
+        }
+        return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                                 active: menuBarActivity.isActive)
     }
 
@@ -1020,11 +1055,27 @@ final class AppState: ObservableObject {
             self.discardMemoryCard()
             self.abortMicrophone()
         }
+        s.events.authorize = { created in
+            guard let self = current() else { return false }
+            self.voiceSession = created
+            if self.disclosureAccepted { return true }
+            self.session = nil
+            self.status = .off
+            self.reconnectAttempt = 0
+            self.wantsLive = self.live
+            self.abortMicrophone()
+            if self.draft.isEmpty, self.demo != .running, let last = self.pendingText.last, !last.replay {
+                self.draft = last.text
+            }
+            self.failPending("Review the new services, then try again.")
+            self.needsDisclosure = true
+            self.showDisclosure()
+            return false
+        }
         s.events.connected = { created in
             guard let self = current() else { return }
             self.status = .connected
             self.brainSession = created.session
-            self.voiceSession = created
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -1035,7 +1086,7 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.voiceKeptLocal && created.voice_local != true {
                 self.session?.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -1215,7 +1266,7 @@ final class AppState: ObservableObject {
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if voiceKeptLocal || voiceSession?.voice_local == true {
             wantsLive = false
             overlay.model.showError("Voice stays on this Mac: Live is off")
             return
@@ -1268,6 +1319,10 @@ final class AppState: ObservableObject {
         }
         guard voiceSession?.ptt_disabled != true else {
             overlay.model.showError("Pick a speech model in Settings > Voice.")
+            return
+        }
+        guard !voiceKeptLocal || voiceStaysLocal else {
+            overlay.model.showError("Local speech unavailable. Type instead.")
             return
         }
         session.resumeInput()

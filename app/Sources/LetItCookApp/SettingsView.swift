@@ -252,13 +252,13 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Let it Cook runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Let it Cook reads and acts in that app only.")
+                     ? "The connected service receives the display you are using, including other apps. A task can share this context with the planner and safety checker."
+                     : "Let it Cook shares only the selected app’s windows and limits actions to that app.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
-                    Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
+                    Text(state.notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent)
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {

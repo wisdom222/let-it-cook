@@ -2,6 +2,7 @@
 (public #957): MCP letitcook_run_task and the client's live.start."""
 
 import asyncio
+import json
 
 import pytest
 from test_firstrun import _session
@@ -16,6 +17,44 @@ def _cfg(**kw):
     base = dict(provider="fake:demo", decider="local", live_provider="gemini-live:gemini-4-live")
     base.update(kw)
     return Config(**base)
+
+
+def test_actual_services_before_any_frame_or_utterance(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
+    monkeypatch.setenv("LET_IT_COOK_OPENAI_COMPATIBLE_BASE_URL", "https://speech.example/private/path?secret=token")
+    cfg = _cfg(provider="ollama:local", decider="structured:openrouter:google/a", stt="openai-compatible:private")
+    monkeypatch.setenv("LET_IT_COOK_OLLAMA_BASE_URL", "https://gpu.example/v1")
+
+    async def run():
+        async with _session(cfg, "dry-run") as (ws, _):
+            created = json.loads(await ws.recv())
+            assert created["type"] == "session.created"
+            assert created["data"]["services"] == {
+                "planner": {"vendor": "ollama", "host": "gpu.example"},
+                "checker": {"vendor": "openrouter", "route": "google"},
+                "speech": {"vendor": "openai-compatible", "host": "speech.example"},
+            }
+
+    asyncio.run(run())
+
+
+def test_local_and_live_destinations_are_distinct(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("LET_IT_COOK_GEMINI_BASE_URL", "https://custom.example/models")
+    cfg = _cfg(stt="sensevoice:small", pointer="dexter:wss://pointer.example/ws")
+    assert not egress.destinations(cfg, private=False, live=False)
+    assert egress.destinations(cfg, private=True, live=True) == {
+        "grounder": {"vendor": "gemini", "host": "custom.example"},
+        "live_gemini": {"vendor": "gemini", "host": "custom.example"},
+        "pointer": {"vendor": "dexter", "host": "pointer.example"},
+    }
+    cfg.pointer = "dexter:ws://127.0.0.1/ws"
+    cfg.stt = "fake:private text"
+    cfg.decider = "structured:vllm:small"
+    assert not egress.destinations(cfg, private=True, live=False)
+    cfg.provider = "codex:default"
+    assert egress.destinations(cfg, private=False, live=False) == {"planner": {"vendor": "chatgpt"}}
 
 
 @pytest.mark.parametrize(

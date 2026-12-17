@@ -96,7 +96,7 @@ final class FakeSink: PCMSink {
     @MainActor @Test func guideSessionRefusesAClickLineFromTheWire() async {
         var cfg = SessionConfig()
         cfg.mode = .guide
-        let s = ClientSession(config: cfg)
+        let s = verifiedSession(config: cfg)
         s.latest = m
         var done: [(String, ExecOutcome)] = []
         var marks: [GuideMark] = []
@@ -186,7 +186,7 @@ final class FakeSink: PCMSink {
             cfg.mode = mode
             cfg.speech = SpeechSettings(enabled: true, engine: .openai)  // the cloud voice picked, but there is no key
             cfg.speechKey = { nil }
-            let s = ClientSession(config: cfg)
+            let s = verifiedSession(config: cfg)
             #expect(s.speaker is SystemSpeech, "no key: the on-device voice, mode \(mode)")
             let fake = FakeSpeech()
             s.speaker = fake
@@ -213,7 +213,7 @@ final class FakeSink: PCMSink {
     }
 
     @MainActor @Test func liveSessionsDoNotDoubleSpeak() throws {
-        let s = ClientSession(config: SessionConfig())
+        let s = verifiedSession(config: SessionConfig())
         let fake = FakeSpeech()
         s.speaker = fake
         s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "fake:x"]))

@@ -92,6 +92,12 @@ import Testing
         #expect(sent.value.map(\.type) == [EventType.sessionCreate])
     }
 
+    @Test func anOwnedSessionRequiresAnOutstandingChallenge() {
+        let (s, sent) = session(owner: true)
+        s.handle(created(proof: nil))
+        #expect(!s.brainVerified && s.stopped && sent.value.isEmpty && s.stateTimer == nil)
+    }
+
     @Test func aProofFromAnotherNonceIsRefused() {
         let (s, _) = session(owner: true)
         var why: String?
@@ -142,6 +148,25 @@ import Testing
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(!closed && ok.brainVerified)
         ok.close()
+    }
+
+    @Test(arguments: [false, true])
+    func servicesNeedConsentBeforeCaptureOrInput(owner: Bool) {
+        let (s, sent) = session(owner: owner)
+        var reviewed = 0
+        s.events.authorize = { _ in reviewed += 1; return false }
+        s.opened()
+        s.handle(commands)
+        s.sendText("private")
+        s.sendAudio(Data([1, 2]), seq: 1)
+        s.publishState()
+        s.handle(created(proof: s.expectedBrainProof))
+        s.handle(created(proof: s.expectedBrainProof))
+        s.handle(commands)
+        #expect(reviewed == 1 && s.stopped && !s.brainVerified)
+        #expect(s.connection.sentFrames == 0)
+        #expect(s.queue.isEmpty && s.capturer == nil && s.stateTimer == nil)
+        #expect(sent.value.map(\.type) == [EventType.sessionCreate])
     }
 
     @Test func aBrainTheUserChoseNeedsNoProofButCaptureWaitsForSessionCreated() {

@@ -64,11 +64,11 @@ struct DisclosureView: View {
                 Text("Before Let it Cook starts").font(T.title).foregroundStyle(P.ink)
             }
             .padding(.bottom, 14)
-            ShareConsent(state: state, accepted: done)
-            Spacer(minLength: 0)
+            ScrollView { ShareConsent(state: state, accepted: done).frame(maxWidth: .infinity, alignment: .leading) }
+                .scrollBounceBehavior(.basedOnSize)
         }
         .padding(28)
-        .frame(width: 480, height: 250, alignment: .topLeading)
+        .frame(width: 480, height: 320, alignment: .topLeading)
         .background(P.surface)
     }
 }

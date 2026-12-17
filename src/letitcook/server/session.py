@@ -495,6 +495,7 @@ class Session:
             brain="letitcook/0.1",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
+            services=egress.destinations(self.cfg, private=self.private_capture, live="live" in self.capabilities),
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),

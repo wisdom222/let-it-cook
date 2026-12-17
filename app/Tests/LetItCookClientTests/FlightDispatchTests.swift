@@ -21,7 +21,7 @@ import Testing
         cfg.mode = .dryRun
         cfg.captureEnabled = false
         let overlay = OverlayController()
-        let s = ClientSession(config: cfg, overlay: overlay)
+        let s = verifiedSession(config: cfg, overlay: overlay)
         let m = Mapping(shotW: 1512, shotH: 982, display: Self.display)
         s.latest = m
         s.history.record(seq: 1, ts: 0, changedRect: nil)
@@ -323,7 +323,7 @@ import Testing
         cfg.mode = .drive
         cfg.driveConsent = true
         cfg.captureEnabled = false
-        let drag = Drag(), s = ClientSession(config: cfg, poster: drag)
+        let drag = Drag(), s = verifiedSession(config: cfg, poster: drag)
         s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
         s.history.record(seq: 1, ts: 0, changedRect: nil)
         var result: ExecOutcome?, nack: InputNack?
@@ -363,7 +363,7 @@ import Testing
     @MainActor @Test func stopWhileResolvingAnAppPreventsTheLaunch() throws {
         var cfg = SessionConfig()
         cfg.captureEnabled = false
-        let s = ClientSession(config: cfg)
+        let s = verifiedSession(config: cfg)
         let resolving = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
         var launches = 0
         s.executor.resolveOpen = { _ in

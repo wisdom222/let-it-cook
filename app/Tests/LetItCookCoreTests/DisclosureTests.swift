@@ -3,6 +3,38 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct DisclosureTests {
+    @Test func theLiveProviderAndGrounderOnlyReceiveDataWhileLiveIsOn() throws {
+        let session = try JSONDecoder().decode(SessionCreated.self, from: Data(#"""
+            {"session":"s","services":{
+              "planner":{"vendor":"openrouter","route":"google"},
+              "checker":{"vendor":"openai"},
+              "speech":{"vendor":"openai"},
+              "grounder":{"vendor":"gemini"},
+              "live_openai":{"vendor":"openai","host":"voice.example"},
+              "live_gemini":{"vendor":"gemini","host":"unused.example"}
+            }}
+            """#.utf8))
+        let services = try #require(session.services)
+        let ordinary = Disclosure.Sharing(services, brain: nil, live: nil, cloudReply: true)
+        #expect(ordinary.recipients == ["OpenRouter (Google model)", "OpenAI"])
+        #expect(ordinary.voice == ["OpenAI"] && ordinary.replies == ["OpenAI"])
+        let stream = Disclosure.Sharing(services, brain: nil, live: "openai-realtime:test", cloudReply: false)
+        #expect(stream.screen.contains("Google") && !stream.voice.contains("Google"))
+        #expect(stream.voice.contains("the OpenAI server at voice.example"))
+        #expect(!stream.summary.contains("unused"))
+    }
+
+    @Test func onlyTheRemoteHostIsShown() {
+        for host in ["localhost.", "127.9.9.9", "[::ffff:127.0.0.2]", "::1"] {
+            #expect(Disclosure.isLoopback(host: host))
+        }
+        for host in ["::127.0.0.1", "localhost.example", "127.0.0.1.example", "::ffff:10.0.0.1"] {
+            #expect(!Disclosure.isLoopback(host: host))
+        }
+        #expect(Disclosure.remoteBrain(URL(string: "wss://brain.example/path?token=private")) == "the service at brain.example")
+        #expect(Disclosure.localServer(baseURL: "invalid private url")?.contains("private") == false)
+    }
+
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")

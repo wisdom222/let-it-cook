@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// What Let it Cook tells people about the data it sends, and to whom. Pure, so
 /// the wording is tested and the same in onboarding, the popover and the
@@ -14,6 +15,9 @@ public enum Disclosure {
         case "anthropic": return "Anthropic"
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
+        case "vercel": return "Vercel"
+        case "typesafe": return "TypeSafe"
+        case "groq": return "Groq"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
         }
@@ -72,21 +76,51 @@ public enum Disclosure {
         return out
     }
 
-    /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same
-    /// rule the brain uses; any other name may resolve off this Mac.
+    /// Match the service's loopback rule, including IPv4-mapped IPv6.
     public static func isLoopback(host: String) -> Bool {
         let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
-        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
+        if h == "localhost" || h == "localhost." { return true }
+        if let v6 = IPv6Address(h) { return v6.isLoopback || (v6.isIPv4Mapped && v6.rawValue[12] == 127) }
+        return IPv4Address(h)?.rawValue.first == 127
     }
 
     /// The Local model's server when it is not on this Mac ("the Ollama
     /// server at gpu-box.lan"); nil for the default or a loopback address.
     public static func localServer(baseURL: String?) -> String? {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the Ollama server at \(raw)" }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "an unverified Ollama server" }
         return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
+    }
+
+    public static func remoteBrain(_ url: URL?) -> String? {
+        guard let host = url?.host, !isLoopback(host: host) else { return nil }
+        return "the service at \(host)"
+    }
+
+    /// Names used for consent come from the same routes as the sharing indicator.
+    public struct Sharing {
+        public let screen, voice, replies: [String]
+        public var recipients: [String] { unique(screen + voice + replies) }
+
+        public init(_ services: [String: ServiceDestination], brain: String?, live: String?, cloudReply: Bool) {
+            let company = live.flatMap { $0.split(separator: ":").first }.flatMap { Disclosure.company(vendor: String($0)) }
+            let liveName = company.map { services[$0 == "Google" ? "live_gemini" : "live_openai"]?.name ?? $0 }
+            let image = ["planner", "checker", "pointer"] + (live == nil ? [] : ["grounder"])
+            screen = unique(([brain, liveName] + image.map { services[$0]?.name }).compactMap { $0 })
+            voice = unique([brain, services["speech"]?.name, liveName].compactMap { $0 })
+            replies = cloudReply ? ["OpenAI"] : []
+        }
+
+        public var summary: String {
+            let image = screen.isEmpty ? "Screen and app text stay on this Mac." : "Screen and app text go to \(list(screen))."
+            let mic = voice.isEmpty ? "Audio stays on this Mac." : "Microphone audio goes to \(list(voice))."
+            return image + " " + mic + (replies.isEmpty ? "" : "OpenAI receives spoken replies as text.")
+        }
+    }
+
+    static func unique(_ names: [String]) -> [String] {
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted }
     }
 
     /// The Ollama base URL the brain the app starts will use: the
@@ -257,5 +291,16 @@ public enum Disclosure {
             return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
                 : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
         }
+    }
+}
+
+extension ServiceDestination {
+    public var name: String {
+        let vendors = ["ollama": "Ollama", "vllm": "vLLM", "lmstudio": "LM Studio",
+                       "nemotron": "Nemotron", "openai-compatible": "model", "dexter": "Dexter"]
+        let label = Disclosure.company(vendor: vendor) ?? vendors[vendor] ?? "unrecognized"
+        var name = host.map { "the \(label) server at \($0)" } ?? label
+        if let route { name += " (\(Disclosure.modelCompany(route + "/") ?? route) model)" }
+        return name
     }
 }

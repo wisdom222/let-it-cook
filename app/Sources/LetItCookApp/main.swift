@@ -344,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            b.toolTip = "\(state.sendingText)  Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Let it Cook\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength

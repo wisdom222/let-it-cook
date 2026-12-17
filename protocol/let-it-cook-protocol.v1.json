@@ -427,13 +427,23 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
+        "services": {
+          "description": "External destinations by role. Local operations are omitted. Live entries apply only to the selected Live provider and its grounder.",
+          "type": "object",
+          "propertyNames": {"enum": ["planner", "checker", "speech", "pointer", "grounder", "live_openai", "live_gemini"]},
+          "additionalProperties": {
+            "type": "object", "required": ["vendor"], "additionalProperties": false,
+            "properties": {"vendor": {"type": "string"}, "host": {"type": "string"}, "route": {"type": "string"}}
+          }
+        },
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "Speech recognition runs on this Mac. Live is refused."},
         "audio_cancel": {"type": "boolean", "description": "The service accepts input.audio.cancel to discard an unsubmitted recording."},
         "ptt_disabled": {"type": "boolean", "description": "Push to talk is off. Do not open the microphone for a push-to-talk request."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"letitcook owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
-      "examples": [{"session": "s_1", "brain": "letitcook/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false, "ptt_disabled": true, "audio_cancel": true}]
+      "examples": [{"session": "s_1", "brain": "letitcook/0.2", "provider": "fake:demo", "decider": "local", "services": {}, "voice_local": false, "ptt_disabled": true, "audio_cancel": true},
+                   {"session": "s_2", "brain": "letitcook/0.2", "services": {"planner": {"vendor": "openrouter", "route": "google"}, "speech": {"vendor": "openai-compatible", "host": "speech.example"}}}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",

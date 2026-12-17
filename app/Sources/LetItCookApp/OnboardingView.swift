@@ -346,7 +346,7 @@ struct OnboardingView: View {
             }
             if state.captureMode == .app {
                 privateAppRow
-                Text(state.sendingText + ".").font(.callout).foregroundStyle(OB.ink2)
+                Text(state.sendingText).font(.callout).foregroundStyle(OB.ink2)
             } else {
                 Text(Disclosure.privateModeHint + " Turn it on here or later in Settings > Privacy.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)

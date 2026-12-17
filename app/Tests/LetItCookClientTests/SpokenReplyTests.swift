@@ -94,7 +94,7 @@ import Testing
 
     @Test func textOnlyDoesNotWaitForAudioAndEscClears() {
         let overlay = OverlayController()
-        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        let session = verifiedSession(config: SessionConfig(), overlay: overlay)
         session.say("你好")
         #expect(overlay.model.bubble?.shown(at: BuddyModel.now) == "你好")
         session.escapePressed()

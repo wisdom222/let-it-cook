@@ -12,7 +12,7 @@ import Testing
         cfg.mode = .dryRun
         cfg.inputTap = false
         cfg.captureEnabled = false
-        return ClientSession(config: cfg, overlay: OverlayController())
+        return verifiedSession(config: cfg, overlay: OverlayController())
     }
 
     func label(_ s: ClientSession, _ label: String, detail: String? = nil) {
@@ -98,7 +98,7 @@ import Testing
     @Test func restingLabelStillEndsPlanningWithTheMicrophoneClosed() {
         var cfg = SessionConfig()
         cfg.mode = .dryRun
-        let s = ClientSession(config: cfg, overlay: OverlayController())
+        let s = verifiedSession(config: cfg, overlay: OverlayController())
         label(s, "Thinking")
         #expect(s.acceptsTakeover)
         label(s, "Listening")

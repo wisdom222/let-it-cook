@@ -21,6 +21,8 @@ This app can read the screen, receive speech and operate other apps. Start with 
 
 A local model on a remote endpoint still sends data off this Mac. Check the sharing indicator and the services listed in Settings. Protect your accounts and network. Using a manually started service or a third-party endpoint changes the trust boundary. The GUI limits selection questions, memory snapshots and reviewed suggestions to its authenticated built-in connection.
 
+The Mac checks the server address before connecting. The opening message identifies the capture mode, display geometry and selected app. After the handshake, the Mac checks the service’s reported destinations before sharing frames, microphone data, control lists or task text. A new recipient closes the session for review. The last typed request can return to the command box for you to submit again. A local speech choice blocks recording if the connected service cannot confirm local recognition on this Mac. An older service may omit its destinations. An external service can misreport or forward data. Use only servers you trust.
+
 ## On disk
 
 - The app keeps keys in Keychain. It strips inherited `*_API_KEY` variables before supplying selected keys to its child process. A service launched from a terminal uses that shell's environment. Avoid placing keys in shell history, tracked files or diagnostics.

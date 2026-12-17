@@ -7,6 +7,13 @@ import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
+/// An established session for offline tests that inject messages without a socket.
+func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster? = nil) -> ClientSession {
+    let session = ClientSession(config: config, overlay: overlay, poster: poster)
+    session.brainVerified = true
+    return session
+}
+
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
     // MARK: Self-test session switches

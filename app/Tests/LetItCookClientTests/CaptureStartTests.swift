@@ -13,7 +13,7 @@ import LetItCookCore
         cfg.captureMode = .app
         cfg.targetApp = "PrivateTestTarget"
         cfg.capture.targetApp = "AnotherTestTarget"
-        return ClientSession(config: cfg, poster: RecordingPoster())
+        return verifiedSession(config: cfg, poster: RecordingPoster())
     }
 
     @Test func privateInputUsesOnlyTheCapturedProcessInstance() throws {

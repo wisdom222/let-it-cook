@@ -85,6 +85,7 @@ public struct GuideMark: Equatable, Sendable {
 /// What the UI (or let-it-cook-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
     public var log: (String) -> Void = { _ in }
+    public var authorize: (SessionCreated) -> Bool = { _ in true }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
     public var stopMicrophone: () -> Void = {}
@@ -201,11 +202,6 @@ public final class ClientSession {
     var pendingLookup: (id: String, until: ContinuousClock.Instant)?
     /// The owner proof the brain must send back (nil: no owner token, any brain).
     var expectedBrainProof: String?
-    /// Events, frames, audio and state may go to the brain, and its events
-    /// run. With an owner token only once the brain proved it; a brain the
-    /// user chose (no token) as before, though capture still waits for
-    /// session.created.
-    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -327,7 +323,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.brainVerified, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.liveCaption().play(m.payload, on: self.voice)
         }
         connection.onClose = { [weak self] why in
@@ -371,6 +367,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        brainVerified = false
         stopSpeaking()
         connection.onEvent = nil
         connection.onOpen = nil
@@ -425,14 +422,18 @@ public final class ClientSession {
     /// the owner token first; anything else listening on its port gets no
     /// frame, no state and no input.
     func created(_ c: SessionCreated) -> Bool {
-        if let expected = expectedBrainProof {
-            guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
+        if config.ownerToken != nil {
+            guard let expected = expectedBrainProof, let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
                 overlay?.model.showError("Another program answered as the brain")
                 events.disconnected(Self.unverifiedBrain)
                 close()
                 return false
             }
+        }
+        guard events.authorize(c) else {
+            close()
+            return false
         }
         brainVerified = true
         supportsRoutines = c.routines == true && capabilities.contains("routines")
@@ -559,7 +560,7 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
-        guard mayTalk, let data = try? JSONValue.from(payload) else { return }
+        guard brainVerified, let data = try? JSONValue.from(payload) else { return }
         let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
         if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
             pendingLookup = (event.id, .now + .seconds(30))
@@ -587,7 +588,7 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard mayTalk else { return }
+        guard brainVerified else { return }
         connection.send(media: MediaFrame(kind: microphoneKind, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -781,7 +782,7 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen, mayTalk else { return }
+        guard connection.isOpen, brainVerified else { return }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
@@ -904,7 +905,7 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard mayTalk else { return }
+        guard brainVerified else { return }
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
@@ -966,7 +967,7 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
+        guard brainVerified || (!stopped && env.type == EventType.sessionCreated) else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session

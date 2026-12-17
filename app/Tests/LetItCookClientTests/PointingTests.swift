@@ -44,7 +44,7 @@ import Testing
         var cfg = SessionConfig()
         cfg.captureMode = .screen
         let overlay = OverlayController()
-        let s = ClientSession(config: cfg, overlay: overlay)
+        let s = verifiedSession(config: cfg, overlay: overlay)
         s.latest = map
         var window: UInt32 = 1
         s.windowAt = { _ in (window, 42) }
@@ -99,7 +99,7 @@ import Testing
         cfg.captureMode = .app
         cfg.targetApp = "FixtureApp"
         let overlay = OverlayController()
-        let s = ClientSession(config: cfg, overlay: overlay)
+        let s = verifiedSession(config: cfg, overlay: overlay)
         s.latest = map
         s.windowAt = { _ in (1, 42) }
         s.beginPointing(at: point)
@@ -135,7 +135,7 @@ import Testing
     }
 
     @Test func staleQuoteNeverRevertsToAnAction() {
-        let s = ClientSession(config: SessionConfig())
+        let s = verifiedSession(config: SessionConfig())
         var sent = [String]()
         s.connection.sentTap = { sent.append($0.type) }
         let owner = ProcessIdentity(pid: -1, startSec: 1, startUsec: 1)

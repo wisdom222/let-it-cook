@@ -56,7 +56,7 @@ final class FakeInputs: AudioInputListing {
         config.driveConsent = false
         config.targetApp = "NoSuchApp-Let it CookTests"
         config.flyToTargets = false
-        let s = ClientSession(config: config)
+        let s = verifiedSession(config: config)
         s.connection.sentTap = { _ in }
         var frontmost = false
         s.targetFrontmostCheck = { frontmost }
@@ -102,7 +102,7 @@ final class FakeInputs: AudioInputListing {
         var config = SessionConfig()
         config.mode = .dryRun
         config.flyToTargets = false
-        let s = ClientSession(config: config)
+        let s = verifiedSession(config: config)
         var sent: [Envelope] = []
         s.connection.sentTap = { sent.append($0) }
 
@@ -129,7 +129,7 @@ final class FakeInputs: AudioInputListing {
     }
 
     @Test func historyReplayIsSentAsAReplayAndNeverRemembered() throws {
-        let s = ClientSession(config: SessionConfig())
+        let s = verifiedSession(config: SessionConfig())
         var sent: [Envelope] = []
         s.connection.sentTap = { sent.append($0) }
         s.sendText("summarize this page")
@@ -144,7 +144,7 @@ final class FakeInputs: AudioInputListing {
     }
 
     @Test func memoryGoesToTheBrainAsOneEvent() throws {
-        let s = ClientSession(config: SessionConfig())
+        let s = verifiedSession(config: SessionConfig())
         var sent: [Envelope] = []
         s.connection.sentTap = { sent.append($0) }
         s.setMemory("Recent tasks (newest first): open mail")

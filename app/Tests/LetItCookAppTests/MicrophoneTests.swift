@@ -33,7 +33,7 @@ import LetItCookCore
         session = ClientSession(config: config, overlay: state.overlay)
         state.session = session
         state.wire(session)
-        session.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "test", "audio_cancel": true]))
+        session.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "test", "services": [:], "audio_cancel": true]))
         session.stateTimer?.invalidate()  // no periodic app or cursor reads during this synthetic test
         session.connection.sentTap = { [mic] in mic.events.append($0.type) }
     }

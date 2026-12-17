@@ -23,10 +23,56 @@ never replaced by another backend.
 
 from __future__ import annotations
 
-from ..config import Config, split_spec
+from urllib.parse import urlsplit
+
+from ..config import DEFAULT_BASE_URLS, KEYLESS, SELF_HOSTED, Config, _is_loopback, service, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
+
+
+def destinations(cfg: Config, *, private: bool, live: bool) -> dict[str, dict[str, str]]:
+    """External services by role. Never disclose a URL, key, model path or fake transcript."""
+    result = {}
+
+    def add(role, spec, url=None):
+        vendor, model = service(spec)
+        if vendor in ("chatgpt", "codex"):
+            result[role] = {"vendor": "chatgpt"}
+            return
+        if vendor in SELF_HOSTED:
+            if cfg.local_planner(vendor):
+                return
+        elif not vendor or vendor in KEYLESS or (url is None and not cfg.api_key(vendor) and role != "planner"):
+            return
+        item = {"vendor": vendor}
+        if vendor in ("openrouter", "vercel") and "/" in model:
+            item["route"] = model.partition("/")[0].lower()
+        try:
+            host = urlsplit(url or cfg.base_url(vendor)).hostname
+        except ValueError:
+            host = None  # an invalid address is refused at use
+        if host and host != urlsplit(DEFAULT_BASE_URLS.get(vendor, "")).hostname:
+            if _is_loopback(host) and url:
+                return
+            item["host"] = host
+        result[role] = item
+
+    add("planner", cfg.provider)
+    add("checker", cfg.decider)
+    add("speech", cfg.stt)
+    if private and cfg.pointer:
+        from ..point import PointerError, pointer_url
+
+        try:
+            add("pointer", "dexter", pointer_url(cfg.pointer, cfg))
+        except PointerError:
+            pass  # this pointer cannot start
+    if live:
+        add("grounder", cfg.grounder)
+        for name in ("openai", "gemini"):
+            add("live_" + name, name)
+    return result
 
 
 def is_local(kind: str, spec: str, cfg: Config) -> bool:

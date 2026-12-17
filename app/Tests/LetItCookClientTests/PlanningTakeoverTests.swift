@@ -9,7 +9,7 @@ import Testing
         cfg.mode = .drive
         cfg.driveConsent = true
         cfg.captureEnabled = false
-        let session = ClientSession(config: cfg)
+        let session = verifiedSession(config: cfg)
         session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
         #expect(session.inFlight == nil && session.queue.isEmpty)
         session.userInput(.interrupt)
@@ -25,7 +25,7 @@ import Testing
     @MainActor @Test func takeoverUsesTheExistingInputThresholdAndStopsLateCommands() {
         var config = SessionConfig()
         config.mode = .dryRun
-        let s = ClientSession(config: config)
+        let s = verifiedSession(config: config)
         let tap = UserInputTap(clock: s.clock)
         tap.agentBusy = { s.acceptsTakeover }
         tap.onDecision = { d, _ in s.userInput(d) }
@@ -50,7 +50,7 @@ import Testing
         for mode in InputMode.allCases {
             var config = SessionConfig()
             config.mode = mode
-            let s = ClientSession(config: config)
+            let s = verifiedSession(config: config)
             #expect(!s.acceptsTakeover)
             s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
             #expect(s.acceptsTakeover == (mode == .dryRun || mode == .drive))

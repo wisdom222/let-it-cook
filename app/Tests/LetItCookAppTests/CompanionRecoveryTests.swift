@@ -32,6 +32,7 @@ struct CompanionRecoveryTests {
     /// A session that is wired like a real one but never started.
     func session(_ state: AppState) -> ClientSession {
         let s = ClientSession(config: SessionConfig())
+        s.brainVerified = true
         state.session = s
         state.wire(s)
         return s
