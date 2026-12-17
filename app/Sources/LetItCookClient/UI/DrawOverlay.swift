@@ -197,43 +197,6 @@ enum DrawHitTest {
     }
 }
 
-/// One transparent, click-through panel per display for the drawings: above
-/// normal and full-screen windows (one level under the companion), on every
-/// Space, never key or main, never activating Let it Cook. It takes mouse
-/// events only while the pointer is on a drawing.
-final class DrawPanel: NSPanel {
-    let display: DisplayGeometry
-    weak var controller: DrawOverlayController?
-
-    init(display d: DisplayGeometry, mainHeight: Double) {
-        display = d
-        let frame = OverlayGeometry.appKitFrame(of: d, mainHeight: mainHeight)
-        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        ignoresMouseEvents = true
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        isMovable = false
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        setFrame(frame, display: false)
-    }
-
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-    override var ignoresMouseEvents: Bool {
-        didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
-    }
-
-    override func sendEvent(_ event: NSEvent) {
-        if controller?.handle(event, in: self) == true { return }
-        super.sendEvent(event)
-    }
-}
-
 /// Hosting view that takes the first click (the panel is never key).
 final class FirstClickHostingView<V: View>: NSHostingView<V> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -244,7 +207,8 @@ final class FirstClickHostingView<V: View>: NSHostingView<V> {
 /// windows are the drawing layer.
 public final class DrawOverlayController {
     public let store: DrawingStore
-    var panels: [DrawPanel] = []
+    var panels: [OverlayPanel] = []
+    private var hadDrawings = false
     var displays: [DisplayGeometry] = []
     var lastTrack: Double = 0
     var windowOrigins: [UInt32: CGPoint] = [:]
@@ -274,26 +238,21 @@ public final class DrawOverlayController {
     public func show() { rebuild() }
 
     public func hide() {
-        panels.forEach { $0.orderOut(nil) }
+        panels.forEach { $0.retire() }
+        panels.removeAll()
         OwnWindows.setTakingClicks([], source: "drawings")
+        publish()
     }
 
     func rebuild() {
-        for p in panels {
-            p.orderOut(nil)
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
-        }
+        panels.forEach { $0.retire() }
         displays = Displays.all()
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
         panels = displays.map { d in
-            let p = DrawPanel(display: d, mainHeight: mainH)
-            p.controller = self
-            p.sharingType = visibleToModel ? .readOnly : .none
-            p.contentView = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: OverlayGeometry.frame(of: d),
-                                                                          controller: self))
-            p.orderFrontRegardless()
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
-            return p
+            let bounds = OverlayGeometry.frame(of: d)
+            let host = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: bounds, controller: self))
+            return OverlayPanel(frame: OverlayGeometry.appKitFrame(of: d, mainHeight: mainH), bounds: bounds,
+                                capture: visibleToModel, drawings: self, host: host)
         }
         publish()
     }
@@ -304,17 +263,15 @@ public final class DrawOverlayController {
 
     /// One frame (main thread, 60 Hz).
     func step(pointer: CGPoint, now t: Double) {
+        guard hadDrawings || !store.items.isEmpty else { return }
         store.tick(t)
         let items = store.items
+        hadDrawings = !items.isEmpty
         let hit = items.isEmpty ? nil : DrawHitTest.hit(pointer, items: items, cards: store.cardFrames, hover: store.hover,
                                                         time: t, bounds: bounds(for:))
         let hover: String? = { if case .shape(let i)? = hit { return i }; if case .close(let i)? = hit { return i }; return nil }()
         if hover != store.hover { store.hover = hover }
-        let interactive = hit != nil
-        for p in panels {
-            let on = interactive && OverlayGeometry.frame(of: p.display).contains(pointer)
-            if p.ignoresMouseEvents == on { p.ignoresMouseEvents = !on }
-        }
+        for panel in panels { panel.takeClicks(hit != nil, at: pointer) }
         // Drive mode treats these as windows on top (OwnWindows).
         var rects = Array(store.cardFrames.values)
         if let h = store.hover, let it = items.first(where: { $0.id == h }) {
@@ -331,10 +288,8 @@ public final class DrawOverlayController {
     // MARK: clicks
 
     /// Left click: dismiss. Right click: the menu. Cards handle their own clicks.
-    func handle(_ e: NSEvent, in panel: DrawPanel) -> Bool {
-        guard e.type == .leftMouseDown || e.type == .rightMouseDown || (e.type == .leftMouseDown && e.modifierFlags.contains(.control)) else {
-            return false
-        }
+    func handle(_ e: NSEvent, in panel: OverlayPanel) -> Bool {
+        guard e.type == .leftMouseDown || e.type == .rightMouseDown else { return false }
         let p = Displays.pointer
         guard let hit = DrawHitTest.hit(p, items: store.items, cards: store.cardFrames, hover: store.hover, time: store.now,
                                         bounds: bounds(for:)) else { return false }
@@ -352,7 +307,7 @@ public final class DrawOverlayController {
         }
     }
 
-    func menu(for id: String, event: NSEvent, in panel: DrawPanel) {
+    func menu(for id: String, event: NSEvent, in panel: OverlayPanel) {
         let m = NSMenu(title: "Drawing")
         m.addItem(BlockMenuItem("Erase this drawing") { [weak self] in self?.store.dismiss(id: id) })
         if let w = store.items.first(where: { $0.id == id })?.window {

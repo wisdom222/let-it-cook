@@ -115,12 +115,11 @@ public final class BuddyModel: ObservableObject {
     @Published public var ink: [Ink] = []
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
-    @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
-        didSet {}
-    }
+    @Published public private(set) var ripple: (point: CGPoint, time: Double)?
 
     @Published public var anchor: CGPoint?
     public var followPointer = true
+    var showsPill: Bool { confirm != nil || (visible && state != .idle && !labelText.isEmpty) }
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -379,7 +378,7 @@ public final class BuddyModel: ObservableObject {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         var p = pose
-        p.time = t
+        let reduce = Theme.Motion.reduce
         // mic level: 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
@@ -417,7 +416,12 @@ public final class BuddyModel: ObservableObject {
             let ax = k * (target.x - p.tip.x) - damp * velocity.x
             let ay = k * (target.y - p.tip.y) - damp * velocity.y
             velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            if reduce || (hypot(target.x - p.tip.x, target.y - p.tip.y) < 0.05 && hypot(velocity.x, velocity.y) < 0.5) {
+                p.tip = target
+                velocity = .zero
+            } else {
+                p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            }
             p.trail = []
         }
         // landing callbacks
@@ -427,13 +431,13 @@ public final class BuddyModel: ObservableObject {
             due.forEach { $0.1() }
         }
         // idle breathing 2 s after the last state change
-        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+        if !reduce, flight == nil, t - lastStateChange > 2 {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0
         }
         // error shake: 3 cycles, 6 pt, 0.4 s
-        if let e = errorStart, t - e < 0.4, !Theme.Motion.reduce {
+        if let e = errorStart, t - e < 0.4, !reduce {
             p.shake = 6 * sin((t - e) / 0.4 * 3 * 2 * .pi) * (1 - (t - e) / 0.4)
         } else {
             p.shake = 0
@@ -445,6 +449,13 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
+        // A resting companion breathes by 1.5 pt. Publish changes at subpixel
+        // intervals without slowing the pointer, captions or confirmation clock.
+        if state == .idle, bubble == nil, confirm == nil, ink.isEmpty, ripple == nil, burstStart == nil {
+            if !visible || (p.breath > 0 && abs(p.breath - pose.breath) < 0.05) { p.breath = pose.breath }
+            if p == pose { return }
+        }
+        p.time = t
         pose = p
     }
 }

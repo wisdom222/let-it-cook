@@ -8,6 +8,38 @@ import Testing
     let point = CGPoint(x: -1200.5, y: 0.25)
     let map = Mapping(shotW: 1280, shotH: 831, display: .init(id: 8, x: -1512, y: -400, widthPt: 1512, heightPt: 982, scale: 2))
 
+    @Test func restingPoseUpdatesSparinglyAndTracksMovementAndCaptionsOnTheNextTick() {
+        let m = BuddyModel()
+        var t = BuddyModel.now
+        func advance(_ p: CGPoint) {
+            t += 1.0 / 60
+            m.advance(pointer: p, now: t, area: screen)
+        }
+        for _ in 0..<180 { advance(point) }
+        #expect(m.pose.tip == BuddyModel.restTip(point, area: screen))
+        var changed = 0
+        for _ in 0..<648 {
+            let before = m.pose
+            advance(point)
+            if m.pose != before { changed += 1 }
+        }
+        #expect(changed <= 120)  // three 3.6 s breaths, no more than 40 steps each
+        let tip = m.pose.tip
+        let next = CGPoint(x: point.x + 100, y: point.y)
+        advance(next)
+        #expect(m.pose.tip != tip && m.pose.time == t)
+        m.anchor = point
+        m.visible = false
+        advance(next)
+        let still = m.pose
+        for _ in 0..<120 { advance(next) }
+        #expect(m.pose == still)
+        m.visible = true
+        m.bubble = .init(text: "Listening", style: .spoken, start: t)
+        advance(next)
+        #expect(m.pose.time == t)
+    }
+
     @Test func pinnedPointSurvivesPointerMovementButNotAWindowOrDisplayChange() throws {
         var cfg = SessionConfig()
         cfg.captureMode = .screen

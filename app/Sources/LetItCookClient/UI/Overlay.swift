@@ -1,18 +1,22 @@
 import AppKit
+import Combine
 import SwiftUI
 
-/// Transparent panel covering one screen at screen-saver level. Click-through
-/// everywhere except over a pill (stop, cancel, now): `OverlayController`
-/// turns mouse events on only while the pointer is over one. Never activates
-/// Let it Cook. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
-/// user lets the model see Let it Cook.
+/// Shared by the companion and drawings. Both pass clicks through outside
+/// their controls. Only the companion can take focus (for confirmations).
 final class OverlayPanel: NSPanel {
-    let displayID: CGDirectDisplayID
+    let bounds: CGRect
+    let safe: CGRect
+    private weak var drawings: DrawOverlayController?
 
-    init(screen: NSScreen, displayID: CGDirectDisplayID) {
-        self.displayID = displayID
-        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = .screenSaver
+    init(frame: CGRect, bounds: CGRect, safe: CGRect? = nil, capture: Bool,
+         drawings: DrawOverlayController? = nil, host: NSView) {
+        self.bounds = bounds
+        self.safe = safe ?? bounds
+        self.drawings = drawings
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = drawings == nil ? .screenSaver : NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
+        isMovable = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -21,21 +25,35 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        sharingType = .none
-        setFrame(screen.frame, display: false)
+        sharingType = capture ? .readOnly : .none
+        setFrame(frame, display: false)
+        contentView = host
+        orderFrontRegardless()
+        OwnWindows.set(windowNumber, ignoresMouseEvents: true)
     }
+
+    func retire() {
+        orderOut(nil)
+        OwnWindows.set(windowNumber, ignoresMouseEvents: false)  // the number may be reused
+    }
+
+    func takeClicks(_ active: Bool, at pointer: CGPoint) {
+        let on = active && bounds.contains(pointer)
+        if ignoresMouseEvents == on { ignoresMouseEvents = !on }
+    }
+
     /// Drive mode lets clicks through this window only while it ignores mouse events.
     override var ignoresMouseEvents: Bool {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
     }
-    override var canBecomeKey: Bool { true }  // Esc on the confirmation pill
+    override var canBecomeKey: Bool { drawings == nil }
     override var canBecomeMain: Bool { false }
 
     /// Input Let it Cook posted itself never reaches the pill: the agent cannot
     /// answer its own question.
     override func sendEvent(_ event: NSEvent) {
         if Self.dropsInjected(event.type, event.cgEvent) { return }
-        super.sendEvent(event)
+        if drawings?.handle(event, in: self) != true { super.sendEvent(event) }
     }
 
     static let inputTypes: Set<NSEvent.EventType> = [
@@ -133,6 +151,8 @@ struct OverlayRootView: View {
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
+            }
+            if onThisScreen && (model.showsPill || (model.visible && model.bubble != nil)) {
                 layout {
                     VStack(alignment: layout.left ? .trailing : .leading, spacing: 5) {
                         if let b = model.bubble, model.confirm == nil {
@@ -251,7 +271,7 @@ struct PillContent: View {
                 }
                 .id(c.id)
                 .onHover { model.hoverConfirm($0) }
-            } else if model.state != .idle && !model.labelText.isEmpty {
+            } else if model.showsPill {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
             }
         }
@@ -290,36 +310,38 @@ public final class OverlayController {
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
     public let drawing = DrawOverlayController()
-    var panels: [OverlayPanel] = []
-    var areas: [(full: CGRect, safe: CGRect)] = []
-    var timer: Timer?
-    var observer: NSObjectProtocol?
+    private var panels: [OverlayPanel] = []
+    private var timer: Timer?
+    private var screens: AnyCancellable?
+    private var lastPill: CGRect?
+
+    deinit { timer?.invalidate() }
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
     }
 
     public func show() {
+        guard timer == nil else { return }
         drawing.show()
         rebuild()
-        timer?.invalidate()
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        if observer == nil {
-            observer = NotificationCenter.default.addObserver(
-                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in
+        screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in
                 self?.drawing.rebuild()
                 self?.rebuild()
             }
-        }
     }
 
     public func hide() {
         timer?.invalidate()
         timer = nil
-        panels.forEach { $0.orderOut(nil) }
+        screens = nil
+        panels.forEach { $0.retire() }
+        panels.removeAll()
+        lastPill = nil
         OwnWindows.setTakingClicks([])
         drawing.hide()
     }
@@ -338,41 +360,34 @@ public final class OverlayController {
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
     func rebuild() {
-        for p in panels {
-            p.orderOut(nil)
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
-        }
-        areas.removeAll()
+        panels.forEach { $0.retire() }
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
-            let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
             let visible = screen.visibleFrame
             let safe = CGRect(x: visible.minX - screen.frame.minX, y: screen.frame.maxY - visible.maxY,
                               width: visible.width, height: visible.height).insetBy(dx: 8, dy: 8)
-            areas.append((b, safe.offsetBy(dx: b.minX, dy: b.minY)))
             let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size, safe: safe))
-            p.contentView = host
-            p.orderFrontRegardless()
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
-            return p
+            return OverlayPanel(frame: screen.frame, bounds: b, safe: safe.offsetBy(dx: b.minX, dy: b.minY),
+                                capture: visibleToCapture, host: host)
         }
     }
 
     func step() {
-        let pointer = Displays.pointer
-        let area = areas.first { $0.full.contains(model.anchor ?? pointer) }
-        model.advance(pointer: pointer, area: area?.safe)
-        drawing.step(pointer: pointer, now: model.pose.time)
+        let pointer = Displays.pointer, now = BuddyModel.now
+        let area = panels.first { $0.bounds.contains(model.anchor ?? pointer) }
+        model.advance(pointer: pointer, now: now, area: area?.safe)
+        drawing.step(pointer: pointer, now: now)
         // Clicks pass through except over a pill.
-        let pill = model.visible && model.state != .idle ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
+        let pill = model.showsPill ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
+        guard pill != nil || lastPill != nil else { return }
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
-        OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
-        let overPill = pill?.contains(pointer) ?? false
-        for (p, bounds) in zip(panels, areas) {
-            let interactive = overPill && bounds.full.contains(pointer)
-            if p.ignoresMouseEvents == interactive { p.ignoresMouseEvents = !interactive }
+        if pill != lastPill {
+            lastPill = pill
+            OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
         }
+        let overPill = pill?.contains(pointer) ?? false
+        for panel in panels { panel.takeClicks(overPill, at: pointer) }
     }
 }

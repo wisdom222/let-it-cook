@@ -29,6 +29,19 @@ import LetItCookCore
         return (m, b)
     }
 
+    @Test func hidingTheBuddyKeepsConfirmationAvailableAndItsDeadlineIntact() {
+        let (m, b) = model()
+        m.visible = false
+        #expect(m.showsPill)
+        m.advance(pointer: .zero, now: b.t + 11)
+        #expect(b.answers.count == 1 && b.answers[0].0 == "c1" && !b.answers[0].1)
+        #expect(!m.showsPill)
+        m.set(state: .working)
+        #expect(!m.showsPill)
+        m.visible = true
+        #expect(m.showsPill)
+    }
+
     @Test func editingASpokenSearchCanOnlyDeclineAndAskForFreshReview() {
         let (m, b) = model()
         var edits = [String]()
