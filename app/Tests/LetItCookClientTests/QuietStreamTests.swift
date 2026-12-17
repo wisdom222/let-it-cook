@@ -71,6 +71,72 @@ import Testing
         #expect(c.framesSeen == 2)
     }
 
+    @Test func anOlderBufferOrIdleCallbackCannotCancelThePostWritePicture() throws {
+        let (c, box) = try capturer(quiet: 0.2, answer: false, window: true)
+        let pb = try SecureFieldMaskTests.white()
+        let older = c.clock.now() - 0.1
+        c.requestSnapshot(afterWrite: c.clock.now())
+        c.process(pb, status: .complete, displayTime: nil, captured: older)
+        c.process(pb, status: nil, displayTime: nil, captured: older)
+        c.process(pb, status: .idle, displayTime: nil, captured: c.clock.now())
+        #expect(c.framesSeen == 0)
+        box.pending?(pb)
+        drain(c)
+        #expect(c.framesSeen == 1 && !c.snapshotPending)
+    }
+
+    @Test func aStalledPostWriteSnapshotCannotSuppressIdleHeartbeats() throws {
+        let (c, box) = try capturer(quiet: 1.5, answer: false, window: true)
+        c.bound = ProcessIdentity.of(ProcessInfo.processInfo.processIdentifier)
+        var checks = 0
+        c.secureFields = { _ in checks += 1; return .hold(.focusedUnknown) }
+        c.requestSnapshot(afterWrite: c.clock.now())
+        let pb = try SecureFieldMaskTests.white()
+        c.process(pb, status: .idle, displayTime: nil, captured: c.clock.now())
+        box.pending?(pb)
+        drain(c)
+        #expect(checks == 1 && c.framesSeen == 0 && box.frames.isEmpty)
+    }
+
+    @Test func aNewerUnchangedBufferRefreshesAccessibilityExactlyOnceAndStillChecksPrivacy() throws {
+        let (c, box) = try capturer(quiet: 0.2, answer: false, window: true)
+        let pb = try SecureFieldMaskTests.white()
+        c.bound = ProcessIdentity.of(ProcessInfo.processInfo.processIdentifier)
+        var checks = 0
+        c.secureFields = { _ in checks += 1; return .hold(.focusedUnknown) }
+        c.process(pb, status: .complete, displayTime: nil, captured: c.clock.now())
+        checks = 0
+        c.requestSnapshot(afterWrite: c.clock.now())
+        c.process(pb, status: .complete, displayTime: nil, captured: c.clock.now())
+        c.process(pb, status: .complete, displayTime: nil, captured: c.clock.now())
+        box.pending?(pb)
+        drain(c)
+        #expect(checks == 1 && c.framesSeen == 3 && box.frames.isEmpty)
+    }
+
+    @Test func anOlderFrameEncodedAfterTheWriteStillNeedsARefresh() throws {
+        let (c, box) = try capturer(quiet: 0.2, window: true)
+        let write = c.clock.now()
+        c.send(Data(), width: 160, height: 120, changed: nil, area: c.display, windows: 1, captured: write - 0.01)
+        c.requestSnapshot(afterWrite: write)
+        drain(c)
+        #expect(box.asked == 1 && c.framesSeen == 1)
+    }
+
+    @Test func aSuspendedStreamCancelsEvenAPostWriteSnapshot() throws {
+        let (c, box) = try capturer(quiet: 0.2, answer: false, window: true)
+        let pb = try SecureFieldMaskTests.white()
+        let older = c.clock.now()
+        c.requestSnapshot(afterWrite: c.clock.now())
+        box.pending?(pb)
+        drain(c)
+        c.requestSnapshot(afterWrite: c.clock.now())
+        c.process(pb, status: .suspended, displayTime: nil, captured: older)
+        box.pending?(pb)
+        drain(c)
+        #expect(box.asked == 2 && c.framesSeen == 1 && box.frames.isEmpty && !c.snapshotPending)
+    }
+
     @Test func aSilentStreamGetsAFreshPictureAsAHeartbeat() throws {
         let (c, box) = try capturer(quiet: 1.5)
         let before = c.clock.now()

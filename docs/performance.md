@@ -187,6 +187,18 @@ On the same Mac, a development harness linked the debug client to the local serv
 
 All 24 searches per build returned successful native insert and press acknowledgements and the expected text. The new client asks for one fresh image if the window has yet to send a frame after a successful Accessibility write. It uses the same app filter, password masking and geometry checks as the stream. The two baseline blocks delivered 50 frames in total and the two revised blocks delivered 51. These timings exclude speech duration, human review and read-back. They measure one repeated phrase in one app. The preceding Freefall comparison uses a different test.
 
+#### When a queued frame arrives during a snapshot
+
+We repeated the same verified search against [7623218](https://github.com/wisdom222/let-it-cook/commit/76232187aca30b0d17aa8388df2c881b948c57e9). Each row covers four blocks of 32 in A–B–B–A order, 64 searches per version. In the first set we varied the delay after the empty field's Accessibility table arrived. In the other two we aimed for a collision with the next stream frame by supplying the clip 140, 147 or 154 ms after capture of the empty field, after the first trial in each block.
+
+| Timing | Write to press, earlier → revised p50 / p95 ms | Clip to completion, earlier → revised p50 / p95 ms |
+|---|---:|---:|
+| Variable delay | 100 / 108 → 99 / 110 | 198.5 / 210 → 199 / 223 |
+| Near a frame boundary | 103 / 341 → 97 / 115 | 200.5 / 433 → 193 / 232 |
+| Same boundary test with idle heartbeat protection | 101 / 335 → 95 / 127 | 204 / 426 → 190 / 257 |
+
+All 384 searches passed read-back. A stream frame captured before the snapshot request could arrive late, cancel the snapshot and cost another 250 ms at 4 fps. Preserving the refresh reduced long waits near that boundary. The variable-delay set showed no clear speedup. The final version also lets a due heartbeat proceed while a snapshot is outstanding. In its 64 boundary trials, one write-to-press interval exceeded 170 ms, including 179 ms in an Accessibility read.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.

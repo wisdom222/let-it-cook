@@ -76,6 +76,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var gate = FrameGate()
     var seq: UInt32 = 0
     var lastSent: Double = -1
+    private var lastCaptured: Double?
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
@@ -446,6 +447,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Latest stream callback or snapshot attempt on the session clock.
     var lastCallback: Double = -1
     private var lastSnapshot: Double = -1
+    private var pendingWrite: Double?
     var snapshotPending = false
     var filterPending = false
     private var nextFilter: SCContentFilter?
@@ -469,17 +471,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !stopped, !snapshotPending, !filterPending, !regionPending else { return }
         let asked = clock.now()
         if let afterWrite {
-            guard options.guardsFrames, lastSent < afterWrite else { return }
+            guard options.guardsFrames, (lastCaptured ?? lastSent) < afterWrite else { return }
         } else if asked - max(lastCallback, lastSent) < options.heartbeat { return }
         refreshRegionIfDue()
         guard !regionPending else { return }
         let area = display, since = regionSince, filter = snapshotFilter
         lastCallback = asked
         snapshotPending = true
+        pendingWrite = afterWrite == nil ? nil : asked
         snapshot(configuration(for: area)) { [weak self] pb in
             guard let self else { return }
             self.queue.async {
                 self.snapshotPending = false
+                self.pendingWrite = nil
                 // A same-size move can change every coordinate without changing the buffer size.
                 guard let pb, !self.stopped, self.lastCallback == asked,
                       !self.regionPending, self.display == area, self.regionSince == since,
@@ -508,14 +512,24 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
-        // A stream buffer queued before a snapshot must never restore older pixels.
-        if let captured, captured < lastSnapshot { return }
-        lastCallback = clock.now()
+        // Discard late pixels, never a suspension or blanking signal.
+        let complete = status == nil || status == .complete
+        if complete || status == .idle, let captured, captured < lastSnapshot { return }
+        // A queued buffer cannot answer a post-write request. Prefer a newer
+        // complete frame, but keep heartbeats running if the snapshot stalls.
+        let now = clock.now()
+        if let pendingWrite {
+            if status == .idle && now - lastSent < options.heartbeat { return }
+            if complete, let captured, captured < pendingWrite { return }
+        }
+        let forWrite = pendingWrite != nil
+        pendingWrite = nil
+        lastCallback = now
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
-        if let status, status != .complete {
+        if !complete {
             if status != .idle { return }
             heartbeatIfDue(pb, area: area, captured: captured)
             return
@@ -529,8 +543,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || captured == lastSnapshot || clock.now() - lastSent >= options.heartbeat {
-            // An empty rect marks a heartbeat: same picture, nothing to re-check.
+        // Refresh the AX table even when the grid missed a small edit.
+        if changed != nil || forWrite || captured == lastSnapshot || now - lastSent >= options.heartbeat {
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
         }
     }
@@ -630,6 +644,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
+        lastCaptured = captured
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
                               cropped: area != fullDisplay, windows: windows, captured: captured))

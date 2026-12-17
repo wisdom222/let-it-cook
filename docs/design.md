@@ -13,7 +13,7 @@ A spoken request goes through a short sequence.
 
 Selection questions and source lookup have their own paths. A selection requires deliberate preview and submission. Only a plain answer is displayed, even when the text resembles a command. Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
 
-A still display can stop delivering idle frames. After a full heartbeat without a callback or a sent frame, the client can request one fresh image from ScreenCaptureKit. It uses the live stream’s content filter, crop, process binding and password masking. A stream callback, crop change, filter change or stop invalidates a pending image. No stored frame gets a new capture time.
+A still display can stop delivering idle frames. After a full heartbeat of silence, the client requests one fresh image from ScreenCaptureKit. In Private mode it can also request an image immediately after a verified write to a numbered field. A queued older frame cannot cancel that refresh. A newer complete frame wins and triggers an Accessibility read even if the change was too small for the pixel grid. Both paths keep the stream’s filter, crop, process binding and password masking. Changing the crop or filter, suspending the stream or stopping capture invalidates the pending image.
 
 ## Short speech on a Mac
 
