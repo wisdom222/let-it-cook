@@ -832,7 +832,12 @@ class Brain:
                 self._focus = None
         if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
-        return {"targets": targets, "held": held, "app": app}
+        plan = {"targets": targets, "held": held, "app": app}
+        if self.table is None and self.elements and self.elements.expected:
+            plan["stale_point"] = v in ("click", "double", "drag") or (
+                v in ("hold", "release") and a.get("key") in ("mouse", "all")
+            )
+        return plan
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
@@ -1584,13 +1589,10 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
-        frame = frames[-1]
         self.draw_budget.new_turn()
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        frame = self.ring.newest()
+        if self.elements:
+            await self.elements.wait_for(frame)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1600,7 +1602,10 @@ class Brain:
             return 0, True  # capture paused during an accessibility read
         if self.extra_images:
             self.extra_images = [f for f in self.extra_images if f.generation == frame.generation]
-        table = self.table
+        # A newer screenshot may have arrived during either read.
+        frames = self.ring.latest(self.cfg.frames_per_turn)
+        frame = frames[-1]
+        self.table = table = self.elements.for_frame(frame) if self.elements else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # Capture can restart at frame 1. Never carry feedback across a hold.
@@ -1931,8 +1936,8 @@ class Brain:
             return False
         if f.layout != base.layout:
             return False
-        now = await self.elements.wait_for(f.seq, f.width, f.height, timeout=0.2)
-        if now is None or now.frame_seq < f.seq:
+        now = await self.elements.wait_for(f, timeout=0.2)
+        if now is None:
             return False
         return now is planned or (now.truncated == planned.truncated and now.elements == planned.elements)
 
@@ -2002,15 +2007,11 @@ class Brain:
                 return True
         return False
 
-    async def _app_state(self, frame: Frame) -> str:
+    def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
         can read the result label instead of only squinting at pixels."""
-        if self.elements is None:
-            return ""
-        # Never wait here (a decision is on the critical path) and never use a
-        # table read before this frame: its values could contradict the image.
-        table = self.elements.for_frame(frame.width, frame.height)
-        state = table.state_text() if table and table.frame_seq >= frame.seq else ""
+        table = self.elements.for_frame(frame) if self.elements else None
+        state = table.state_text() if table else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
     def frontmost_app(self) -> str | None:
@@ -2068,7 +2069,7 @@ class Brain:
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + await self._app_state(frame),
+            + self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2093,7 +2094,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:

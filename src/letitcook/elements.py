@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .commands import element_name, element_role, quote
+from .types import Frame
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -104,9 +105,6 @@ class ElementTable:
 
     def __len__(self) -> int:
         return len(self.elements)
-
-    def fits(self, width: int, height: int) -> bool:
-        return (self.width, self.height) == (width, height)
 
     def at(self, x: int, y: int) -> list[tuple[int, dict]]:
         """Visible layers and interactive controls first. Keep overlaps for safety checks."""
@@ -191,12 +189,17 @@ def parse_table(data: dict) -> ElementTable:
         raise ValueError("invalid or oversized element list")
     w, h = frame
     out: dict[int, dict] = {}
+    seen = set()
     for e in els:
-        if not isinstance(e, dict):
+        n = _int(e.get("n")) if isinstance(e, dict) else None
+        if n is None or n < 1 or n in seen:
             raise ValueError("invalid element")
-        n, role = _int(e.get("n")), _clean_text(e.get("role"))
+        seen.add(n)  # even hidden and excess rows must not alias a visible control
+        if len(out) >= MAX_ELEMENTS:
+            continue
+        role = _clean_text(e.get("role"))
         box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
-        if n is None or n < 1 or role is None or None in box or n in out:
+        if role is None or None in box:
             raise ValueError("invalid element")
         x, y, ew, eh = box
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
@@ -218,8 +221,6 @@ def parse_table(data: dict) -> ElementTable:
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el
-        if len(out) >= MAX_ELEMENTS:
-            break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
     return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
 
@@ -232,11 +233,13 @@ class ElementStore:
         self.latest: ElementTable | None = None
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
-        self.received = 0
+        self.expected = False  # the Mac advertised or sent ax.elements
 
     def put(self, table: ElementTable) -> None:
+        if self.latest is not None and table.frame_seq < self.latest.frame_seq:
+            return
+        self.expected = True
         self.latest = table
-        self.received += 1
         self._changed.set()
         self._replaced.set()
 
@@ -249,20 +252,24 @@ class ElementStore:
                 t is not None
                 and data.get("table") == t.table
                 and _int(seq) is not None
+                and seq > t.frame_seq
                 and frame == [t.width, t.height]
             ):
-                t.frame_seq = max(t.frame_seq, seq)
-                self.received += 1
+                t.frame_seq = seq
                 self._changed.set()
             return
         self.put(parse_table(data))
 
     def clear(self) -> None:
         self.latest = None
+        self._changed.set()
 
-    def for_frame(self, width: int, height: int) -> ElementTable | None:
+    def for_frame(self, frame: Frame, *, pending=False) -> ElementTable | None:
+        """An older table can identify a candidate only. A command needs the exact frame."""
         t = self.latest
-        return t if t is not None and t.fits(width, height) else None
+        if t is None or (t.width, t.height) != (frame.width, frame.height):
+            return None
+        return t if t.frame_seq == frame.seq or (pending and t.frame_seq < frame.seq) else None
 
     async def next_table(self, previous: ElementTable | None) -> ElementTable:
         """Wait for new contents. An `unchanged` update only advances frame_seq."""
@@ -271,22 +278,19 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
-        """The newest table for this frame size, waiting (bounded) for one
-        read at or after frame `seq` when the newest is older."""
-        loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
-        while True:
-            t = self.latest
-            if t is not None and t.frame_seq >= seq:
-                break
-            left = end - loop.time()
-            if left <= 0 or self.received == 0:
-                break
-            self._changed.clear()
-            try:
-                async with asyncio.timeout(left):  # not wait_for: see tests/test_no_wait_for.py
+    async def wait_for(self, frame: Frame, timeout: float = 0.3) -> ElementTable | None:
+        """Wait for an in-flight read, never substituting a table from a different frame."""
+        if not self.expected:
+            return None
+        if self.latest is not None and self.latest.frame_seq >= frame.seq:
+            return self.for_frame(frame)
+        try:
+            async with asyncio.timeout(timeout if self.latest is not None else min(timeout, 0.12)):
+                while self.latest is None or self.latest.frame_seq < frame.seq:
+                    self._changed.clear()
                     await self._changed.wait()
-            except TimeoutError:
-                break
-        return self.for_frame(width, height)
+                    if self.latest is None:
+                        return None  # capture paused
+        except TimeoutError:
+            return None
+        return self.for_frame(frame)

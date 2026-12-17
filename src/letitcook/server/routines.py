@@ -67,13 +67,13 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | None:
         frame = brain.ring.newest()
         if not frame or not brain.elements or step.action == "plan":
             return None
-        table = await brain.elements.wait_for(frame.seq, frame.width, frame.height)
+        await brain.elements.wait_for(frame)
         if brain.ring.blocked(generation):
             return RunResult("stopped", "Screen capture paused during the routine")
         if session.guard_tripped() or session.stopping:
             return RunResult("stopped")
         frame = brain.ring.newest()
-        if not table or not frame or table.frame_seq != frame.seq or not table.fits(frame.width, frame.height):
+        if not frame or not (table := brain.elements.for_frame(frame)):
             return None
         if strict and (
             session.current_table() is not table

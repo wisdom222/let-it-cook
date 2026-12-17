@@ -472,6 +472,7 @@ class Session:
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
         self.target_app = target if isinstance(target, str) and target.strip() else None
+        self.elements.expected = bool(self.target_app) and not self.local and "ax.elements" in self.capabilities
         capture = data.get("capture")
         if capture is not None and capture not in ("screen", "app"):
             raise ValueError("invalid capture")
@@ -951,7 +952,8 @@ class Session:
                 # that app's elements and nothing else (PROTOCOL.md).
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
-                if not self.frame_hold():
+                f = self.ring.get(d.get("frame_seq"))
+                if f and self.ring.current(f) and d.get("frame") == [f.width, f.height]:
                     self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1472,20 +1474,16 @@ class Session:
     }
 
     def current_table(self, *, pending=False):
-        """An older table can identify a candidate only. A command needs the exact frame."""
         frame = self.ring.newest()
         if not frame or not self.frame_ready(frame) or self.clock.now() - frame.t > 1.5:
             return None
-        table = self.elements.for_frame(frame.width, frame.height)
-        if table and (table.frame_seq == frame.seq or pending and table.frame_seq < frame.seq):
-            return table
-        return None
+        return self.elements.for_frame(frame, pending=pending)
 
     async def synced_table(self, timeout=0.12):
         """Only task workers can wait for AX. Always recheck the newest frame after yielding."""
-        frame, table = self.ring.newest(), self.elements.latest
-        if frame and table and table.frame_seq < frame.seq and self.frame_ready(frame):
-            await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=timeout)
+        frame = self.ring.newest()
+        if frame and self.frame_ready(frame):
+            await self.elements.wait_for(frame, timeout)
         return self.current_table()
 
     def table_layout(self, table):

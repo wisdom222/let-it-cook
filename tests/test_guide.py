@@ -25,6 +25,7 @@ from letitcook.clock import SessionClock
 from letitcook.act.executor import ExecResult
 from letitcook.act.events import HeldState
 from letitcook.capture.ring import FrameRing
+from letitcook.elements import ElementStore
 from letitcook.providers.fake import FakeProvider
 from letitcook.safety.gate import SafetyGate
 from letitcook.safety.killswitch import KillSwitch
@@ -174,9 +175,9 @@ def guide_brain(script, elements=None):
     ring.push(Frame(frame()[13:], W, H, 0.1), seq=17)
     rec = Recorder()
 
-    class Elements:
-        async def wait_for(self, seq, w, h):
-            return elements
+    store = ElementStore()
+    if elements is not None:
+        store.put(elements)
 
     brain = Brain(
         provider=FakeProvider(script=script),
@@ -186,7 +187,7 @@ def guide_brain(script, elements=None):
         gate=SafetyGate(None),
         clock=SessionClock(),
         printer=lambda _: None,
-        elements=Elements() if elements else None,
+        elements=store if elements is not None else None,
         config=BrainConfig(guide=True, dry_run=False, max_turns=3),
     )
     return brain, rec

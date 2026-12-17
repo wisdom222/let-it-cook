@@ -54,7 +54,7 @@ def test_live_and_planner_wait_on_the_same_store():
         initial = table(FIELD, seq=1)
         store.put(initial)
         live = [asyncio.create_task(store.next_table(initial)) for _ in range(2)]
-        planner = asyncio.create_task(store.wait_for(2, W, H, timeout=5))
+        planner = asyncio.create_task(store.wait_for(Frame(b"", W, H, 0, seq=2), timeout=5))
         await asyncio.sleep(0)
         store.receive(dict(table="t1", frame_seq=2, frame=[W, H], unchanged=True))
         assert await asyncio.wait_for(planner, 2) is initial
@@ -121,6 +121,8 @@ def test_table_privacy_and_validation():
         dict(payload(FIELD), frame=[0, 10]),
         dict(payload(FIELD), elements=[dict(FIELD, n="1")]),
         dict(payload(FIELD), elements=[FIELD, FIELD]),
+        payload(dict(FIELD, x=-100), FIELD),
+        payload(*(dict(FIELD, n=i) for i in range(1, 151)), FIELD),
         dict(payload(FIELD), elements=[dict(FIELD, n=i) for i in range(1, 400)]),
     ]:
         with pytest.raises(ValueError):
@@ -156,19 +158,111 @@ def test_prompt_lists_elements_in_the_models_space():
 def test_store_waits_for_a_table_of_the_frame():
     async def run():
         s = ElementStore()
-        assert await s.wait_for(5, W, H, timeout=0.05) is None  # nothing received: no wait
+        assert await s.wait_for(Frame(b"", W, H, 0, seq=5), timeout=0.05) is None  # nothing received: no wait
         s.put(table(FIELD, seq=4))
         late = asyncio.get_running_loop().call_later(0.05, s.put, table(SEARCH, table="t2", seq=5))
-        got = await s.wait_for(5, W, H, timeout=1)
+        got = await s.wait_for(Frame(b"", W, H, 0, seq=5), timeout=1)
         assert got.table == "t2"
-        assert await s.wait_for(9, 999, H, timeout=0.01) is None  # another frame size
+        assert await s.wait_for(Frame(b"", 999, H, 0, seq=5), timeout=0.01) is None  # another frame size
+        assert await s.wait_for(Frame(b"", W, H, 0, seq=6), timeout=0.01) is None  # timeout
+        assert await s.wait_for(Frame(b"", W, H, 0, seq=4)) is None  # too new
         late.cancel()
         # `unchanged`: the same table holds for a newer frame, no re-send.
         s.receive(dict(table="t2", frame_seq=8, frame=[W, H], unchanged=True))
         assert s.latest.frame_seq == 8 and s.latest.table == "t2" and 2 in s.latest.elements
         s.receive(dict(table="old", frame_seq=12, frame=[W, H], unchanged=True))  # not the newest table: ignored
         assert s.latest.frame_seq == 8
-        assert (await s.wait_for(8, W, H, timeout=1)).table == "t2"
+        assert (await s.wait_for(Frame(b"", W, H, 0, seq=8), timeout=1)).table == "t2"
+
+    asyncio.run(run())
+
+
+def test_only_accept_tables_for_received_frames_of_the_same_size():
+    async def run():
+        async with client() as (_, s):
+
+            async def receive(**kw):
+                await s.receive(json.dumps({"type": "ax.elements", "data": payload(SEARCH, **kw)}))
+
+            await receive(seq=18)
+            await receive(size=(W, H + 1))
+            assert s.elements.latest is None
+            await receive()
+            assert s.elements.latest.frame_seq == 17
+            pending = asyncio.create_task(s.elements.wait_for(Frame(b"", W, H, 0, seq=18), timeout=10))
+            await asyncio.sleep(0)
+            s.note_frames_held("paused")
+            await receive()
+            assert s.elements.latest is None
+            assert await asyncio.wait_for(pending, 1) is None
+
+    asyncio.run(run())
+
+
+def test_mismatched_controls_never_supply_commands_or_verification_text():
+    async def run():
+        async with client(decider="fake") as (_, s):
+            f = s.ring.newest()
+            brain = s.brain(model=FakeProvider())
+            for seq in (f.seq - 1, f.seq + 1):
+                s.elements.put(table(SEARCH, RESULT, seq=seq))
+                assert not brain._app_state(f)
+                with pytest.raises(ValueError, match="invalid command batch"):
+                    await brain.raw(["press #2"])
+
+    asyncio.run(run())
+
+
+def test_a_late_table_cannot_replace_newer_controls_or_hide_a_risky_point():
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            f = s.ring.newest()
+            s.elements.put(table(SEND, seq=f.seq - 1))
+            s.elements.receive(payload(SEARCH, table="older", seq=f.seq - 2))
+            assert s.elements.latest.table == "t1"
+            work = asyncio.create_task(s.call("act", lines=["click 20 65"]))
+            q = await until(ws, "confirm.request")
+            assert "click 20 65" in q["summary"] and "Send" not in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+def test_screen_without_a_target_never_waits_for_app_controls():
+    from test_server import client as mac
+
+    async def run():
+        async with mac(capabilities=["ax.elements"]) as (_, s):
+            assert not s.elements.expected
+
+    asyncio.run(run())
+
+
+def test_planner_waits_for_first_mac_table_and_uses_the_frame_that_matches():
+    from test_server import client as mac
+
+    async def run():
+        async with mac("dry-run", target_app="FixtureApp", capabilities=["ax.elements"]) as (_, s):
+            planner = FakeProvider(script='done "ready"\n')
+            brain = s.brain(model=planner)
+            seen = []
+
+            async def emit(*args, **kwargs):
+                pass
+
+            async def reply(key, kind, timeout, *, cmds):
+                seen.append(cmds[0]["frame_seq"])
+                return {"ok": True}
+
+            s.emit, s.request = emit, reply
+            task = asyncio.create_task(brain.run("read the current screen"))
+            await asyncio.sleep(0.02)
+            s.media(frame(18, "red"))
+            s.elements.receive(payload(SEARCH, table="new", seq=18))
+            assert (await task).status == "done"
+            assert seen == [18]
+            assert '#2 button "Search"' in planner.calls[0]["messages"][1].content
 
     asyncio.run(run())
 

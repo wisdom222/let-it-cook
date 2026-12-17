@@ -1007,6 +1007,7 @@ class SafetyGate:
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
+        stale_point: bool = False,
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -1026,6 +1027,8 @@ class SafetyGate:
             return rule
         if not self.needs_risk_check(cmd, held):
             return Verdict("allow")
+        if stale_point:
+            return Verdict("confirm", "target is unverified because its controls are out of date")
         if allow_fast and (why := self.fast_allow(cmd, held)):
             return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
 
