@@ -51,6 +51,20 @@ Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --memory --auto` 
 
 The clips ask for a name, a reply language, an appearance preference or a frequent workflow. Distractors include negations, compounds, statements and questions about other people. Both settings missed the same two English clips. One decoded “light” as “like” and one ended in “this a” instead of “this app”. The parser avoids guessing which record to display. Unmatched requests can follow the normal planner path. Speech recognition could drop a negation in other recordings. A zero count here is limited to these synthetic clips.
 
+### Classifying a spoken preference
+
+A separate development probe used 24 English and 24 Mandarin statements with two macOS voices per language (Samantha, Daniel, Tingting and Meijia), each at 155 and 215 words per minute. SenseVoice Small ran without a language hint. The Swift classifier saw the same 192 transcripts at [7bb4cf2](https://github.com/wisdom222/let-it-cook/commit/7bb4cf27697044fe1767777c89468de9e6c90856) and after the change. The probe inspected which preference the Mac would update before review. It did not save anything.
+
+| Intended category | Earlier | Revised |
+|---|---:|---:|
+| Name | 27/32 | 31/32 |
+| Reply language | 7/32 | 29/32 |
+| Appearance | 6/16 | 11/16 |
+| Skip memory | 32/32 | 32/32 |
+| Other, including calls, questions and compound requests | 44/80 | 80/80 |
+
+The sample informed the rules. Each recording counts once. Categorization rose from 116/192 to 183/192. Only 23/32 name transcripts matched the original words after ignoring punctuation, spaces and capitalization. Examples include Lin becoming Lynn and 小林 becoming 小玲. These data cover synthetic speech and a narrow vocabulary. A correct category gives no guarantee about the spelling of a saved fact.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

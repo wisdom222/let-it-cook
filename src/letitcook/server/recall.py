@@ -75,15 +75,25 @@ _FOLLOW = re.compile(
 )
 # Only a known language can apply across topics. Match MemoryStore.replyLanguage.
 _LANGUAGE = re.compile(
-    r"^(always )?(reply|respond|answer) in (english|spanish|french|german|portuguese|arabic|hindi|japanese|korean|"
-    r"russian|italian|dutch|polish|turkish|ukrainian|mandarin|cantonese|((simplified|traditional) )?chinese)[.!。！]?$"
-    r"|^(以后|以後|请|請|总是|總是|默认|預設)?用((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|"
-    r"[英法德日中俄韩韓][语語文]|西班牙[语語文]|葡萄牙[语語文])(回答|回复|回覆)[。！.!]?$",
+    r"^((please )?(always )?(reply|respond|answer)|i prefer (replies|answers|responses)) in "
+    r"(english|spanish|french|german|portuguese|arabic|hindi|japanese|korean|russian|italian|dutch|polish|"
+    r"turkish|ukrainian|mandarin|cantonese|((simplified|traditional) )?chinese)$"
+    r"|^([请請]?(以[后後]|[总總]是|默认|預設)?[请請]?|我(更?喜[欢歡]|偏好)你?)用"
+    r"((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|[英法德日中俄韩韓][语語文]|"
+    r"西班牙[语語文]|葡萄牙[语語文])(回答|回[复覆])我?$",
+    re.I,
+)
+_NAME_LEAD = re.compile(
+    r"^(my name is |(please )?call me (?!(a|an|later|back|today|tomorrow|tonight|next|this|when|at|on|in|after|"
+    r"now|if|again|before|during|soon|once|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+    r"|[请請]?叫我|我的名字是)",
     re.I,
 )
 _NAME = re.compile(
-    r"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"
-    r"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$",
+    _NAME_LEAD.pattern
+    + r"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"
+    r"不是|起床|[买買]菜|吃[饭飯]|[今明]天|明早|[开開][会會]|提醒|[帮幫]我|打[开開]|[点點][钟鐘]))"
+    r"(?!(?:\S+ ){4})[^\d.,，。?？!！:：;；、]+(?<![吗嗎呢])$",
     re.I,
 )
 # Only an explicit question. "Don't use my name" and "我叫了辆车"
@@ -156,7 +166,8 @@ def _terms(text):
 
 
 def _slot(text):
-    if _NAME.match(text.rstrip(".!。！")):
+    text = text.rstrip(".!。！")
+    if _NAME.match(text):
         return "name"
     if _LANGUAGE.match(text):
         return "language"
@@ -168,7 +179,11 @@ def _mentions_name(text):
 
 
 def _statement(text):
-    return _CHANGE.match(text) or _slot(text)
+    return (
+        _CHANGE.match(text)
+        or (_NAME_LEAD.match(text) and not _ASK_NAME.fullmatch(text))
+        or _LANGUAGE.match(text.rstrip(".!。！"))
+    )
 
 
 def is_subject(turn):
@@ -222,8 +237,11 @@ class Recall:
                     continue
                 tag = "task"
                 if kind == "preferences":
-                    self.preferences.append(text)
                     tag = _slot(text) or "preference"
+                    # An ambiguous name from an older file must not become a keyword match.
+                    if tag == "preference" and (_NAME_LEAD.match(text) or _mentions_name(text)):
+                        continue
+                    self.preferences.append(text)
                 elif _mentions_name(text) or _statement(text):
                     continue
                 terms = _terms(text)

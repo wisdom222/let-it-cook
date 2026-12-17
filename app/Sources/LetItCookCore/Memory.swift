@@ -67,7 +67,13 @@ public final class MemoryStore {
         // restart with a file written by an older version.
         func valid(_ e: Entry) -> Bool { Self.clean(e.text) == e.text }
         saved.tasks = saved.tasks.prefix(Self.maxTasks).filter(valid)
-        saved.preferences = saved.preferences.prefix(Self.maxPreferences).filter(valid)
+        // Newer spellings can make two legacy entries refer to one preference.
+        var seen = [String?: Set<MemoryTopic>]()
+        saved.preferences = saved.preferences.prefix(Self.maxPreferences).filter { entry in
+            guard valid(entry) else { return false }
+            guard let slot = Self.slot(entry.text) else { return true }
+            return seen[entry.scope, default: []].insert(slot).inserted
+        }
         return saved
     }
 
@@ -110,20 +116,26 @@ public final class MemoryStore {
 
     // Keep the same vocabulary as server/recall.py. "Reply in Slack" is a task.
     private static let replyLanguage =
-        #"^(always )?(reply|respond|answer) in (english|spanish|french|german|portuguese|arabic|hindi|japanese|korean|"#
-        + #"russian|italian|dutch|polish|turkish|ukrainian|mandarin|cantonese|((simplified|traditional) )?chinese)$"#
-        + #"|^(以后|以後|请|請|总是|總是|默认|預設)?用((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|"#
-        + #"[英法德日中俄韩韓][语語文]|西班牙[语語文]|葡萄牙[语語文])(回答|回复|回覆)$"#
+        #"^((please )?(always )?(reply|respond|answer)|i prefer (replies|answers|responses)) in "#
+        + #"(english|spanish|french|german|portuguese|arabic|hindi|japanese|korean|russian|italian|dutch|polish|"#
+        + #"turkish|ukrainian|mandarin|cantonese|((simplified|traditional) )?chinese)$"#
+        + #"|^([请請]?(以[后後]|[总總]是|默认|預設)?[请請]?|我(更?喜[欢歡]|偏好)你?)用"#
+        + #"((简体|簡體|繁体|繁體)?中文|普通[话話]|[粤粵][语語]|廣東話|广东话|[英法德日中俄韩韓][语語文]|"#
+        + #"西班牙[语語文]|葡萄牙[语語文])(回答|回[复覆])我?$"#
 
-    // A name question or a request for a phone call cannot replace a saved name.
+    // A question, a phone call or a second instruction cannot replace a name.
     private static let nameStatement =
-        #"^(my name is (?!(what|who)\b)|call me (?!(a|an|later|back|tomorrow|tonight|when|at|on|in|after|now|if)\b)"#
-        + #"|[请請]?叫我(?!起床)|我的名字是(?!\s*(什[么麼]|啥|[谁誰])))[^?？]+(?<![吗嗎呢])$"#
+        #"^(my name is |(please )?call me (?!(a|an|later|back|today|tomorrow|tonight|next|this|when|at|on|in|after|"#
+        + #"now|if|again|before|during|soon|once|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"#
+        + #"|[请請]?叫我|我的名字是)"#
+        + #"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"#
+        + #"不是|起床|[买買]菜|吃[饭飯]|[今明]天|明早|[开開][会會]|提醒|[帮幫]我|打[开開]|[点點][钟鐘]))"#
+        + #"(?!(?:\S+ ){4})[^\d.,，。?？!！:：;；、]+(?<![吗嗎呢])$"#
 
     private static let slots: [(MemoryTopic, NSRegularExpression)] = [
         (.name, try! NSRegularExpression(pattern: nameStatement)),
         (.language, try! NSRegularExpression(pattern: replyLanguage)),
-        (.appearance, try! NSRegularExpression(pattern: #"^(i prefer (dark|light) mode|我更?喜[欢歡][深浅淺]色模式)$"#)),
+        (.appearance, try! NSRegularExpression(pattern: #"^(i (prefer|like) (dark|light) mode|我(更?喜[欢歡]|偏好)[深浅淺]色模式)$"#)),
     ]
 
     static func slot(_ preference: String) -> MemoryTopic? {

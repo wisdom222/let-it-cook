@@ -406,13 +406,41 @@ extension CompanionTests {
         let memory = MemoryStore(directory: dir)
         try memory.record(task: "我的名字是小顾")
         for question in ["我的名字是什么", "我的名字是什麼？", "我的名字是 谁", "我的名字是小王吗",
-                         "我叫了辆车", "請叫我起床", "Call me a cab", "My name is what?", "Call me Taylor?"] {
+                         "我叫了辆车", "請叫我起床", "Call me a cab", "My name is what?", "Call me Taylor?",
+                         "请叫我明早起床", "叫我买菜", "叫我明天八点去开会", "我的名字是小林，然后查查天气",
+                         "我的名字是小顾不是小林", "叫我小陈然后发消息", "Call me next week", "Call me Friday", "Call me at noon",
+                         "My name is not Lee", "My name is Alice and open Mail", "Call me Julia, then open Calendar",
+                         "Call me Julia an open Calendar", "叫我吃饭"] {
             #expect(MemoryStore.statedPreference(in: question) == nil)
             try memory.record(task: question)
         }
         #expect(MemoryStore(directory: dir).snapshot().preferences == ["我的名字是小顾"])
         try memory.record(task: "My name is Jean-Luc")
         #expect(memory.snapshot().preferences == ["My name is Jean-Luc"])
+    }
+
+    @Test func conversationalPreferencesReplaceEarlierValuesAfterReload() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let store = MemoryStore(directory: dir)
+        for text in ["My name is Jean-Luc", "Reply in Italian", "I like light mode", "Please call me Anne Marie",
+                     "请用中文回复我", "我偏好深色模式", "Please reply in English", "以后请用中文回答",
+                     "I prefer replies in English.", "请以后用普通话回答", "我喜欢用英文回复"] {
+            try store.record(task: text)
+        }
+        let saved = store.snapshot()
+        #expect(saved.tasks.isEmpty)
+        #expect(saved.preferences == ["我喜欢用英文回复", "我偏好深色模式", "Please call me Anne Marie"])
+        // Older versions could hold two spellings of the same preference.
+        var legacy = store.contents
+        legacy.preferences.append(.init(text: "Reply in Italian", at: Date()))
+        legacy.preferences.append(.init(text: "Reply in Korean", at: Date(), scope: "Mail"))
+        try store.save(legacy)
+        let fresh = MemoryStore(directory: dir)
+        #expect(fresh.snapshot().preferences == saved.preferences)
+        #expect(fresh.snapshot(scope: "Mail").preferences == ["Reply in Korean"])
+        #expect(fresh.preference(.language, scope: nil)?.text == "我喜欢用英文回复")
+        #expect(fresh.preference(.appearance, scope: nil)?.text == "我偏好深色模式")
     }
 
     @Test func multilingualCorrectionsReplaceOnlyTheMatchingKind() throws {

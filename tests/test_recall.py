@@ -200,11 +200,42 @@ def test_reply_destinations_never_apply_globally(task):
 
 
 @pytest.mark.parametrize(
-    "language", ["Reply in Italian", "Answer in Traditional Chinese", "請用繁體中文回答", "以后用英文回复。"]
+    "language",
+    [
+        "Reply in Italian",
+        "Answer in Traditional Chinese",
+        "請用繁體中文回答",
+        "以后用英文回复。",
+        "请用中文回复我",
+        "Please reply in English",
+        "以后请用中文回答",
+        "I prefer replies in English.",
+        "请以后用普通话回答",
+        "我喜欢用英文回复",
+        "以後請用繁體中文回答我",
+    ],
 )
 def test_known_reply_languages_follow_users_across_topics(language):
     memory = Recall(dict(preferences=[language], tasks=[]))
     assert memory.select("Open Calendar", []) == ("Preference: " + language, [])
+
+
+@pytest.mark.parametrize("name", ["Please call me Anne Marie", "My name is Jean-Luc", "请叫我小顾", "Call me 👩‍💻"])
+def test_only_a_name_statement_can_answer_a_question_about_the_users_name(name):
+    ambiguous = [
+        "Call me next week",
+        "Call me Friday",
+        "My name is not Lee",
+        "请叫我明早起床",
+        "我的名字是小林，然后查查天气",
+        "Call me Julia and open Calendar",
+        "Call me Julia an open Calendar",
+        "叫我小吴然后打开日历",
+    ]
+    m = Recall(dict(preferences=[*ambiguous, name], tasks=ambiguous))
+    assert m.select("What is my name?", [])[0] == "Preference: " + name
+    for query in ["Who is Julia?", "Check the calendar", "今天的天气", "打开日历", "Who is Lee?"]:
+        assert m.select(query, []) == ("", [])
 
 
 def test_questions_about_calls_do_not_retrieve_a_personal_name():
