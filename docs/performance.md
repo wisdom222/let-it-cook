@@ -176,6 +176,17 @@ Across the 64 mutually successful pairs, pooled end-of-speech to completion p50 
 
 SenseVoice returned “jv” 14 times. A further clip had just “j” and one lost the verb “type”. A later change stops a damaged two-step search prefix and lets users edit a recognized term before submission in Private mode. A Swift-to-Python loopback trial with Samantha at 155 words per minute reproduced “jv” and simulated proposing “Jev”, reviewing it again and approving. Only the corrected term went to the synthetic field. Human edits do not count as recognition successes.
 
+### A search in a real macOS window
+
+On the same Mac, a development harness linked the debug client to the local service and the project's FixtureApp. It supplied one 24 kHz clip of Samantha at 155 words per minute saying “Type maple into the search field, then press the Search button.” The bundled Python 3.13.18 runtime used warm SenseVoice Small. The harness approved only the expected term, denied planner calls and read back the field and result through Accessibility. Four blocks of 12 runs alternated the two builds in A–B–B–A order, clearing the field between runs. Both used Private mode and a 4 fps stream.
+
+| Interval | f0a7ddd median / p95 ms | With a post-write snapshot median / p95 ms |
+|---|---:|---:|
+| Confirmed field write to button press | 236 / 308 | 89 / 127 |
+| Supplying the clip to task completion | 333 / 409 | 187.5 / 232 |
+
+All 24 searches per build returned successful native insert and press acknowledgements and the expected text. The new client asks for one fresh image if the window has yet to send a frame after a successful Accessibility write. It uses the same app filter, password masking and geometry checks as the stream. The two baseline blocks delivered 50 frames in total and the two revised blocks delivered 51. These timings exclude speech duration, human review and read-back. They measure one repeated phrase in one app. The preceding Freefall comparison uses a different test.
+
 ### Connection reuse
 
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.

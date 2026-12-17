@@ -426,8 +426,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, !stopped else { return }
-        lastCallback = clock.now()
-        guard sb.isValid, let pb = sb.imageBuffer else { return }
+        guard sb.isValid, let pb = sb.imageBuffer else { lastCallback = clock.now(); return }
         let info = Self.frameInfo(sb)
         let displayTime = (info?[.displayTime] as? NSNumber)?.uint64Value
         // When these pixels were on screen (an idle frame: nothing changed
@@ -442,10 +441,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
     }
 
-    // MARK: Quiet streams
+    // MARK: One-shot capture
 
     /// Latest stream callback or snapshot attempt on the session clock.
     var lastCallback: Double = -1
+    private var lastSnapshot: Double = -1
     var snapshotPending = false
     var filterPending = false
     private var nextFilter: SCContentFilter?
@@ -463,12 +463,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    /// Still displays can stop delivering even idle frames. Ask for fresh
-    /// pixels with the stream's filter, geometry and masking rules.
-    func quietTick() {
+    /// A quiet stream needs a heartbeat. After typing into a private window,
+    /// the service also needs a new control table without waiting for the next tick.
+    func requestSnapshot(afterWrite: Double? = nil) {
         guard !stopped, !snapshotPending, !filterPending, !regionPending else { return }
         let asked = clock.now()
-        guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
+        if let afterWrite {
+            guard options.guardsFrames, lastSent < afterWrite else { return }
+        } else if asked - max(lastCallback, lastSent) < options.heartbeat { return }
         refreshRegionIfDue()
         guard !regionPending else { return }
         let area = display, since = regionSince, filter = snapshotFilter
@@ -482,6 +484,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let pb, !self.stopped, self.lastCallback == asked,
                       !self.regionPending, self.display == area, self.regionSince == since,
                       !self.filterPending, self.snapshotFilter === filter else { return }
+                self.lastSnapshot = asked
                 self.process(pb, status: nil, displayTime: nil, captured: asked)
             }
         }
@@ -496,7 +499,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let t = DispatchSource.makeTimerSource(queue: queue)
             let interval = max(0.1, options.heartbeat)
             t.schedule(deadline: .now() + interval, repeating: interval / 2, leeway: .milliseconds(30))
-            t.setEventHandler { [weak self] in self?.quietTick() }
+            t.setEventHandler { [weak self] in self?.requestSnapshot() }
             t.resume()
             watchdog = t
         }
@@ -505,6 +508,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
+        // A stream buffer queued before a snapshot must never restore older pixels.
+        if let captured, captured < lastSnapshot { return }
+        lastCallback = clock.now()
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
@@ -523,7 +529,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
+        if changed != nil || captured == lastSnapshot || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
         }

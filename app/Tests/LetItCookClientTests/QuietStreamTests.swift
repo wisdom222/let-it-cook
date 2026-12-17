@@ -17,9 +17,14 @@ import Testing
 
     /// A capturer on SecureFieldMaskTests' 80x60 pt area, nothing to mask,
     /// whose stream and last frame are both `quiet` seconds old.
-    func capturer(quiet: Double, answer: Bool = true) throws -> (ScreenCapturer, Box) {
+    func capturer(quiet: Double, answer: Bool = true, window: Bool = false) throws -> (ScreenCapturer, Box) {
         let box = Box()
-        let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
+        var options = CaptureOptions()
+        if window {
+            options.mode = .app
+            options.targetApp = "FixtureApp"
+        }
+        let c = ScreenCapturer(options: options, clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
         c.secureFields = { _ in .mask([]) }
@@ -38,10 +43,38 @@ import Testing
     /// Wait until what the capture queue was given has run.
     func drain(_ c: ScreenCapturer) { c.queue.sync {} }
 
+    @Test func onlyPrivateWritesStillWaitingForAFrameRequestOnePicture() throws {
+        let (screen, screenBox) = try capturer(quiet: 0.2)
+        screen.requestSnapshot(afterWrite: screen.clock.now())
+        drain(screen)
+        #expect(screenBox.asked == 0)
+        let (c, box) = try capturer(quiet: 0.2, answer: false, window: true)
+        c.requestSnapshot(afterWrite: c.lastSent)
+        #expect(box.asked == 0)
+        c.requestSnapshot(afterWrite: c.clock.now())
+        c.requestSnapshot(afterWrite: c.clock.now())
+        #expect(box.asked == 1)
+        box.pending?(try SecureFieldMaskTests.white())
+        drain(c)
+        #expect(c.framesSeen == 1 && box.frames.isEmpty) // no bound process, no pixels sent
+    }
+
+    @Test func lateStreamPixelsCannotUndoASnapshot() throws {
+        let (c, box) = try capturer(quiet: 1.5)
+        let earlier = c.clock.now()
+        c.requestSnapshot()
+        drain(c)
+        #expect(box.frames.count == 1)
+        c.process(try SecureFieldMaskTests.white(), status: .complete, displayTime: nil, captured: earlier)
+        #expect(c.framesSeen == 1)
+        c.process(try SecureFieldMaskTests.white(), status: .complete, displayTime: nil, captured: c.clock.now())
+        #expect(c.framesSeen == 2)
+    }
+
     @Test func aSilentStreamGetsAFreshPictureAsAHeartbeat() throws {
         let (c, box) = try capturer(quiet: 1.5)
         let before = c.clock.now()
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
         #expect(box.asked == 1)
         let frame = try #require(box.frames.first)
@@ -50,7 +83,7 @@ import Testing
         #expect(captured >= before && captured <= frame.ts)
         #expect(c.framesSeen == 1 && c.framesSent == 1)
         // Sent just now: no second request until another heartbeat passes.
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
         #expect(box.asked == 1 && box.frames.count == 1)
     }
@@ -58,7 +91,7 @@ import Testing
     @Test func freshScreenshotHasRedactedPixelsBeforeTransmission() throws {
         let (c, box) = try capturer(quiet: 1.5)
         c.secureFields = { _ in .mask([SecureFieldMaskTests.field]) }
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
         let jpeg = try #require(box.frames.first?.jpeg)
         let pixels = MaskTests.luma(jpeg).px
@@ -69,20 +102,20 @@ import Testing
     @Test func aStreamThatCallsBackOrJustSentNeedsNoSnapshot() throws {
         let (c, box) = try capturer(quiet: 1.5)
         c.lastCallback = c.clock.now()  // idle callbacks keep coming
-        c.quietTick()
+        c.requestSnapshot()
         let (d, dbox) = try capturer(quiet: 1.5)
         d.lastSent = d.clock.now()  // a frame just went out
-        d.quietTick()
+        d.requestSnapshot()
         let (e, ebox) = try capturer(quiet: 0.2)  // under a heartbeat
-        e.quietTick()
+        e.requestSnapshot()
         drain(c); drain(d); drain(e)
         #expect(box.asked == 0 && dbox.asked == 0 && ebox.asked == 0)
     }
 
     @Test func oneRequestAtATimeAndACallbackMeanwhileWins() throws {
         let (c, box) = try capturer(quiet: 1.5, answer: false)
-        c.quietTick()
-        c.quietTick()  // still waiting for the first
+        c.requestSnapshot()
+        c.requestSnapshot()  // still waiting for the first
         #expect(box.asked == 1)
         let pb = try SecureFieldMaskTests.white()
         c.lastCallback = c.clock.now()  // the stream spoke while the snapshot was taken
@@ -94,18 +127,18 @@ import Testing
     @Test func theSnapshotGoesThroughTheSameMaskAndHolds() throws {
         let (c, box) = try capturer(quiet: 1.5)
         c.secureFields = { _ in .hold(.focusedUnknown) }
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
         #expect(box.asked == 1 && box.frames.isEmpty)  // held like any frame
         let (s, sbox) = try capturer(quiet: 1.5)
         s.stop()
-        s.quietTick()
+        s.requestSnapshot()
         drain(s)
         #expect(sbox.asked == 0 && sbox.frames.isEmpty)
         // A snapshot that failed sends nothing and allows the next try.
         let (f, fbox) = try capturer(quiet: 1.5)
         f.snapshot = { _, done in fbox.asked += 1; done(nil) }
-        f.quietTick()
+        f.requestSnapshot()
         drain(f)
         #expect(fbox.asked == 1 && fbox.frames.isEmpty && !f.snapshotPending)
     }
@@ -118,7 +151,7 @@ import Testing
         ]
         for change in changes {
             let (c, box) = try capturer(quiet: 1.5, answer: false)
-            c.quietTick()
+            c.requestSnapshot()
             change(c)
             box.pending?(pb)
             drain(c)
@@ -129,9 +162,9 @@ import Testing
     @Test func anUnusableSnapshotWaitsForTheNextHeartbeat() throws {
         let (c, box) = try capturer(quiet: 1.5)
         c.snapshot = { _, done in box.asked += 1; done(nil) }
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
-        c.quietTick()
+        c.requestSnapshot()
         drain(c)
         #expect(box.asked == 1 && box.frames.isEmpty)
     }

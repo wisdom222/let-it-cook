@@ -1403,6 +1403,10 @@ public final class ClientSession {
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
+                if out.ok, case .typeElement = command, out.via.hasPrefix("ax-"),
+                   let when = out.postedAt, let capture = self.capturer {
+                    capture.queue.async { capture.requestSnapshot(afterWrite: when) }
+                }
                 self.finish(cmd, out)
             }
         }
