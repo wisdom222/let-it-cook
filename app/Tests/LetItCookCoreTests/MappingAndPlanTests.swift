@@ -93,12 +93,30 @@ import Testing
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
     }
 
+    @Test func typingPreservesUnicodeWithoutEmptyOrOversizedEvents() throws {
+        let family = "👩🏽‍💻"
+        let long = "e" + String(repeating: "\u{0301}", count: 57)
+        let joined = String(repeating: "🌸\u{200D}", count: 17) + "🌸"
+        var held = HeldState()
+        held.keys = ["shift"]
+        for text in ["", long, joined, String(repeating: "a", count: 19) + family, "蘋果" + long + "𠮷", joined + family] {
+            let events = try EventPlanner.plan(.type(text: text), mapping: nil, held: &held)
+            let parts = events.compactMap(\.text)
+            #expect(events.allSatisfy { $0.kind == .unicode && $0.flags == held.flags })
+            #expect(parts.count == events.count && parts.allSatisfy { (1...20).contains($0.utf16.count) })
+            #expect(parts.joined().utf16.elementsEqual(text.utf16))
+            if text.hasSuffix(family) { #expect(parts.last?.hasSuffix(family) == true) }
+        }
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
         let evs = try EventPlanner.plan(.scroll(x: 5, y: 5, dx: 0, dy: 120), mapping: m, held: &held)
         #expect(evs[1].dy == -3)
         let small = try EventPlanner.plan(.scroll(x: 5, y: 5, dx: 0, dy: -5), mapping: m, held: &held)
+        let half = try EventPlanner.plan(.scroll(x: 5, y: 5, dx: -100, dy: 180), mapping: m, held: &held)
+        #expect(half[1].dx == 3 && half[1].dy == -5)
         #expect(small[1].dy == 1)
     }
 }

@@ -125,19 +125,26 @@ public enum EventPlanner {
             return [OSEvent(.mouseMove, x: gx, y: gy, flags: f), OSEvent(.scroll, x: gx, y: gy, flags: f, dx: lines(dx), dy: lines(dy))]
         case .type(let text):
             var evs: [OSEvent] = []
-            var chunk = ""
-            var units = 0
-            for ch in text {
-                let u = ch.utf16.count
-                if units + u > typeChunk {
-                    evs.append(OSEvent(.unicode, flags: f, text: chunk))
-                    chunk = ""
-                    units = 0
-                }
-                chunk.append(ch)
-                units += u
+            let units = text.utf16
+            var start = text.startIndex
+            func emit(to end: String.Index) {
+                evs.append(OSEvent(.unicode, flags: f, text: String(text.unicodeScalars[start..<end])))
+                start = end
             }
-            if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
+            while start < text.endIndex {
+                let limit = units.index(start, offsetBy: typeChunk, limitedBy: text.endIndex) ?? text.endIndex
+                if limit.samePosition(in: text) != nil { emit(to: limit); continue }
+                // Keep a whole grapheme together whenever it fits.
+                var end = start, next = text.index(after: start)
+                while next < limit { end = next; next = text.index(after: next) }
+                if end != start { emit(to: end); continue }
+                // A single long cluster spans events. Never split a surrogate pair.
+                while start < next {
+                    var cut = units.index(start, offsetBy: typeChunk, limitedBy: next) ?? next
+                    if cut.samePosition(in: text.unicodeScalars) == nil { units.formIndex(before: &cut) }
+                    emit(to: cut)
+                }
+            }
             return evs
         case .press(let keys):
             let mods = keys.filter(Keys.isModifier)
@@ -177,16 +184,10 @@ public enum EventPlanner {
             return [OSEvent(.keyUp, key: k, flags: held.flags)]
         case .wait(let ms):
             return [OSEvent(.sleep, ms: ms)]
-        case .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
-            return []
-        case .pressElement, .typeElement, .focusElement:
-            return []  // acted on through accessibility, not planned as OS events
-        case .open:
-            return []  // done through NSWorkspace, not OS input events
-        case .copyRegion:
-            return []  // writes the clipboard, not OS input events
-        case .pointAt, .pointElement, .draw, .clearInk:
-            return []  // drawn on the overlay only: never an OS event
+        case .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone,
+             .pressElement, .typeElement, .focusElement, .open, .copyRegion,
+             .pointAt, .pointElement, .draw, .clearInk:
+            return []  // No keyboard or pointer events.
         }
     }
 

@@ -70,6 +70,14 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
+def _lines(delta: int) -> int:
+    """Quartz uses the opposite direction. Round ties away from zero like Swift."""
+    if not delta:
+        return 0
+    count = max(1, (abs(delta) + SCROLL_PX_PER_LINE // 2) // SCROLL_PX_PER_LINE)
+    return -count if delta > 0 else count
+
+
 def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
@@ -107,27 +115,29 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
 
     if v == "scroll":
         x, y = mapping.to_global(a["x"], a["y"])
-        # Model gives pixel deltas in screenshot space (positive dy = content moves
-        # down the page, i.e. scroll down). CGEvent line units: negative = down.
-        lines_y = -round(a["dy"] / SCROLL_PX_PER_LINE) if a["dy"] else 0
-        lines_x = -round(a["dx"] / SCROLL_PX_PER_LINE) if a["dx"] else 0
-        if a["dy"] and lines_y == 0:
-            lines_y = -1 if a["dy"] > 0 else 1
-        if a["dx"] and lines_x == 0:
-            lines_x = -1 if a["dx"] > 0 else 1
-        return [OSEvent("mouse_move", x, y, flags=f), OSEvent("scroll", x, y, dx=lines_x, dy=lines_y, flags=f)]
+        scroll = OSEvent("scroll", x, y, dx=_lines(a["dx"]), dy=_lines(a["dy"]), flags=f)
+        return [OSEvent("mouse_move", x, y, flags=f), scroll]
 
     if v == "type":
         text = a["text"]
+        if text.isascii():
+            return [OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f) for i in range(0, len(text), TYPE_CHUNK)]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        start = units = 0
+        for i, char in enumerate(text):
+            size = 2 if ord(char) > 0xFFFF else 1
+            if units + size > TYPE_CHUNK:
+                evs.append(OSEvent("unicode", text=text[start:i], flags=f))
+                start, units = i, 0
+            units += size
+        if start < len(text):
+            evs.append(OSEvent("unicode", text=text[start:], flags=f))
         return evs
 
     if v == "press":
         keys = a["keys"]
         mods = [k for k in keys if k in MODIFIERS]
-        mains = [k for k in keys if k not in MODIFIERS] or []
+        mains = [k for k in keys if k not in MODIFIERS]
         flags = f | flags_for(mods)
         evs = []
         acc = f

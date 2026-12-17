@@ -28,8 +28,7 @@ public final class KeyboardLayout {
     public static let shared = KeyboardLayout()
 
     private var cache: [String: KeyStroke] = [:]
-    private var layoutID = ""
-    private var warmed = false
+    private var layoutID: String?
     private let lock = NSLock()
     private var observer: NSObjectProtocol?
 
@@ -41,11 +40,6 @@ public final class KeyboardLayout {
             queue: .main
         ) { [weak self] _ in
             self?.refreshOnMain()
-        }
-        if Thread.isMainThread {
-            refreshOnMain()
-        } else {
-            DispatchQueue.main.async { [weak self] in self?.refreshOnMain() }
         }
     }
 
@@ -62,21 +56,16 @@ public final class KeyboardLayout {
         }
     }
 
+    private func read<T>(_ value: () -> T) -> T {
+        if Thread.isMainThread || lock.withLock({ layoutID == nil }) { warmUp() }
+        return lock.withLock(value)
+    }
+
+    public var currentLayoutID: String { read { layoutID ?? "" } }
+
     /// Key stroke (code + layer modifiers) that types `char` on the current
     /// layout, or nil when no single key does. Safe to call from any thread.
-    public func stroke(for char: String) -> KeyStroke? {
-        if Thread.isMainThread {
-            refreshOnMain()
-        } else {
-            lock.lock()
-            let needsWarm = !warmed
-            lock.unlock()
-            if needsWarm { DispatchQueue.main.sync { self.refreshOnMain() } }
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[char.lowercased()]
-    }
+    public func stroke(for char: String) -> KeyStroke? { read { cache[char.lowercased()] } }
 
     /// Key code that types `char` (lowercase) on the current layout, or nil when unavailable.
     public func keyCode(for char: String) -> UInt16? {
@@ -100,36 +89,22 @@ public final class KeyboardLayout {
         dispatchPrecondition(condition: .onQueue(.main))
         let kbdType = UInt32(LMGetKbdType())
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
-            lock.lock()
-            cache.removeAll()
-            layoutID = ""
-            warmed = true
-            lock.unlock()
+            lock.withLock { cache.removeAll(); layoutID = "" }
             return
         }
         let id = (TISGetInputSourceProperty(source, kTISPropertyInputSourceID)).map {
             Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String
         } ?? ""
 
-        lock.lock()
-        let unchanged = warmed && id == layoutID && !cache.isEmpty
-        lock.unlock()
-        if unchanged { return }
+        if lock.withLock({ id == layoutID && !cache.isEmpty }) { return }
 
         var next = Self.table(for: source, kbdType: kbdType)
         // For non-Latin layouts (e.g. Cyrillic/Kazakh), merge ASCII-capable
         // fallback keys so Latin shortcuts like `cmd+c` / `cmd+l` still resolve.
-        if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() {
-            for (k, v) in Self.table(for: ascii, kbdType: kbdType) where next[k] == nil {
-                next[k] = v
-            }
+        if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(), !CFEqual(ascii, source) {
+            next.merge(Self.table(for: ascii, kbdType: kbdType)) { active, _ in active }
         }
-
-        lock.lock()
-        layoutID = id
-        cache = next
-        warmed = true
-        lock.unlock()
+        lock.withLock { layoutID = id; cache = next }
     }
 
     static func buildTable(probe: (UInt16, UInt32) -> String?) -> [String: KeyStroke] {
@@ -173,19 +148,5 @@ public final class KeyboardLayout {
                 return String(utf16CodeUnits: chars, count: len)
             }
         }
-    }
-
-    public var currentLayoutID: String {
-        if Thread.isMainThread {
-            refreshOnMain()
-        } else {
-            lock.lock()
-            let needsWarm = !warmed
-            lock.unlock()
-            if needsWarm { DispatchQueue.main.sync { self.refreshOnMain() } }
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        return layoutID
     }
 }

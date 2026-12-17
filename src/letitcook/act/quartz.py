@@ -24,8 +24,7 @@ class QuartzBackend:
         # Let our events through even right after real user input.
         Q.CGEventSourceSetLocalEventsSuppressionInterval(self.source, 0.0)
         self.buttons_down: set[str] = set()
-        self.down_codes: dict[str, int] = {}
-        self.down_flags: dict[str, int] = {}  # layer modifiers each held key was pressed with
+        self.down_strokes: dict[str, tuple[int, int]] = {}
         self._layout_fp: tuple[str, ...] | None = None
         self._char_table: dict[str, tuple[int, int]] = {}
 
@@ -134,23 +133,21 @@ class QuartzBackend:
             down = e.kind == "key_down"
             # A key goes up with the code and layer flags it went down with,
             # even if the layout changed while it was held.
-            code = self.down_codes.get(e.key)
-            extra = self.down_flags.get(e.key, 0)
-            if code is None:
-                code, extra = self.character_stroke(e.key) if len(e.key) == 1 else (e.keycode, 0)
+            code, extra = self.down_strokes.get(e.key) or (
+                self.character_stroke(e.key) if len(e.key) == 1 else (e.keycode, 0)
+            )
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
             self._post(ev, e.flags | extra)
             if down:
-                self.down_codes[e.key] = code
-                self.down_flags[e.key] = extra
+                self.down_strokes[e.key] = code, extra
             else:
-                self.down_codes.pop(e.key, None)
-                self.down_flags.pop(e.key, None)
+                self.down_strokes.pop(e.key, None)
             return
         if e.kind == "unicode":
+            units = len(e.text.encode("utf-16-le")) // 2
             for down in (True, False):
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
-                Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)
+                Q.CGEventKeyboardSetUnicodeString(ev, units, e.text)
                 self._post(ev, e.flags)
             time.sleep(0.004)
             return

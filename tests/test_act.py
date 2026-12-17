@@ -38,8 +38,7 @@ def test_layout_key_up_uses_original_code():
 
     backend = QuartzBackend.__new__(QuartzBackend)
     backend.source = None
-    backend.down_codes = {}
-    backend.down_flags = {}
+    backend.down_strokes = {}
     backend.Q = SimpleNamespace(CGEventCreateKeyboardEvent=lambda source, code, down: (code, down))
     sent = []
     backend._post = lambda event, flags: sent.append((event, flags))
@@ -110,8 +109,7 @@ def test_layout_shifted_and_option_punctuation():
 
     backend = QuartzBackend.__new__(QuartzBackend)
     backend.source = None
-    backend.down_codes = {}
-    backend.down_flags = {}
+    backend.down_strokes = {}
     backend._layout_fp = None
     backend._char_table = {}
     backend.Q = SimpleNamespace(
@@ -214,6 +212,15 @@ def test_type_chunks_and_scroll_direction():
     sc = plan("scroll 10 10 0 400")[1]
     assert sc.kind == "scroll" and sc.dy < 0  # positive DY = scroll down = negative wheel
     assert plan("scroll 10 10 0 -5")[1].dy == 1
+    half = plan("scroll 10 10 -100 180")[1]
+    assert (half.dx, half.dy) == (3, -5)
+
+
+@pytest.mark.parametrize("text", ["😀" * 11, "苹果" * 9 + "𠮷" * 4, "a" * 19 + "😀" + "好", "x" + "\u0301" * 57])
+def test_unicode_events_fit_the_mac_utf16_budget(text):
+    events = plan(f'type "{text}"', HeldState(keys=["shift"]))
+    assert "".join(e.text for e in events) == text
+    assert all(0 < len(e.text.encode("utf-16-le")) <= 40 and e.flags == MODIFIER_FLAGS["shift"] for e in events)
 
 
 def test_drag_has_down_moves_up():
