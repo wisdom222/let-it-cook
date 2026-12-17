@@ -15,8 +15,10 @@ import unicodedata
 
 _PRIVATE = re.compile(
     r"\b(?:otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer\b"
-    r"|(?:do not|don['’]?t|never) (?:remember|memorize|(?:save|store|record|keep|retain)(?: (?:this|that|it|my|any|in memory)|[.!?。！]?$))"
-    r"|(?:不[要用必]|[别別勿]) ?再?(?:[把将將].{0,16}?)?(?:[记記](?:住|下|[录錄]|[忆憶]|[我这這]|$)|保存|存[入到]|[录錄]音)"
+    r"|(?:do not|don['’]?t|never)(?: want (?:you )?to)? "
+    r"(?:remember|memori[sz]e|save|store|record|retain|keep|recall|(?:share|say|mention|reveal) (?:this|that|it|my|any))(?![a-z])"
+    r"|(?:skip|avoid) (?:remembering|memori[sz]ing|saving|storing|recording|retaining|keeping) (?:this|that|it|my|any)"
+    r"|(?:不[要用必]|不(?:想|希望)(?:[让讓]?你)?|[别別勿]|跳[过過]) ?再?(?:[把将將].{0,16}?)?(?:[记記存]|保[存留]|留存|[录錄]音|[说說]出|提起|透露|分享)"
     r"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞"
     r"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|sk-proj-|github_pat_|ghp_"
     r"|(?<!\d)(?:\d[ -]?){13,19}(?!\d)",

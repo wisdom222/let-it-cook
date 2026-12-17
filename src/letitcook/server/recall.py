@@ -85,13 +85,13 @@ _LANGUAGE = re.compile(
 )
 _NAME_LEAD = re.compile(
     r"^(my name is |(please )?call me (?!(a|an|later|back|today|tomorrow|tonight|next|this|when|at|on|in|after|"
-    r"now|if|again|before|during|soon|once|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+    r"now|if|again|before|during|soon|once|to|about|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
     r"|[请請]?叫我|我的名字是)",
     re.I,
 )
 _NAME = re.compile(
     _NAME_LEAD.pattern
-    + r"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"
+    + r"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]|去|[记記]得))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"
     r"不是|起床|[买買]菜|吃[饭飯]|[今明]天|明早|[开開][会會]|提醒|[帮幫]我|打[开開]|[点點][钟鐘]))"
     r"(?!(?:\S+ ){4})[^\d.,，。?？!！:：;；、]+(?<![吗嗎呢])$",
     re.I,

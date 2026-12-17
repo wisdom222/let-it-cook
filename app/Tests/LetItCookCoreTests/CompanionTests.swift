@@ -343,7 +343,11 @@ extension CompanionTests {
         let store = MemoryStore(directory: dir)
         let requests = ["Dont remember this", "Please don’t save that", "do not store this", "Never record my address",
                         "我喜欢深色模式，别记下来", "不要记录我的名字", "請別保存到記憶", "请别把这句话记住", "不要 記錄", "别存入记忆",
-                        "我叫小顾，do not remember我", "这个 don't save!"]
+                        "Do not recall my name", "Please don’t say that name", "请不要说出我的名字",
+                        "I don't want you to remember this", "Please avoid recording my voice",
+                        "Skip saving this", "Don't retain our conversation", "我不想让你记住这件事",
+                        "請不要保留我的資料", "这条不用存下来", "请跳过保存",
+                        "我叫小顾，do not remember我", "这个 don't save!", "Please don’t keep in memory"]
         for text in requests {
             try store.record(task: String(repeating: "x", count: 201) + " " + text)
             #expect(throws: MemoryError.invalidPreference) { try store.addPreference(text) }
@@ -407,6 +411,7 @@ extension CompanionTests {
         try memory.record(task: "我的名字是小顾")
         for question in ["我的名字是什么", "我的名字是什麼？", "我的名字是 谁", "我的名字是小王吗",
                          "我叫了辆车", "請叫我起床", "Call me a cab", "My name is what?", "Call me Taylor?",
+                         "叫我记得带伞", "請叫我去開門", "Call me about lunch",
                          "请叫我明早起床", "叫我买菜", "叫我明天八点去开会", "我的名字是小林，然后查查天气",
                          "我的名字是小顾不是小林", "叫我小陈然后发消息", "Call me next week", "Call me Friday", "Call me at noon",
                          "My name is not Lee", "My name is Alice and open Mail", "Call me Julia, then open Calendar",

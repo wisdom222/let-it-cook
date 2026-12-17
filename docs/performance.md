@@ -67,6 +67,12 @@ The sample informed the rules. Each recording counts once. Categorization rose f
 
 A separate authenticated loopback check replayed the Samantha 155 and Meijia 215 clips for those two errors. In both cases the old preference stayed on disk until the test explicitly saved a correction in the Mac app state. Reloading the temporary file and asking again both produced the corrected spelling. Screen capture, input monitoring and planner access were disabled. This exercised the review path with simulated user decisions.
 
+### Requests to skip memory
+
+A separate set used Daniel, Karen, Tessa, Meijia and Tingting at 161 and 211 words per minute with automatic SenseVoice Small recognition. Each voice read eight requests to skip memory and twelve phrases about other people, calls and reminders. Each phrase was also tested as written. The [previous build](https://github.com/wisdom222/let-it-cook/commit/e920cf6c4a49c16189a5b89224a69f162ccc70af) recognized 40/80 spoken opt-outs and proposed eight name reviews for unrelated requests, including 叫我记得带伞. The sample informed the revised filters.
+
+The Python filter and Swift probe agreed on all 200 transcripts after the change. A test recorded each request in a disposable directory, read back the file and checked the Mac History title and notes. All written opt-outs and 78/80 spoken opt-outs kept the text out of both places. Two recordings of 这个请求不要记 ended with 寄 instead of 记 and were eligible to be saved. None of the 120 spoken distractors matched a lookup or name review after the change. This test covers local filtering. A recognizer can still lose the user's intent. Planner input, action metadata and provider retention are separate. See [SECURITY.md](../SECURITY.md).
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

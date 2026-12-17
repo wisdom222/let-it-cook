@@ -126,9 +126,9 @@ public final class MemoryStore {
     // A question, a phone call or a second instruction cannot replace a name.
     private static let nameStatement =
         #"^(my name is |(please )?call me (?!(a|an|later|back|today|tomorrow|tonight|next|this|when|at|on|in|after|"#
-        + #"now|if|again|before|during|soon|once|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"#
+        + #"now|if|again|before|during|soon|once|to|about|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"#
         + #"|[请請]?叫我|我的名字是)"#
-        + #"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"#
+        + #"(?!\s*((what|who|not)\b|什[么麼]|啥|[谁誰]|去|[记記]得))(?!.*(\b(and|then|or|but|at|when|open|send|click|search)\b|然[后後]|"#
         + #"不是|起床|[买買]菜|吃[饭飯]|[今明]天|明早|[开開][会會]|提醒|[帮幫]我|打[开開]|[点點][钟鐘]))"#
         + #"(?!(?:\S+ ){4})[^\d.,，。?？!！:：;；、]+(?<![吗嗎呢])$"#
 
@@ -200,8 +200,10 @@ public final class MemoryStore {
 
     private static let privateTerms = try? NSRegularExpression(pattern:
         #"\b(type|paste|dictate|otp|pin)\b|password|passcode|passphrase|api[ _-]?key|secret|token|verification code|bearer\b"#
-        + #"|(?:do not|don['’]?t|never) (?:remember|memorize|(?:save|store|record|keep|retain)(?: (?:this|that|it|my|any|in memory)|[.!?。！]?$))"#
-        + #"|(?:不[要用必]|[别別勿]) ?再?(?:[把将將].{0,16}?)?(?:[记記](?:住|下|[录錄]|[忆憶]|[我这這]|$)|保存|存[入到]|[录錄]音)"#
+        + #"|(?:do not|don['’]?t|never)(?: want (?:you )?to)? "#
+        + #"(?:remember|memori[sz]e|save|store|record|retain|keep|recall|(?:share|say|mention|reveal) (?:this|that|it|my|any))(?![a-z])"#
+        + #"|(?:skip|avoid) (?:remembering|memori[sz]ing|saving|storing|recording|retaining|keeping) (?:this|that|it|my|any)"#
+        + #"|(?:不[要用必]|不(?:想|希望)(?:[让讓]?你)?|[别別勿]|跳[过過]) ?再?(?:[把将將].{0,16}?)?(?:[记記存]|保[存留]|留存|[录錄]音|[说說]出|提起|透露|分享)"#
         + #"|密码|验证码|口令|密钥|令牌|银行卡|身份证|私钥|助记词|输入|粘贴|听写"#
         + #"|密碼|驗證碼|金鑰|密鑰|權杖|銀行卡|身分證|私鑰|助記詞|輸入|貼上|聽寫"#
         + #"|sk-proj-|github_pat_|ghp_|(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#)
