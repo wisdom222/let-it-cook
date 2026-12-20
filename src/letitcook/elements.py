@@ -20,9 +20,10 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
-from .commands import element_name, element_role, quote
+from .commands import element_name, element_role, px_to_grid, quote
 from .types import Frame
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
@@ -138,10 +139,10 @@ class ElementTable:
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         """
         out = []
-        for n, el in list(self.elements.items())[:limit]:
+        for n, el in islice(self.elements.items(), limit):
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
-                cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
+                cx, cy = px_to_grid(cx, self.width), px_to_grid(cy, self.height)
             name = element_name(el)
             line = f"#{n} {element_role(el)}"
             if name:
@@ -161,7 +162,7 @@ class ElementTable:
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for el in list(self.elements.values())[:limit]:
+        for el in islice(self.elements.values(), limit):
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, px_to_grid
 from ..types import Frame
 
 # Sequences in a user's note that could pass for prompt structure: code fences,
@@ -311,7 +311,7 @@ def build_context(
     if (position := pointed_px or cursor_px) is not None:
         cx, cy = position
         if grid:
-            cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
+            cx, cy = px_to_grid(cx, frame.width), px_to_grid(cy, frame.height)
         if pointed_px:
             lines.append(
                 f"User pointed at {cx} {cy} when asking. Use for references like ‘this’ or ‘这里’. "

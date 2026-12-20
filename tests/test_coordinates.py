@@ -11,6 +11,7 @@ import asyncio
 import pytest
 
 from letitcook.brain import Brain, BrainConfig, system_prompt
+from letitcook.brain.prompt import build_context
 from letitcook.capture.ring import FrameRing
 from letitcook.clock import SessionClock
 from letitcook.act.executor import Executor
@@ -22,8 +23,10 @@ from letitcook.commands import (
     LineParser,
     Rejected,
     coordinate_space,
+    grid_to_px,
     parse_all,
     parse_line,
+    px_to_grid,
 )
 from letitcook.config import Config
 from letitcook.decide.fake import FakeDecider
@@ -70,6 +73,34 @@ def test_grid_bounds_and_edges():
     # Off the grid is rejected even though 1200 would fit in 1280 pixels.
     (bad,) = parse_all("click 1200 5\n", width=1280, height=831, space=NORM1000)
     assert isinstance(bad, Rejected)
+
+
+@pytest.mark.parametrize("size", [1, 96, 128, 576, 831, 872, 999, 1000, 1001, 1280, 1512, 2560, 3840])
+def test_the_grid_can_reach_both_edges_and_every_representable_pixel(size):
+    expected = [min(size - 1, g * size // 1000) for g in range(1001)]
+    assert [grid_to_px(g, size) for g in range(1001)] == expected
+    restored = [grid_to_px(px_to_grid(x, size), size) for x in range(size)]
+    assert all(restored[x] == x for x in expected)
+    assert restored == sorted(restored)
+
+
+@pytest.mark.parametrize("w,h,x,y", [(128, 96, 105, 18), (872, 576, 361, 220), (1280, 831, 1279, 830)])
+def test_copying_a_point_from_the_prompt_hits_the_original_pixel(w, h, x, y):
+    prompt = build_context(
+        task="here",
+        frame=Frame(b"", w, h, 0),
+        turn=1,
+        max_turns=2,
+        held="",
+        confirmed=[],
+        feedback=[],
+        pointed_px=(x, y),
+        space=NORM1000,
+    )
+    point = prompt.split("User pointed at ")[1].split(" when")[0]
+    for verb in ("click", "move", "point", "circle"):
+        cmd = one(f"{verb} {point}" + (" 10" if verb == "circle" else ""), w, h)
+        assert (cmd.args["x"], cmd.args["y"]) == (x, y)
 
 
 def test_drag_inspect_and_scroll_conversion():

@@ -15,14 +15,14 @@ import math
 from typing import Any, Mapping, Sequence
 
 from ..act.keys import format_combo, normalize_key
-from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS, quote
+from ..act.mapping import coordinates
+from ..commands import GRID, MAX_TYPE_CHARS, MAX_WAIT_MS, grid_len_to_px, grid_to_px, quote
 from .base import Frame, Message, ToolSpec
 from .gemini import GeminiProvider, _conversation
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_ENVIRONMENT = "ENVIRONMENT_DESKTOP"
-GRID_SIZE = 1000
 DEFAULT_SCROLL_MAGNITUDE = 300
 
 # Extra key aliases emitted by Gemini Computer Use (X11 / Playwright / W3C names)
@@ -78,11 +78,9 @@ def denormalize_coord(value: int | float, size: int) -> int:
     """Map a normalized 0-999 coordinate to `[0, size - 1]` screenshot pixels."""
     if size <= 0:
         raise ValueError(f"screenshot dimension must be positive, got {size}")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not coordinates(value):
         raise ValueError(f"invalid coordinate: {value!r}")
-    clamped = max(0.0, min(float(GRID_SIZE - 1), float(value)))
-    px = int((clamped / float(GRID_SIZE)) * size)
-    return max(0, min(size - 1, px))
+    return grid_to_px(min(GRID - 1, max(0, value)), size)
 
 
 def denormalize_point(x: int | float, y: int | float, width: int, height: int) -> tuple[int, int]:
@@ -94,10 +92,9 @@ def denormalize_magnitude(magnitude: int | float, axis_size: int) -> int:
     """Map a 0-999 scroll magnitude into positive screenshot pixels."""
     if axis_size <= 0:
         raise ValueError(f"axis dimension must be positive, got {axis_size}")
-    if isinstance(magnitude, bool) or not isinstance(magnitude, (int, float)) or not math.isfinite(magnitude):
+    if not coordinates(magnitude):
         raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
-    clamped = max(0.0, min(float(GRID_SIZE), abs(float(magnitude))))
-    return max(1, int(round((clamped / float(GRID_SIZE)) * axis_size)))
+    return grid_len_to_px(abs(magnitude), axis_size)
 
 
 def normalize_gemini_key(raw: str) -> str | None:

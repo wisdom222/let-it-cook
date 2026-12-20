@@ -37,6 +37,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     parse_line,
+    px_to_grid,
     quote,
 )
 from ..decide import base as dq
@@ -559,7 +560,7 @@ class Brain:
         el = labels[choice]
         center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w > 0 and el.h > 0 else None
         if center and self.space == NORM1000:
-            center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
+            center = (px_to_grid(center[0], frame.width), px_to_grid(center[1], frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
         return point, f"Possible cursor target (untrusted app text): {choice}{where}"
 

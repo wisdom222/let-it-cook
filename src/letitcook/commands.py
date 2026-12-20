@@ -94,8 +94,6 @@ POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # that lets go of a held button still runs) and the model goes on next turn.
 MAX_STROKES_PER_TURN = 6
 MAX_STROKE_POINTS = 40
-# Rectangles of the screenshot: X Y W H.
-RECT_VERBS = {"inspect", "highlight", "copy"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point), drawings and the answer card only draw on the client's overlay.
 SHOW_VERBS = {"point_at", "el_point"} | draw.ALL_DRAW_VERBS
@@ -548,15 +546,20 @@ COORDINATE_SPACES = (PIXELS, NORM1000)
 GRID = 1000
 
 
-def grid_to_px(value: int, size: int) -> int:
-    """0-1000 grid -> [0, size - 1] pixels (same rule as Gemini computer use)."""
-    v = max(0, min(GRID - 1, value))
-    return max(0, min(size - 1, int(v / GRID * size)))
+def px_to_grid(pixel: int, size: int) -> int:
+    """Choose a grid point inside the pixel, or nearest its center on wider screens."""
+    if size <= GRID:
+        return (pixel * GRID + size - 1) // max(1, size)
+    return round((pixel + 0.5) * GRID / size)
 
 
-def grid_len_to_px(value: int, size: int) -> int:
-    """A width or height on the grid -> pixels, at least 1."""
-    return max(1, round(max(0, min(GRID, value)) / GRID * size))
+def grid_to_px(value: int | float, size: int) -> int:
+    """The text grid includes 1000, which always means the last pixel."""
+    return max(0, min(size - 1, int(value * size / GRID)))
+
+
+def grid_len_to_px(value: int | float, size: int) -> int:
+    return max(1, round(max(0, min(GRID, value)) * size / GRID))
 
 
 def format_command(cmd: Command) -> str:
@@ -573,38 +576,48 @@ def format_command(cmd: Command) -> str:
         return f"drag {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
     if cmd.verb == "scroll":
         return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
-    if cmd.verb in RECT_VERBS:
+    if cmd.verb in ("inspect", "copy"):
         return f"{cmd.verb} {a['x']} {a['y']} {a['w']} {a['h']}"
     if cmd.verb == "point_at":
         return f"point {a['x']} {a['y']}" + (f" {quote(a['label'])}" if a.get("label") else "")
-    if cmd.verb == "circle":
-        return f"circle {a['x']} {a['y']} {a['r']}"
-    if cmd.verb == "arrow":
-        return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
     return cmd.raw
 
 
 def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
-    """Convert a command written on the 0-1000 grid to frame pixels.
-
-    Points, inspect and highlight sizes are scaled; a circle's radius is
-    scaled by the mean of the frame's width and height (the grid stretches
-    the two axes differently). Scroll amounts (DX DY) stay as they are, since
-    the grammar defines them as an amount to scroll, not a place.
-    """
-    if cmd.verb in draw.ALL_DRAW_VERBS:
-        return draw.to_frame(cmd, width, height)
-    if cmd.verb not in COORD_VERBS:
+    """Map positions and ink together. Keep scroll deltas and element IDs unchanged."""
+    if cmd.verb not in COORD_VERBS and cmd.verb not in draw.DRAW_VERBS:
         return cmd
     a = dict(cmd.args)
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
             a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
-    if cmd.verb in RECT_VERBS:
+    if cmd.verb in ("line", "arrow") and (a["x1"], a["y1"]) == (a["x2"], a["y2"]):
+        return Rejected(cmd.as_written, f"{cmd.verb} needs two different points in pixels", cmd.index)
+    if "w" in a:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
-    if cmd.verb == "circle":
+        if cmd.verb in draw.DRAW_VERBS:
+            # A rounded extent can cross the last pixel. Keep ink inside the frame.
+            a["w"], a["h"] = min(a["w"], width - a["x"]), min(a["h"], height - a["y"])
+    if "r" in a:
         a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
-    out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
+    if "pts" in a:
+        a["pts"] = [[grid_to_px(x, width), grid_to_px(y, height)] for x, y in a["pts"]]
+    if "moves" in a:
+        # Scale each endpoint before taking differences. Rounding individual
+        # steps loses small moves and lets the path drift outside the frame.
+        gx, gy = cmd.args["x"], cmd.args["y"]
+        x, y = a["x"], a["y"]
+        moves = []
+        for dx, dy in a["moves"]:
+            gx, gy = gx + dx, gy + dy
+            nx, ny = grid_to_px(gx, width), grid_to_px(gy, height)
+            moves.append([nx - x, ny - y])
+            x, y = nx, ny
+        if not any(dx or dy for dx, dy in moves):
+            # A tiny frame (1x1, say) or tiny moves: the stroke would be a dot.
+            return Rejected(cmd.as_written, f"{cmd.verb} needs a path longer than one pixel", cmd.index)
+        a["moves"] = moves
+    out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.as_written)
     out.raw = format_command(out)
     return out
 

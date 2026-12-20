@@ -128,6 +128,8 @@ def test_grid_denormalize_points_and_bounds():
     assert denormalize_point(-25, -1, 1280, 800) == (0, 0)
     assert denormalize_point(1000, 1500, 1280, 800) == (1278, 799)
     assert denormalize_coord(999, 1) == 0
+    assert denormalize_coord(145, 800) == 116  # dividing by 1000 first would give 115.999...
+    assert denormalize_coord(145.5, 2000) == 291
 
     # Non-16:10 display dimensions.
     assert denormalize_point(250, 750, 1440, 900) == (360, 675)
@@ -138,9 +140,11 @@ def test_grid_denormalize_points_and_bounds():
     assert denormalize_magnitude(1, 800) >= 1
     assert denormalize_magnitude(1000, 800) == 800
 
-    for bad in (float("nan"), float("inf"), True, "500"):
+    for bad in (float("nan"), float("inf"), True, "500", 10**500):
         with pytest.raises(ValueError):
             denormalize_coord(bad, 1280)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            denormalize_magnitude(bad, 1280)
     with pytest.raises(ValueError):
         denormalize_coord(500, 0)
 

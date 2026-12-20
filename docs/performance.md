@@ -371,6 +371,12 @@ A local Python 3.12 probe created finished tasks with one note each, then added 
 
 The service tracks only pending task IDs and their first visible state. It keeps the task rows and notes without a second in-memory event log. Two partial indexes cost 8 KiB in a new session and skip completed rows during planning. The CLI still writes its history to disk. Across 19,927 seeded task operations, the full visible state matched after each batch. Only the revised service omitted all 1,148 updates whose visible content had stayed the same.
 
+### Pointing with a 0–1000 grid
+
+For each horizontal size from 1 through 1,280, we encoded every pixel as a prompt coordinate and decoded it as a command. Of 819,840 positions, 780,780 are exactly representable. [The earlier conversion](https://github.com/wisdom222/let-it-cook/commit/f9d28e5ad713df68b8c57a6b4fce08ab33dddd06) recovered 415,058 exactly. The revised conversion recovered all 780,780. The remaining 39,060 positions were one pixel away. On wider frames, one grid interval can span several pixels.
+
+A second check copied the coordinates from the prompt and accessibility table into click, double-click, move and scroll lines. The Swift parser and event planner processed 30,240 commands on six synthetic layouts, including a cropped window and a display left of the main screen. The number landing on the original pixel increased from 7,344 to 18,812, covering every exactly representable pair. Python and Swift agreed on all resulting screen points. These checks exclude speech, model selection of the target, and OS input. The native Gemini computer-use tool retains its separate 0–999 range.
+
 ### Finding a control on a Mac
 
 The Swift comparison uses the frame history and element ordering from [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee). Both versions ran in the same optimized executable on the M5, alternating order over 31 timed batches after two warm-ups. Values are median / nearest-rank p95 per operation. They exclude macOS Accessibility calls, capture, model time and event delivery.
