@@ -186,6 +186,59 @@ def test_every_key_survives_command_framing():
         assert parse_line(line).args["keys"] == [key], line
 
 
+@pytest.mark.parametrize("digit", range(10))
+def test_spoken_single_digits_are_mac_keys_only_in_complete_requests(digit):
+    word = "zero one two three four five six seven eight nine".split()[digit]
+    han = "零一二三四五六七八九"[digit]
+    for phrase in (
+        f"press {word}",
+        f"Press the {word} key.",
+        f"Please press number {word}!",
+        f"press{digit}",
+        f"press the{digit} key",
+        f"Press number{digit}",
+        f"按下数字{han}",
+        f"请按{han}键",
+        f"請按下數字 {digit} 鍵。",
+    ):
+        intent = instant.match(phrase)
+        assert intent == instant.Intent("press", keys=(str(digit),)), phrase
+        assert instant.plan(intent, 10, 10) == [f"press {digit}"]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "press 70",
+        "press07",
+        "press two three",
+        "press seven or eight",
+        "press seven twice",
+        "press seventy",
+        "press the seven button",
+        "don't press seven",
+        "press seven then enter",
+        "press seven no wait",
+        "pressone",
+        "press theone",
+        "按下数字七十",
+        "按数字七零",
+        "按一下七",
+        "按下七",
+        "按期键",
+        "按下数字七的按钮",
+        "不要按下数字七",
+        "按七键然后回车",
+        "按下数字七不对",
+        "请按七个键",
+        "請按一下",
+        "第七鍵",
+    ],
+)
+def test_never_guess_a_digit_or_start_a_compound_request(phrase):
+    assert instant.match(phrase) is None
+
+
 @pytest.mark.parametrize("keys", ["cmd+", "+t", "++", "cmd+++t", "cmd++q", "cmd+cmd+q", "x y", "command q a", "a cmd"])
 def test_no_partial_or_ambiguous_direct_chords(keys):
     assert instant.match("press " + keys) is None
@@ -844,7 +897,7 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
     + [("drive", "click")],
 )
 @pytest.mark.parametrize(
-    "when", ["before_start", "before_post", "changed_back", "bundle", "instance", "keys", "unchanged"]
+    "when", ["before_start", "before_post", "changed_back", "bundle", "instance", "keys", "unchanged", "modifier"]
 )
 def test_direct_input_stays_on_the_app_that_matched_the_request(monkeypatch, text, when, mode):
     net = NoNetwork(monkeypatch)
@@ -871,6 +924,8 @@ def test_direct_input_stays_on_the_app_that_matched_the_request(monkeypatch, tex
                         await state(frontmost_bundle="other.safari")
                     if when == "instance":
                         await state(front_revision=5)
+                    if when == "modifier":
+                        await state(held=["cmd"])
                     if when == "keys":
                         await state(keys_front=False)
                         await state()

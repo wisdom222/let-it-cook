@@ -82,8 +82,8 @@ def normalize(text):
 
 
 async def challenge(recognizer, args):
-    """Replay 40 ms packets. Score proposed app switches or whole-utterance stops without acting."""
-    bank = "stops" if args.interruptions else "switches"
+    """Replay 40 ms packets. Score direct actions or whole-utterance stops without acting."""
+    bank = "stops" if args.interruptions else "digits" if args.digits else "switches"
     cases = json.loads(Path(f"tests/fixtures/voice-bench/{bank}.json").read_text())
     voices = {}
     for line in subprocess.check_output(["/usr/bin/say", "-v", "?"], text=True).splitlines():
@@ -99,6 +99,9 @@ async def challenge(recognizer, args):
         requests = phrases["requests"]
         if args.interruptions:
             requests = dict.fromkeys(requests, True)
+        if args.digits:
+            words = cases[f"short-{lang}"]["words"]
+            requests = {form.format(word): str(i) for form in requests for i, word in enumerate(words)}
         other = phrases.get("distractors", cases[f"short-{lang}"]["distractors"])
         runs = list(itertools.product(case["voices"], case["rates"]))
         if args.quick:
@@ -118,7 +121,10 @@ async def challenge(recognizer, args):
                 found = is_stop(heard) or None
             else:
                 intent = instant.match(heard, activate=True)
-                found = intent.text if intent and intent.kind == "open" else intent
+                if args.digits:
+                    found = (intent.review_key or intent) if intent and intent.kind == "press" else None
+                else:
+                    found = intent.text if intent and intent.kind == "open" else intent
             expected = requests.get(text)
             if expected:
                 hits += found == expected
@@ -131,6 +137,9 @@ async def challenge(recognizer, args):
         errors = f"{false}/{len(runs) * len(other)}"
         if args.interruptions:
             print(f"{group} {score} stops, {errors} false stops")
+        elif args.digits:
+            print(f"{group} {score} correct keys, {wrong} wrong, {errors} false key proposals")
+            failed |= bool(wrong)
         else:
             print(f"{group} {score} correct, {wrong} wrong, {errors} false")
             failed |= bool(wrong or false)
@@ -147,6 +156,7 @@ def main():
     group.add_argument("--memory", action="store_true", help="Test direct memory questions and false lookups")
     group.add_argument("--interruptions", action="store_true", help="Measure missed and false voice stops separately")
     group.add_argument("--switches", action="store_true", help="Score direct Mac app switches and false actions")
+    group.add_argument("--digits", action="store_true", help="Score digit keys and false key proposals before review")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     recognizer = local_speech
@@ -158,7 +168,7 @@ def main():
     if why := recognizer.problem(args.model):
         ap.error(why)
     print("Generating synthetic clips with macOS speech synthesis…", flush=True)
-    if args.switches or args.interruptions:
+    if args.switches or args.interruptions or args.digits:
         return asyncio.run(challenge(recognizer, args))
     cases = QUESTIONS if args.memory else CASES
     samples = [

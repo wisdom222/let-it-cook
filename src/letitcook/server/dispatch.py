@@ -297,10 +297,11 @@ class WireSink(Executor):
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if self.instant_target and cmd.verb != "release" and not self.releasing():
-            if self.instant_target != s.instant_target():
+            # A direct request is independent. A new modifier could turn it into another action.
+            if self.instant_target != s.instant_target() or s.state.get("held"):
                 return ExecResult(cmd, error="stale_target")
             revision = s.state.get("front_revision")
-            if revision is not None and (s.mode == "drive" or cmd.verb in ("press", "type")):
+            if revision is not None and (s.mode == "drive" or (not s.target_app and cmd.verb in ("press", "type"))):
                 item["front_revision"] = revision
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None

@@ -653,23 +653,37 @@ class Session:
         # A request can precede the first foreground report. Only that first arrival is harmless.
         return capture == current and (old == new or (old == (0, None) and new[0] == 1))
 
-    async def review_search(self, term, text):
+    @contextmanager
+    def input_review(self, name):
         """Hold the turn until approval, before creating or sharing any task."""
         with self.live_turn() as held:
             if not held:
                 raise instant.InstantError("Busy. Stop the active task first.")
-            mode, target = self.mode, self.target_app
-            scope = self.input_scope()
+            target = self.target_app
             front = self.state.get("frontmost_app")
+            if (not target and (not front or self.state.get("keys_front") is False)) or (
+                self.mode == "drive" and target and front != target
+            ):
+                raise instant.InstantError(f"Switch to the {name} app first.")
+            scope = self.instant_target()
+            yield scope
+            if (
+                self.stopping
+                or self.guard_tripped()
+                or self.frame_hold()
+                or self.state.get("held")
+                or scope != self.instant_target()
+            ):
+                raise instant.InstantError("Target changed. Please ask again.")
+
+    async def review_search(self, term, text):
+        with self.input_review("search"):
+            target = self.target_app
             table = await self.synced_table() if target else None
             layout = self.table_layout(table)
             intent = instant.named(text, table) if target else None
             if self.guard_tripped() or self.stopping or (target and not intent):
                 raise instant.InstantError("Check the search field and button.")
-            if (not target and (not front or self.state.get("keys_front") is False)) or (
-                mode == "drive" and target and front != target
-            ):
-                raise instant.InstantError("Switch to the search app first.")
             editable = self.owner and target and self.capture_mode == "app" and "search.edit" in self.capabilities
             options = {"search_term": term} if editable else {}
             reply = await self._confirmation(f"Search for “{term}”", **options)
@@ -681,14 +695,7 @@ class Session:
             if reply is not True:
                 raise instant.InstantError("Search canceled.")
             current = await self.synced_table() if target else None
-            if (
-                self.stopping
-                or self.guard_tripped()
-                or self.frame_hold()
-                or scope != self.input_scope()
-                or current is not table
-                or self.table_layout(current) != layout
-            ):
+            if current is not table or self.table_layout(current) != layout:
                 raise instant.InstantError("The search target changed. Try again.")
             return text, intent
 
@@ -788,21 +795,18 @@ class Session:
                 return
             if self.mode != "guide" and instant.needs_restatement(text):
                 raise instant.InstantError("Please repeat just the final request.")
-            review = None
-            if self.confirmations and self.mode in ("background", "drive"):
-                review = instant.spoken_search(text)
-                if review:
-                    term, text = review
-            if not self.guard_tripped():
-                if review:
-                    text, intent = await self.review_search(term, text)
-                if review and intent:
+            if self.guard_tripped():
+                return
+            check = self.confirmations and self.mode in ("background", "drive")
+            if check and (search := instant.spoken_search(text)):
+                text, intent = await self.review_search(*search)
+                if intent:
                     # Keep the reviewed table bound through dispatch. Never
                     # turn an expired approval into a new planner request.
                     self.validate_mode(self.mode)
                     self.start_instant(text, intent, user=True, point=point)
-                else:
-                    await self.start(text, user=True, point=point)
+                    return
+            await self.start(text, user=True, point=point, review_keys=check)
         except instant.InstantError as exc:
             self.break_continuity()
             await self.emit("error", code="audio", message=str(exc))
@@ -1311,7 +1315,16 @@ class Session:
             raise MissingKey(vendor, envs[0])
 
     async def start(
-        self, text, mode=None, provider=None, decider=None, key=None, user=False, point=None, routine_only=False
+        self,
+        text,
+        mode=None,
+        provider=None,
+        decider=None,
+        key=None,
+        user=False,
+        point=None,
+        routine_only=False,
+        review_keys=False,
     ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1360,7 +1373,13 @@ class Session:
                     # Match a candidate without blocking the socket that delivers its AX update.
                     intent = instant.named(text, self.current_table(pending=True))
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user, point=point)
+                target = None
+                if review_keys and (name := intent.review_key):
+                    with self.input_review("target") as target:
+                        if not await self.confirm(f"Press the {name.upper()} key?"):
+                            raise instant.InstantError("Key press canceled.")
+                    self.validate_mode(mode)
+                return self.start_instant(text, intent, mode, decider, user=user, point=point, target=target)
         if not routine and user and mode in ("background", "drive") and is_repeat(text):
             # A saved title can help answer a question. It is not proof of
             # what just ran, particularly after a reconnect or an interruption.
@@ -1644,7 +1663,7 @@ class Session:
             raise instant.InstantError("Scroll sent. No new screen frame arrived to verify it.")
         raise instant.InstantError("Scroll sent. No movement verified here. Point at the area to scroll.")
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None, target=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
         self.mode = mode or self.mode
         t = self._begin_task(text, user, instant=intent.kind)
@@ -1654,7 +1673,8 @@ class Session:
             or (self.mode == "drive" and intent.kind not in ("open", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
-        target = self.instant_target() if targeted else None
+        if targeted and target is None:
+            target = self.instant_target()
         bound = self.elements.latest if intent.table else None
         binding = bound, self.table_layout(bound)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target, binding))
@@ -1914,7 +1934,7 @@ class Session:
 
     @contextmanager
     def live_turn(self):
-        """Hold the turn for a spoken search review or Live batch: every line of one
+        """Hold the turn for spoken input review or a Live batch: every line of one
         `act` or `draw` call, the target lookups between them, the safety gate
         and any confirmation the user has not answered yet.
 

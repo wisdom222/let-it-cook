@@ -44,7 +44,7 @@ def test_mac_retry_uses_the_same_utterance_and_speech_checks(session, monkeypatc
     session.emit.assert_any_await("speech.local", request_id="ptt1", retry=False)
     assert not session.pending
     if reply == "scroll down":
-        session.start.assert_awaited_once_with(reply, user=True, point=(4, 6))
+        session.start.assert_awaited_once_with(reply, user=True, point=(4, 6), review_keys=True)
     else:
         session.start.assert_not_awaited()
     assert session.stop.await_count == int(reply == "停止")
@@ -193,7 +193,7 @@ def test_service_outage_uses_one_installed_model_and_keeps_the_point(session, mo
                 await session.listen(SPEECH, point=point)
                 local.assert_called_once_with(model, SPEECH, 24000, stt.normalize_language(language))
         assert len(sent) == 1 and session.cfg.stt == "openai-compatible:test"
-        session.start.assert_awaited_once_with("click here", user=True, point=point)
+        session.start.assert_awaited_once_with("click here", user=True, point=point, review_keys=False)
 
     asyncio.run(run())
 

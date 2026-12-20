@@ -1,0 +1,36 @@
+{
+  "short-en": {
+    "voices": ["Daniel", "Samantha"],
+    "rates": [165, 205],
+    "words": ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"],
+    "requests": ["Press {}", "Press the {} key"],
+    "distractors": [
+      "Don't press seven", "Avoid pressing seven", "Press seven twice", "Press seven or nine",
+      "Press seven now wait", "Press the seven button", "Press seven then enter", "Press seven no eight",
+      "Press seventy", "Press seven zero", "Press seventeen", "Press zero point seven",
+      "Press number seven and wait", "Press six times", "Press any key", "Press save",
+      "Please scroll down seven", "Press it", "Press send", "Dress seven"
+    ]
+  },
+  "short-zh": {
+    "voices": ["Tingting", "Meijia"],
+    "rates": [165, 205],
+    "words": "零一二三四五六七八九",
+    "requests": ["按下数字{}", "请按{}键"],
+    "distractors": [
+      "不要按下数字七", "别按七键", "请不要按四键", "按下数字七两次", "按下数字七或九", "按七键然后回车",
+      "按下数字七不对换八", "按下数字七十", "按下数字七零", "按下数字十七", "按下数字零点七", "按下数字七的按钮",
+      "请按七个键", "按七次", "按一下七", "按下任意键", "按发送键", "按下数字键", "按下数字", "按上一个"
+    ]
+  },
+  "extra-en": {
+    "voices": ["Karen", "Rishi"],
+    "rates": [134, 227],
+    "requests": ["Please press {}", "Press number {}"]
+  },
+  "extra-zh": {
+    "voices": ["Tingting", "Meijia"],
+    "rates": [134, 227],
+    "requests": ["按数字{}键", "請按下數字{}鍵"]
+  }
+}

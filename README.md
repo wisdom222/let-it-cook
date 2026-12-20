@@ -42,6 +42,12 @@ In **Drive** with the built-in service, share the whole screen without a target 
 
 For a keyboard shortcut, say “Press Command plus Shift plus T” or type “press cmd+shift+t”. Use “press plus” for the plus key itself. Lock, log out and Force Quit shortcuts are blocked.
 
+For one digit, try “Press number seven” or “按下数字七”. In Background and Drive with confirmations on, a direct push-to-talk request for a single letter, digit or End shows the key before pressing it. Check the key before choosing **Now**. Speech recognition can confuse “send” and “End”. Live and planned actions can follow different paths.
+
+In **Background**, scrolling a window leaves the keyboard target alone. If “Reload” stops because the keys go to another app, share the browser in Private mode and try again.
+
+To interrupt a task by voice, try “Stop now”, “停止” or “请停一下”. Speech recognition can miss a short command. **Press Esc twice** for a direct stop. A spoken stop in Live pauses screen sharing and keeps the microphone connected until you end Live.
+
 For a spoken two-step search like “Type Maple into the search field, then press the Search button”, check the spelling in the confirmation before choosing **Now**. In Private mode with the built-in service, choose **Edit…** to fix the term, then **Review**. Check the new spelling before choosing **Now**. If editing is unavailable, cancel and type the command. This check is on by default in Background and Drive with the Safety toggle enabled. It covers the supported English and Chinese forms, including short unquoted Chinese words. Other phrasings and Live can still go to the planner without a spelling check.
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.
@@ -52,7 +58,7 @@ If the planner is briefly unavailable before its first output, the built-in serv
 
 ## Voice that stays on your Mac
 
-In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands. For a spoken interruption, try “Stop now”, “停止” or “请停止”. Recognition can miss a single word or confuse “stock” with “stop”. Double-press Esc to interrupt a task directly.
+In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands.
 
 When the selected recognizer is unavailable, the built-in service can try one compatible model already installed on your Mac for recordings up to 25 seconds. Automatic language detection uses a multilingual Whisper backup. Choose Chinese, English, Japanese or Korean to make an installed SenseVoice model eligible. The original service may already have received the audio. Recovery uses no additional upload or download and leaves your selection unchanged. Turning off push-to-talk disables recovery.
 

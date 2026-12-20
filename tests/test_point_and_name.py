@@ -258,6 +258,55 @@ VOICE = b"\x00\x30" * (6 * 24000)  # FakeSTT delivers three words per second
 SPOKEN_SEARCH = "Type jv into the search field then press the search button."
 
 
+@pytest.mark.parametrize(
+    "text, keys, review",
+    [
+        ("Press seven", "7", True),
+        ("请按下数字三", "3", True),
+        ("Press the N key", "n", True),
+        ("Press End", "end", True),
+        ("press tab", "tab", False),
+        ("press cmd+f", "cmd+f", False),
+    ],
+)
+def test_spoken_key_shows_the_actual_key_and_keeps_safety_checks(tmp_path, monkeypatch, text, keys, review):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            s.cfg.stt = "fake:" + text
+            await s.listen(VOICE)
+            await s.job
+            assert sim.lines == [f"press {keys}"] and sim.data("computer.safety.finished")
+            prompts = [p for p in sim.data("confirm.request") if p["cmd_id"] is None]
+            assert [p["summary"] for p in prompts] == ([f"Press the {keys.upper()} key?"] if review else [])
+            assert not s.pending and not s.turn_busy()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "mode, typed, enabled", [("background", True, True), ("background", False, False), ("dry-run", False, True)]
+)
+def test_key_review_respects_input_source_and_settings(tmp_path, monkeypatch, mode, typed, enabled):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode=mode) as sim:
+            s = sim.session
+            s.confirmations = enabled
+            if typed:
+                await sim.ask("press 7")
+            else:
+                s.cfg.stt = "fake:press seven"
+                await s.listen(VOICE)
+                await s.job
+            assert sim.lines == ["press 7"] and not sim.data("confirm.request")
+
+    asyncio.run(run())
+
+
 def test_spoken_corrections_break_repetition_without_starting_a_task(tmp_path, monkeypatch):
     from test_routines import app
 
@@ -268,6 +317,9 @@ def test_spoken_corrections_break_repetition_without_starting_a_task(tmp_path, m
                 "Open Notes no wait",
                 "Please type hello never mind.",
                 "Click here, no stop!",
+                "Press7 no wait",
+                "按下数字七不对",
+                "請按五鍵，算了",
                 "Please switch to Notes no wait",
                 "Switch to Safari I mean Firefox.",
                 "請切換到訊息，不對",
@@ -426,14 +478,18 @@ def test_correction_cannot_approve_a_safety_check(tmp_path, monkeypatch, approve
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
-@pytest.mark.parametrize("cause", ["denied", "escape", "changed", "held", "expired", "timeout", "wrong_id"])
-def test_unapproved_search_never_acts_or_creates_history(tmp_path, monkeypatch, cause):
+@pytest.mark.parametrize(
+    "text, cause",
+    [(t, c) for t in (SPOKEN_SEARCH, "Press seven") for c in ("denied", "escape", "held", "timeout", "wrong_id")]
+    + [(SPOKEN_SEARCH, "changed"), (SPOKEN_SEARCH, "expired")],
+)
+def test_unapproved_speech_never_acts_or_creates_history(tmp_path, monkeypatch, text, cause):
     from test_routines import app
 
     async def check():
         async with app(tmp_path, monkeypatch, mode="background") as sim:
             s = sim.session
-            s.cfg.stt = "fake:" + SPOKEN_SEARCH
+            s.cfg.stt = "fake:" + text
             sim.approve = None
             if cause == "timeout":
                 request = s.request
@@ -498,14 +554,15 @@ def test_unclear_search_stops_before_planning(tmp_path, monkeypatch, phrase):
 
 
 @pytest.mark.parametrize("target", [None, "FixtureApp"])
-@pytest.mark.parametrize("change", ["app", "bundle", "return", "mode", "resumed", "allow"])
-def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monkeypatch, target, change):
+@pytest.mark.parametrize("change", ["app", "bundle", "return", "mode", "resumed", "held", "revision", "keys", "allow"])
+@pytest.mark.parametrize("text", [SPOKEN_SEARCH, "Press seven"])
+def test_spoken_approval_stays_with_the_current_mode_and_app(tmp_path, monkeypatch, target, change, text):
     from test_routines import app
 
     async def check():
         async with app(tmp_path, monkeypatch, mode="background") as sim:
             s = sim.session
-            s.cfg.stt = "fake:" + SPOKEN_SEARCH
+            s.cfg.stt = "fake:" + text
             s.target_app = target
             s.capture_mode = "app" if target else "screen"
             if target:
@@ -513,7 +570,8 @@ def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monk
                 s.modes.add("drive")
             else:
                 s.elements.clear()
-            await sim.receive("client.state", held=[], frontmost_app="FixtureApp", pointer=dict(x=5, y=6))
+            state = dict(held=[], frontmost_app="FixtureApp", front_revision=1, keys_front=True, pointer=dict(x=5, y=6))
+            await sim.receive("client.state", **state)
             sim.approve = None
             planner = FakeProvider(script=['done "checked"\n'])
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
@@ -523,17 +581,18 @@ def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monk
             async with asyncio.timeout(2):
                 await sim.blocked.wait()
                 assert not planner.calls and not sim.lines and not sim.data("task.updated")
-                if change in ("app", "return"):
-                    await sim.receive("client.state", held=[], frontmost_app="Notes", pointer=dict(x=5, y=6))
-                if change in ("bundle", "return"):
-                    bundle = "other.fixture" if change == "bundle" else None
-                    await sim.receive(
-                        "client.state",
-                        held=[],
-                        frontmost_app="FixtureApp",
-                        frontmost_bundle=bundle,
-                        pointer=dict(x=5, y=6),
-                    )
+                updates = {
+                    "app": dict(frontmost_app="Notes"),
+                    "return": dict(frontmost_app="Notes"),
+                    "bundle": dict(frontmost_bundle="other.fixture"),
+                    "revision": dict(front_revision=2),
+                    "keys": dict(keys_front=False),
+                    "held": dict(held=["cmd"]),
+                }
+                if change in updates:
+                    await sim.receive("client.state", **(state | updates[change]))
+                if change == "return":
+                    await sim.receive("client.state", **state)
                 if change == "mode":
                     s.mode = "dry-run"
                 if change == "resumed":
@@ -547,6 +606,9 @@ def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monk
                     assert sim.data("error") and not planner.calls and not sim.lines and not s.job
                     return
                 await s.job
+            if text == "Press seven":
+                assert sim.lines == ["press 7"] and not planner.calls
+                return
             assert len(planner.calls) == (0 if target else 1)
             assert sim.lines == (['type #1 "jv"', "press #2"] if target else ['done "checked"'])
 

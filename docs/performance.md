@@ -52,6 +52,19 @@ The same 672 clips went through a local session and the Swift parser and executo
 
 Traditional names sometimes transcribe in simplified script, such as “系統設定” becoming “系统设定”. Exact aliases helped. The extra Mandarin voices (Flo and Eddy) frequently produced unrelated words. Even the length of silent audio mattered. Full recordings produced six matches in that group, compared with five using early transcription. These synthetic samples helped develop the grammar and do not predict real speaker accuracy.
 
+### Speaking one digit
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --digits --auto` for the [640 Mac speech clips](../tests/fixtures/voice-bench/digits.json). Both sets informed development. The test scores key proposals after 40 ms audio packets, before review. A different action such as scrolling counts separately from a key press.
+
+| Language | Correct keys at [bcfb624](https://github.com/wisdom222/let-it-cook/commit/bcfb624bbcec103f7805ff19131fc223725feb22) | Revised | Wrong key for a digit | Key proposed for other speech |
+|---|---:|---:|---:|---:|
+| English | 20/160 | 131/160 | 0 | 3/160 |
+| Mandarin | 0/160 | 113/160 | 0 | 0/160 |
+
+“Press send” became “press end” twice and “Press seventy” became “press 7” once. With language hints, 242/320 digit requests matched and 2/320 distractors produced key proposals. Misses can still reach the planner.
+
+A second test sent the same audio through a local Drive session with automatic recognition and a Swift event recorder. A simulated user approved only the intended key. All 244 matches produced one key down and one key up each. All three refusals stopped before input. Changing the simulated foreground process after approval blocked all 244 attempts in a separate run. No real keys were posted. A user can still approve a misheard key.
+
 ### Asking about memory by voice
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --memory --auto` and repeat without `--auto`. This set synthesizes 160 clips with the same four voices and two rates. It tests recognition and the direct question parser. It never opens a user's records or calls a planner.
@@ -130,9 +143,15 @@ The Mac sends 24 kHz PCM16 to the local recognizer, which expects 16 kHz floats.
 
 These measurements cover conversion only. The largest savings are in temporary arrays for long speech. The process also holds the recording, model and inference buffers. The short command improvement is a fraction of a millisecond.
 
+For Live PCM16, a separate converter produced identical bytes for 12,030 packets across six rate pairs. Median time for a 40 ms packet at 24 kHz converted to 16 kHz fell from 97 to 26 µs.
+
+### Spoken captions
+
+Advancing through the text once preserved all 63,719 visible updates across 3,000 generated replies. With simulated immediate playback, processing a long English reply in 2,500 chunks took 43.5 ms before and 0.73 ms after. For a Mandarin reply in 945 chunks the times were 6.1 and 0.39 ms. These timings exclude screen rendering and playback. An offline Mac audio engine also reproduced 4.8 million samples over 5,000 restarts without sending audio to speakers.
+
 ### Missed and false voice stops
 
-Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. This separate challenge set pairs six whole-utterance stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The voices are Daniel, Samantha, Karen, Moira, Rishi and Tessa in English, and Meijia and Tingting in Mandarin. The test applies the application's transcript cleaner and stop detector to each real decoding. It sends no commands.
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. The [challenge set](../tests/fixtures/voice-bench/stops.json) uses 40 ms packets and the push-to-talk recognizer. The short set pairs six stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The test sends no commands.
 
 | Language | Detection | Recognized stops | False stops |
 |---|---|---:|---:|
@@ -141,7 +160,9 @@ Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions -
 | Mandarin | Automatic | 36/36 | 0/84 |
 | Mandarin | Language hint | 36/36 | 0/84 |
 
-“Stop now” was recognized on all 18 English clips in each setting. “Stop” alone scored 12/18 on automatic detection and 14/18 with the hint. “Halt” scored 0/18 in both. The false stops were “stock” or “start” recognized as “stop”. This set deliberately includes sound-alikes. Its error rates cannot predict the frequency of interruptions in normal use. There is no fuzzy override. Press Esc twice for a direct stop.
+On short clips, “Stop now” scored 18/18 in each setting. “Halt” scored 0/18. The false stops were “stock” or “start” recognized as “stop”. This set deliberately includes sound-alikes. Press Esc twice for a direct stop.
+
+On 600 additional clips, accepting explicit phrases like “Cancel this task” increased stops from 2/200 to 152/200 with automatic detection. Both versions also stopped once on 400 distractors (“Stock now”). The first voices scored 36/40 English and 34/40 Mandarin. With different voices and rates the scores were 76/80 and 6/40. A language hint raised the latter pair to 77/80 and 8/40, with two false stops. Some Mandarin clips lost the last word of “停一下音乐”, so “停一下” alone still does not stop the task.
 
 ## From speech to completion
 
@@ -160,6 +181,10 @@ Median completion was 2.20× faster for search, 2.44× faster for the button and
 The historical Find and Scroll scenarios above changed internal state without drawing the result. The current fixture draws a Find field and includes it in the accessibility table. Scrolling moves rows after the simulated render delay. Two four-trial pairs alternated the previous and corrected fixtures against the **same** Let it Cook runtime at 4ba7d92 (Find only, seed 23). Median first action took 2,068 and 2,071 ms. Median completion took 3,974 and 2,633 ms. The older fixture made the service wait out its 1.5 second screen response timeout. This difference measures the fixture correction. Use one fixture version for both sides of any new comparison.
 
 For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
+
+### Keeping direct input on the intended Mac app
+
+A local socket connected the service to the Mac client with simulated foreground changes and an event recorder. All 400 current Drive actions and 320 current Background actions reached the recorder. The client rejected 1,200 stale Drive attempts and 1,920 stale Background attempts. In 240 additional Background cases the service already knew the keyboard recipient differed from the foreground browser and sent no shortcut. These tests exclude actual input, app response and macOS permission changes.
 
 ### Checking a scroll on the Mac
 

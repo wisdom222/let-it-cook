@@ -63,7 +63,20 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
-_NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+_DIGITS = {
+    alias: digit
+    for digit, han, word in zip(
+        "0123456789", "零一二三四五六七八九", "zero one two three four five six seven eight nine".split(), strict=True
+    )
+    for alias in (digit, han, word)
+}
+# Speech can join the number to the preceding word ("press7"). A Chinese
+# request must explicitly name a digit or a key. Never parse a partial number.
+_DIGIT_KEY = re.compile(
+    r"press(?:\s+the)?(?:\s+number)?(?:\s+([a-z]+)|\s*([0-9]))(?:\s+key)?"
+    r"|按下?\s*(?:[数數]字\s*(\S)(?:\s*[键鍵])?|(\S)\s*[键鍵])",
+    re.I,
+)
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
     r"(?:(half)\s+(?:a\s+|of\s+a\s+)?|(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)"
@@ -147,6 +160,15 @@ class Intent:
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
+
+    @property
+    def review_key(self) -> str | None:
+        """Speech can confuse End, N and Send, or a longer number with a digit."""
+        if len(self.keys) == 1:
+            key = self.keys[0]
+            if key == "end" or (len(key) == 1 and key.isalnum()):
+                return key
+        return None
 
 
 _QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」"}
@@ -309,7 +331,7 @@ def needs_restatement(text: str) -> bool:
     if _SWITCH.match(s) and (edit := _REVISION.search(s)):
         return bool(_switch(s[: edit.start()].rstrip(" ,，.。!！")))
     m = re.match(
-        r"(?:(?:open|type|click|press|scroll|go)\s+(?:the )?|打[开開]|開啟|[输輸]入|[点點][击擊]?|返回|向[上下])(.+)",
+        r"(?:(?:open|type|click|press|scroll|go)\s+(?:the )?|press(?=[0-9])|按|打[开開]|開啟|[输輸]入|[点點][击擊]?|返回|向[上下])(.+)",
         s,
         re.I,
     )
@@ -432,10 +454,14 @@ def match(
     request = _request(text)
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if activate and (name := _switch(request.rstrip("。！.!"))):
+    phrase = request.rstrip("。！.!")
+    if activate and (name := _switch(phrase)):
         return Intent("open", text=name)
+    if m := _DIGIT_KEY.fullmatch(phrase):
+        if digit := _DIGITS.get(m[m.lastindex].lower()):
+            return Intent("press", keys=(digit,))
     if request and "\u3400" <= request[0] <= "\u9fff":
-        zh = request.rstrip("。！.!")
+        zh = phrase
         if zh.startswith(("输入", "輸入")):
             if not (literal := _quoted(zh[2:])):
                 return None
@@ -541,7 +567,7 @@ def match(
         sign = 1 if m.group(1) == "down" else -1
         if m.group(2):
             return Intent("scroll", pages=sign * 0.5)
-        n = _NUM.get(m.group(3)) or int(m.group(3))
+        n = 1 if m[3] == "a" else int(_DIGITS.get(m[3], m[3]))
         if not 1 <= n <= MAX_PAGES:
             return None
         return Intent("scroll", pages=float(sign * n))
