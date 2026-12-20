@@ -48,9 +48,71 @@ def test_chinese_and_wake_phrase(text, line):
 
 
 @pytest.mark.parametrize(
+    "text, line",
+    [
+        ("往下翻一页", "scroll 64 48 0 680"),
+        ("往上翻半页", "scroll 64 48 0 -340"),
+        ("请向下滚一点", "scroll 64 48 0 120"),
+        ("向上滚动一点", "scroll 64 48 0 -120"),
+        ("往下滚动一点儿", "scroll 64 48 0 120"),
+        ("請往下捲動半頁。", "scroll 64 48 0 340"),
+        ("向上滾一頁", "scroll 64 48 0 -680"),
+        ("向下滚动半个屏幕", "scroll 64 48 0 340"),
+        ("往上翻半个页面", "scroll 64 48 0 -340"),
+        ("往上捲動半個螢幕", "scroll 64 48 0 -340"),
+        ("往下翻一個頁面", "scroll 64 48 0 680"),
+        ("点一下这里", "click 64 48"),
+        ("按一下这里", "click 64 48"),
+        ("單擊這裡", "click 64 48"),
+        ("點兩下這裡", "double 64 48"),
+        ("按两下这里", "double 64 48"),
+        ("右键单击这里", "click 64 48 right"),
+        ("右鍵按一下這裡", "click 64 48 right"),
+    ],
+)
+def test_direct_point_and_scroll_phrases(text, line):
+    action = instant.match(text)
+    assert action and action.gesture and instant.plan(action, 1280, 800, (64, 48)) == [line]
+    assert instant.match("不要" + text) is None
+    assert instant.match(text + "然后返回") is None
+    assert instant.match(f"输入「{text}」") == instant.Intent("type", text=text)
+    assert instant.needs_restatement(text.rstrip("。") + "不对")
+
+
+@pytest.mark.parametrize("text", ["再来一次", "再來一次", "再滚一点", "再滾一點", "再捲一點"])
+def test_chinese_repeat_needs_a_recent_verified_scroll(text):
+    previous = (10, 0, -340)
+    assert instant.match(text) is None
+    assert instant.match(text, last_scroll=previous, now=25.1) is None
+    amount = -340 if text.endswith("次") else -170
+    assert instant.plan(instant.match(text, last_scroll=previous, now=25), 1280, 800) == [f"scroll 640 400 0 {amount}"]
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "刷新页面",
+        "创新页面",
+        "往上翻半夜",
+        "向下滚动半瓶",
+        "往上翻半个瓶",
+        "往下翻半个屏",
+        "往下翻半个小时前的消息",
+        "往上翻半个月",
+        "向下滚动半个屏幕再确认",
+        "往下翻雨页",
+        "往下翻译一页",
+        "向下翻",
+        "往上翻页",
+        "向下滚一",
+        "向下滚动一页吗",
+        "点一下这里会怎样",
+        "按一下",
+        "点两下",
+        "右键双击这里",
+        "向上滚动一点然后停止",
+        "点一下这里不对",
+        "往下滚动一点再回来",
         "点击删除并确认",
         "不要点击这里",
         "打开 Safari 然后支付",
@@ -222,7 +284,16 @@ def test_point_maps_into_current_image_and_is_not_reused(monkeypatch):
 
 @pytest.mark.parametrize(
     "words",
-    ["click here", "scroll down", "What does this do?", "press tab", "Read this label", "Read the status label"],
+    [
+        "click here",
+        "scroll down",
+        "点一下这里",
+        "往上翻半页",
+        "What does this do?",
+        "press tab",
+        "Read this label",
+        "Read the status label",
+    ],
 )
 @pytest.mark.parametrize(
     "change",

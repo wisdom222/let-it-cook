@@ -125,6 +125,18 @@ None of 120 comparison requests gained a pause. Four more Mandarin voices gave 7
 
 A second pass sent all 568 negations and corrections as 40 ms packets from the Swift client over a local WebSocket. Both app versions produced identical transcripts. No planner key, capture, microphone or input was enabled. With warm recognition, release to feedback for the first group took 32.01 / 46.63 vs 30.98 / 44.06 ms (median / p95). The extra voices took 32.48 / 58.27 vs 32.38 / 59.12 ms. These are synthetic bursts, with missing-key feedback for planner-bound requests. The change adds 34 runtime lines.
 
+### Pointing and scrolling in Mandarin
+
+Six Mac voices at 168 and 217 words per minute read 51 gestures, 20 negations and corrections and 20 distractors. On the same SenseVoice Small transcripts, the Freefall 67d3757 service proposed no local gestures. Let it Cook 50dde03 proposed 53 of 204 correctly for Tingting and Meijia and 5 of 408 for the other four voices. The [revised grammar](../tests/test_point_and_name.py) reached 163 and 11 respectively. A separate 32 clips using “半个屏幕” or “半个页面” all matched. These are development samples.
+
+The Mac client sent those recordings and 63 window replacements to the local service in 40 ms packets. Both versions produced identical transcripts across 1,187 trials. The test used simulated windows, an accessible button, synthetic frames and a recording event sink. It checked the target, button, click count, wheel distance and post-scroll feedback. No microphone, real input, screen capture or planner was enabled.
+
+* Correct direct completions rose from 58 to 206 of 644. All 63 window replacements stopped before input. Of 240 negations and corrections, 117 paused, 12 produced no speech and 111 reached the planner boundary. None triggered direct input.
+* Three of 240 distractors produced incorrect scrolls, up from zero. Speech recognition changed “往上翻半夜” to “往上翻半页”. The text parser rejects “半夜”. In a separate 40-clip homophone stress test, 11 transcripts ended in a valid page command. No fuzzy spelling substitutions are applied.
+* On the 58 shared successes, release to simulated completion took 31.90 / 38.51 ms before and 33.40 / 43.21 ms after (median / p95). With an accessibility table the 57 main-group clicks took 28.87 / 38.85 ms. With the table withheld, all requested confirmation and took 150.82 / 157.97 ms with an immediate test reply. The 120 ms wait for controls remains.
+
+Across 35,221 text cases, all 8,960 previous direct matches kept their arguments and all 4,080 pauses were preserved. Median parsing of 48 existing Chinese gestures fell from 2.48 to 1.27 μs. The runtime changed by −17 lines. The measured benefit is coverage, with no demonstrated overall latency gain.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.

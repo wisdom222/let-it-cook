@@ -35,7 +35,9 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 
 **Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.
 
-Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
+Try “Scroll down half a page”, “Click the Search button”, “往下翻一页”, “向上滚动一点” or “点一下这里”. If speech recognition confuses “半页” and “半夜”, try “向下滚动半个屏幕” or “往上翻半個頁面”. A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
+
+For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。”
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.
 

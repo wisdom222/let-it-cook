@@ -102,6 +102,23 @@ def test_grammar_matches(text, kind, extra):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "rıght click",
+        "clıck here",
+        "zoom ın",
+        "scroll down fıve pages",
+        "swıtch to Notes",
+        "preſſ seven",
+        "open the fınd bar",
+    ],
+)
+def test_nonstandard_letters_never_change_the_intended_action(text):
+    assert instant.match(text, app="Safari", activate=True) is None
+    assert instant.match(f'Type "{text}"') == instant.Intent("type", text=text)
+
+
+@pytest.mark.parametrize(
     "text, app",
     [
         ("switch to safari", "Safari"),

@@ -61,9 +61,10 @@ _POLITE = re.compile(r"^(?:please\s+|(?:hey\s+)?let\s+it\s+cook[,\s]+|can you\s+
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
+# Match lowercase commands. Unicode re.I would also match dotless ı in
+# “right” or “in”, changing the button or even reversing the zoom.
 _SCROLL = re.compile(
-    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
-    re.I,
+    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$"
 )
 _DIGITS = {
     alias: digit
@@ -76,20 +77,18 @@ _DIGITS = {
 # request must explicitly name a digit or a key. Never parse a partial number.
 _DIGIT_KEY = re.compile(
     r"press(?:\s+the)?(?:\s+number)?(?:\s+([a-z]+)|\s*([0-9]))(?:\s+key)?"
-    r"|按下?\s*(?:[数數]字\s*(\S)(?:\s*[键鍵])?|(\S)\s*[键鍵])",
-    re.I,
+    r"|按下?\s*(?:[数數]字\s*(\S)(?:\s*[键鍵])?|(\S)\s*[键鍵])"
 )
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
     r"(?:(half)\s+(?:a\s+|of\s+a\s+)?|(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)"
-    r"(?:page|screen)s?$",
-    re.I,
+    r"(?:page|screen)s?$"
 )
-_PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
-_ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
-_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
-_ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-_CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
+_PAGE_KEY = re.compile(r"^page\s+(up|down)$")
+_ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$")
+_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$")
+_ZOOM = re.compile(r"^zoom\s+(in|out)$")
+_CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$")
 # Common app shortcuts, English and Spanish, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
@@ -139,8 +138,7 @@ def is_browser(app: str | None) -> bool:
 
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
-    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
-    re.I,
+    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$"
 )
 
 
@@ -157,7 +155,7 @@ class TargetChanged(InstantError):
         super().__init__("Target changed. Please ask again.")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Intent:
     kind: str  # open | scroll | press | click | type | repeat | element | read
     text: str = ""  # app name, label or literal text to type
@@ -209,22 +207,22 @@ def _quoted(s: str) -> str | None:
     return body
 
 
-# Exact alternatives only. Never translate arbitrary text or split a compound
-# instruction on a conjunction. The ordinary grammar still checks app context.
+# Match the whole gesture. Never rewrite dictated text, app names or control labels.
+_ROLL = r"(?:[滚滾][动動]?|[捲卷][动動])"
+_PAGE = r"(?:[页頁]|[个個](?:[页頁]面|屏幕|[螢荧]幕))"
+_ZH_SCROLL = re.compile(rf"[向往]([上下])(?:(?:翻|{_ROLL})([一半]){_PAGE}|{_ROLL}(一[点點][儿兒]?)?)")
+_HERE = r"(?:这里|這[裡裏])"
+_SINGLE = r"(?:点击|點擊|单击|單擊|[点點]一下)"
+_ZH_CLICK_HERE = re.compile(
+    rf"(?:(?P<right>右[键鍵])?(?:{_SINGLE}{_HERE}?|按一下{_HERE})|[点點]{_HERE}"
+    rf"|(?P<double>(?:双击|雙擊){_HERE}?|[点點按][两兩]下{_HERE}))"
+)
+_CLICKS = {None: Intent("click"), "double": Intent("click", count=2), "right": Intent("click", button="right")}
 _CHINESE = {
     phrase: action
     for action, alternatives in {
-        "scroll down": "向下滚动 往下滚 向下滚 往下滚动 向下滾動 往下滾 向下滾 往下滾動 向下捲動 往下捲動",
-        "scroll up": "向上滚动 往上滚 向上滚 往上滚动 向上滾動 往上滾 向上滾 往上滾動 向上捲動 往上捲動",
-        "page down": "向下翻一页 向下翻一頁",
-        "page up": "向上翻一页 向上翻一頁",
-        "scroll down half a page": "向下翻半页 向下翻半頁",
-        "scroll up half a page": "向上翻半页 向上翻半頁",
         "again": "再来一次 再來一次",
         "a little more": "再滚一点 再滾一點 再捲一點",
-        "click": "点击 点击这里 点这里 点一下 单击 點擊 點擊這裡 點這裡 點一下 單擊 按一下這裡",
-        "double click": "双击 双击这里 雙擊 雙擊這裡 按兩下這裡",
-        "right click": "右键点击 右键点击这里 右鍵點擊 右鍵點擊這裡",
         "next tab": "下一个标签页 下一個標籤頁 下一個分頁",
         "previous tab": "上一个标签页 上一個標籤頁 上一個分頁",
         "new tab": "新建标签页 新建標籤頁 新增分頁",
@@ -261,7 +259,7 @@ _MAC_APPS = {
     )
     for alias in names
 }
-_SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*", re.I)
+_SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
 _APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_CLICK = r"(?:点击|點擊|按一下)"
@@ -273,8 +271,9 @@ def _request(text):
 
 def _switch(text: str) -> str | None:
     """A switch must name an exact app, never a file, address or folder."""
+    text = text.lower()
     if m := _SWITCH.match(text):
-        return _MAC_APPS.get(_APP_SUFFIX.sub("", text[m.end() :]).rstrip().lower())
+        return _MAC_APPS.get(_APP_SUFFIX.sub("", text[m.end() :]).rstrip())
     return None
 
 
@@ -423,7 +422,8 @@ _NEGATED = re.compile(r"(?:don['’]t|do not|never)\s+|先?(?:不要|[别別勿]
 # Dictation can fuse a correction into "press79" or "press 7 I mean8".
 _KEY_NUMBERS = re.compile(r"(?:press|按下?[数數]字) ?\d(?:\d* (?:(?:i )?mean ?|or )?)?\d+(?: key|[键鍵])?", re.I)
 # Reuse the first syllables of supported gestures when a cancellation survives but the target is clipped.
-_ACTION_START = {p[:n] for p in _CHINESE for n in (1, 2)} | set(
+_GESTURES = "向上 向下 往上 往下 右键 右鍵 双击 雙擊 单击 單擊".split()
+_ACTION_START = {p[:n] for p in (*_CHINESE, *_GESTURES) for n in (1, 2)} | set(
     "搜索 搜尋 输入 輸入 关闭 關閉 打开 打開 開啟 切换 切換".split()
 )
 
@@ -598,6 +598,12 @@ def named_controls(table, label, wanted, typed):
     return None
 
 
+def _typed(body: str | None) -> Intent | None:
+    if body and len(body) <= MAX_TYPE_CHARS and body.isprintable():
+        return Intent("type", text=body)
+    return None
+
+
 def _press(rest: str) -> Intent | None:
     chord = " ".join(rest.lower().replace("’", "'").split()).removeprefix("the ")
     if chord != "." and not chord.endswith((" .", "+.")):
@@ -637,18 +643,21 @@ def match(
     phrase = request.rstrip("。！.!")
     if activate and (name := _switch(phrase)):
         return Intent("open", text=name)
-    if m := _DIGIT_KEY.fullmatch(phrase):
-        if digit := _DIGITS.get(m[m.lastindex].lower()):
-            return Intent("press", keys=(digit,))
+    if (m := _DIGIT_KEY.fullmatch(phrase.lower())) and (digit := _DIGITS.get(m[m.lastindex])):
+        return Intent("press", keys=(digit,))
     if request and "\u3400" <= request[0] <= "\u9fff":
-        zh = phrase
-        if zh.startswith(("输入", "輸入")):
-            if not (literal := _quoted(zh[2:])):
-                return None
-            return Intent("type", text=literal) if literal.isprintable() and len(literal) <= MAX_TYPE_CHARS else None
-        if zh.startswith(("打开", "打開", "開啟")) and (name := _MAC_APPS.get(zh[2:].strip().lower())):
+        if phrase.startswith(("输入", "輸入")):
+            return _typed(_quoted(phrase[2:]))
+        if phrase.startswith(("打开", "打開", "開啟")) and (name := _MAC_APPS.get(phrase[2:].strip().lower())):
             return Intent("open", text=name)
-        if not (request := _CHINESE.get(zh)):
+        if m := _ZH_SCROLL.fullmatch(phrase):
+            sign = 1 if m[1] == "下" else -1
+            if m[2]:
+                return Intent("scroll", pages=sign * (1.0 if m[2] == "一" else 0.5))
+            return Intent("scroll", dy=sign * NOTCH_PX * (1 if m[3] else DEFAULT_NOTCHES))
+        if m := _ZH_CLICK_HERE.fullmatch(phrase):
+            return _CLICKS[m.lastgroup]
+        if not (request := _CHINESE.get(phrase)):
             return None
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
@@ -692,25 +701,20 @@ def match(
         # only this copy: the text that gets typed must stay as it was sent.
         m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
         if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            if "ı" in low or "ſ" in low or (m.lastgroup in BROWSER_ONLY and not is_browser(app)):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=("cmd", _SHORTCUT_KEYS[m.lastgroup]), browser=m.lastgroup in BROWSER_ONLY)
 
     if verb == "type" and rest:
-        q = _quoted(rest)
-        if q is not None:
-            body = q
-        else:
+        if (body := _quoted(rest)) is None:
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
-            body = rest
-            if body[0] in _QUOTES or _ARTICLE.match(body) or _TASKY.search(body) or _REVISION.search(body):
+            if rest[0] in _QUOTES or _ARTICLE.match(rest) or _TASKY.search(rest) or _REVISION.search(rest):
                 return None
-        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
-            return None
-        return Intent("type", text=body)
+            body = rest
+        return _typed(body)
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
@@ -729,50 +733,29 @@ def match(
             return None
         return Intent("open", text=_MAC_APPS.get(name.lower(), name))
 
-    m = _SCROLL.match(low)
-    if m:
-        sign = 1 if m.group(1) == "down" else -1
-        notches = DEFAULT_NOTCHES
-        if m.group(2):
-            notches = int(m.group(2))
-            if not 1 <= notches <= MAX_NOTCHES:
-                return None
-        elif m.group(3):
-            word = m.group(3)
-            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
-        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+    if m := _SCROLL.match(low):
+        sign = 1 if m[1] == "down" else -1
+        notches = int(m[2]) if m[2] else DEFAULT_NOTCHES
+        if m[3] and m[3] != "more":
+            notches = 8 if "lot" in m[3] else 1
+        if 1 <= notches <= MAX_NOTCHES:
+            return Intent("scroll", dy=sign * notches * NOTCH_PX)
+        return None
 
-    m = _PAGE_SCROLL.match(low)
-    if m:
-        sign = 1 if m.group(1) == "down" else -1
-        if m.group(2):
+    if m := _PAGE_SCROLL.match(low):
+        sign = 1 if m[1] == "down" else -1
+        if m[2]:
             return Intent("scroll", pages=sign * 0.5)
         n = 1 if m[3] == "a" else int(_DIGITS.get(m[3], m[3]))
-        if not 1 <= n <= MAX_PAGES:
-            return None
-        return Intent("scroll", pages=float(sign * n))
-
-    m = _PAGE_KEY.match(low)
-    if m:
-        return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
-
-    m = _TAB.match(low)
-    if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
-        return Intent("press", keys=keys)
-
-    m = _ZOOM.match(low)
-    if m:
-        return Intent("press", keys=("cmd", "=" if m.group(1) == "in" else "-"))
-
-    m = _CLICK.match(low)
-    if m:
-        modifier = m.group(1)
-        if modifier == "double":
-            return Intent("click", count=2)
-        if modifier == "right":
-            return Intent("click", button="right")
-        return Intent("click")
+        return Intent("scroll", pages=float(sign * n)) if 1 <= n <= MAX_PAGES else None
+    if m := _PAGE_KEY.match(low):
+        return Intent("scroll", pages=1.0 if m[1] == "down" else -1.0)
+    if m := _TAB.match(low):
+        return Intent("press", keys=("control", "tab") if m[1] == "next" else ("control", "shift", "tab"))
+    if m := _ZOOM.match(low):
+        return Intent("press", keys=("cmd", "=" if m[1] == "in" else "-"))
+    if m := _CLICK.match(low):
+        return _CLICKS[m[1]]
 
     m, another = _REPEAT.match(low), _ANOTHER_PAGE.match(low)
     if (m or another) and last_scroll is not None and now is not None:
