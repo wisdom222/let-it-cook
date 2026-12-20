@@ -7,6 +7,7 @@ import array
 import asyncio
 import os
 import wave
+from collections import deque
 from pathlib import Path
 from typing import AsyncIterator, BinaryIO
 
@@ -112,16 +113,36 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'letitcook[voice]'") from exc
-    loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
-
-    def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
-        loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
-
+    loop, ready = asyncio.get_running_loop(), asyncio.Event()
     blocksize = rate * chunk_ms // 1000
+    # Bound the callback thread too, even while the event loop is blocked.
+    pending: deque[bytes] = deque()
+    limit = max(1, 5000 // chunk_ms)
+    broken = False
+
+    def finished():
+        nonlocal broken
+        broken = True
+        loop.call_soon_threadsafe(ready.set)
+
+    def cb(indata, frames, t, status):
+        if broken:
+            return
+        if status or frames != blocksize or len(indata) != 2 * frames or len(pending) >= limit:
+            return finished()
+        pending.append(bytes(indata))
+        if len(pending) == 1:
+            loop.call_soon_threadsafe(ready.set)
+
     require_desktop()
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+    with sd.RawInputStream(
+        samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb, finished_callback=finished
+    ):
         while True:
-            chunk = await q.get()
+            while not pending and not broken:
+                await ready.wait()
+                ready.clear()
             require_desktop()
-            yield chunk, rate
+            if broken:
+                raise RuntimeError("Audio cut out. Please repeat.")
+            yield pending.popleft(), rate

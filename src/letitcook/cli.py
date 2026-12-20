@@ -883,6 +883,7 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
 async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
+    from . import instant
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import SpeechOff, missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -903,6 +904,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
             f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run let-it-cook doctor."
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
+    acting = getattr(args, "live", False)
 
     def on_intent(text: str) -> None:
         if not first.done():
@@ -911,6 +913,13 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
             first.set_result(text)
 
     def on_final(text: str) -> None:
+        if acting:
+            if instant.needs_restatement(text):
+                out("Please repeat just the final request.")
+                if first.done() and on_stop:
+                    on_stop("voice correction")
+                return
+            on_intent(text)
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
@@ -918,8 +927,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
         stt,
         decider,
         # Only a dry run may start planning before the speaker finishes.
-        partial_every_s=float("inf") if getattr(args, "live", False) else cfg.partial_every_s,
-        on_intent=on_intent,
+        partial_every_s=float("inf") if acting else cfg.partial_every_s,
+        on_intent=None if acting else on_intent,
         on_final=on_final,
         on_stop=on_stop,
         early=early_enabled(cfg),
@@ -957,6 +966,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
                 first.set_exception(exc)
             elif not first.cancelled():
                 out(f"voice input stopped: {exc}")
+                if acting and on_stop:
+                    on_stop("voice input stopped")
         else:
             if not first.done():
                 if pipe.stt_failures:
