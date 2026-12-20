@@ -640,6 +640,8 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
                     row(42, layer: 0, -40, -8, 30, 80, alpha: 0.5, number: 16),
                     row(42, layer: 0, 0, 0, 100, 80, number: 17)] as NSArray
         #expect(AppWindow.visible(in: rows).map(\.id) == [15, 16, 17])
+        // Queries for specific IDs include minimized windows whose flag can be absent.
+        #expect(AppWindow.visible(in: rows, requireVisibleFlag: true).map(\.id).isEmpty)
         let owned = AppWindow.visible(pid: 42, in: rows)
         #expect(owned.first { $0.frame.contains(CGPoint(x: -40, y: -8)) }?.id == 16)
         #expect(owned.first { $0.frame.contains(CGPoint(x: -10, y: 0)) } == nil)

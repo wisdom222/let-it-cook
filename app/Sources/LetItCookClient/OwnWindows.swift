@@ -12,12 +12,24 @@ struct AppWindow: Equatable {
         visible().first { $0.pid != pid && $0.frame.contains(point) }
     }
 
-    static func visible(pid: pid_t? = nil, in rows: NSArray? = nil) -> some Sequence<AppWindow> {
+    /// Only request windows with drawings. A hidden window can omit the onscreen flag.
+    static func lookup(_ ids: Set<CGWindowID>) -> [CGWindowID: AppWindow]? {
+        guard !ids.isEmpty, !ids.contains(kCGNullWindowID) else { return [:] }
+        // Core Graphics expects raw window IDs, without object retain callbacks.
+        guard let request = CFArrayCreateMutable(nil, ids.count, nil) else { return nil }
+        for id in ids { CFArrayAppendValue(request, UnsafeRawPointer(bitPattern: Int(id))) }
+        guard let rows = CGWindowListCreateDescriptionFromArray(request) as NSArray? else { return nil }
+        var found = [CGWindowID: AppWindow]()
+        for w in visible(in: rows, requireVisibleFlag: true) where ids.contains(w.id) { found[w.id] = w }
+        return found
+    }
+
+    static func visible(pid: pid_t? = nil, in rows: NSArray? = nil, requireVisibleFlag: Bool = false) -> some Sequence<AppWindow> {
         // Bridge only the rows we visit. A point lookup stops on the first match.
         let list = rows ?? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as NSArray? ?? []
         return list.lazy.compactMap { item -> AppWindow? in
             guard let row = item as? NSDictionary, let owner = row[kCGWindowOwnerPID] as? pid_t,
-                  owner > 0, pid == nil || pid == owner, row[kCGWindowIsOnscreen] as? Bool != false,
+                  owner > 0, pid == nil || pid == owner, row[kCGWindowIsOnscreen] as? Bool ?? !requireVisibleFlag,
                   row[kCGWindowLayer] as? Int == 0, (row[kCGWindowAlpha] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber] as? CGWindowID, id != kCGNullWindowID,
                   let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),

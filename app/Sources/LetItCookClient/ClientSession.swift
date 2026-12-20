@@ -233,7 +233,7 @@ public final class ClientSession {
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
     /// replace it so they never read the real screen.
-    public var drawLookup: (_ at: CGPoint, _ pid: pid_t?, _ window: Bool) -> (window: (id: UInt32, origin: CGPoint, pid: pid_t)?, fields: [CGRect]) = { p, pid, window in
+    public var drawLookup: (_ at: CGPoint, _ pid: pid_t?, _ window: Bool) -> (window: DrawingStore.Window?, fields: [CGRect]) = { p, pid, window in
         let win = window ? DrawOverlayController.window(at: p) : nil
         let owner = pid ?? win?.pid
         return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
@@ -1465,7 +1465,7 @@ public final class ClientSession {
                 let item = DrawItem(spec: spec, place: place, start: start, drawTime: drawTime, window: win?.id,
                                     onElement: element != nil)
                 do {
-                    try store.add(item, element: element?.node)
+                    try store.add(item, element: element?.node, window: win)
                 } catch DrawError.limit(let why) {
                     done(ExecOutcome(ok: false, error: why, via: "none"))
                     return
@@ -1473,7 +1473,6 @@ public final class ClientSession {
                     done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
                     return
                 }
-                if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
                 self.events.guide(GuideMark(kind: spec.shape.rawValue,
                                             point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
                                             rect: place.rect, label: spec.text))

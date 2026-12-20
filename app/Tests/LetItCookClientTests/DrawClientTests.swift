@@ -219,19 +219,20 @@ import Testing
     }
 
     @Test func movedIsSentOncePerDrawingAfterItSettles() throws {
-        let store = DrawingStore()
+        let layer = DrawOverlayController(), store = layer.store
         var events: [DrawEvent] = []
         store.onEvent = { events.append($0) }
         var named = DrawItem(spec: DrawSpec(shape: .box, id: "save"), place: DrawPlacement(rect: CGRect(x: 10, y: 10, width: 50, height: 20)), start: 0)
         named.window = 42
         var unnamed = DrawItem(spec: DrawSpec(shape: .box), place: DrawPlacement(rect: CGRect(x: 100, y: 10, width: 50, height: 20)), start: 0)
         unnamed.window = 42
-        try store.add(named)
-        try store.add(unnamed)
+        try store.add(named, window: (42, .zero, 90))
+        try store.add(unnamed, window: (42, .zero, 90))
         // A window dragged for a second: 8 tracker ticks a second, 60 frames a second.
         var t = 1.0
-        for _ in 0..<8 {
-            store.move(window: 42, dx: 5, dy: 0, at: t)
+        for i in 1...8 {
+            let w = AppWindow(id: 42, pid: 90, frame: CGRect(x: 5 * i, y: 0, width: 600, height: 500))
+            layer.apply(store.windows, visible: [42: w], frames: [:], now: t)
             store.settleMoves(at: t + 0.05)
             t += 0.125
         }
@@ -241,6 +242,47 @@ import Testing
         store.settleMoves(at: t + 2)
         #expect(events.count == 2)  // once, not again
         #expect(store.items.first { $0.id == named.id }?.place.rect.minX == 50)
+    }
+
+    @Test func eachDrawingFollowsItsOwnWindowSample() throws {
+        let layer = DrawOverlayController(), store = layer.store
+        let r = CGRect(x: 0, y: 0, width: 800, height: 480)
+        func add(_ name: String, x: CGFloat, owner: pid_t = 50) throws {
+            let loc = CGPoint(x: x, y: 0)
+            let item = DrawItem(spec: DrawSpec(shape: .box, id: name),
+                                place: DrawPlacement(rect: r.offsetBy(dx: x + 5, dy: 0)), start: 0, window: 7)
+            try store.add(item, window: (7, loc, owner))
+        }
+        try add("first", x: 0)
+        let snapshot = store.windows
+        try add("second", x: 20)
+        let w = AppWindow(id: 7, pid: 50, frame: r.offsetBy(dx: 40, dy: 0))
+        layer.apply(snapshot, visible: [7: w], frames: [:])
+        #expect(store.items.map { $0.place.rect.minX } == [45, 25])
+        layer.apply(store.windows, visible: [7: w], frames: [:])
+        #expect(store.items.map { $0.place.rect.minX } == [45, 45])
+        try add("first", x: 60, owner: 51)
+        layer.apply(snapshot, visible: [:], frames: [:])
+        #expect(store.items.count == 2 && store.windows.count == 2)
+        layer.apply(store.windows, visible: nil, frames: [:])  // WindowServer temporarily unavailable
+        #expect(store.items.count == 2)
+        layer.apply(store.windows, visible: [7: w], frames: [:])
+        #expect(store.items.compactMap(\.name) == ["second"])
+        layer.apply(store.windows, visible: [:], frames: [:])
+        #expect(store.items.isEmpty && store.windows.isEmpty)
+    }
+
+    @Test func elementDrawingsCatchTheFirstMoveAndDropAnEmptyFrame() throws {
+        let layer = DrawOverlayController(), store = layer.store
+        let r = CGRect(x: 10, y: 20, width: 70, height: 24)
+        let spec = DrawSpec(shape: .box, element: 1)
+        let place = try #require(DrawGeometry.place(spec, mapping: nil, element: r))
+        let item = DrawItem(spec: spec, place: place, start: 0, onElement: true)
+        try store.add(item, element: AXNode.application(pid: getpid()))
+        layer.apply([:], visible: [:], frames: [item.id: r.offsetBy(dx: -100, dy: 10)])
+        #expect(store.items.first?.place == place.offsetBy(dx: -100, dy: 10))
+        layer.apply([:], visible: [:], frames: [item.id: CGRect(x: 10, y: 20, width: 70, height: 0)])
+        #expect(store.items.isEmpty && store.elements.isEmpty)
     }
 
     @Test func capabilitiesSayWhatTheClientDraws() {

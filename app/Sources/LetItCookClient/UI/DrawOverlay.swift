@@ -17,6 +17,8 @@ public final class DrawingStore: ObservableObject {
     public var cardFrames: [String: CGRect] = [:] { didSet { lastPointer = nil } }
     /// Elements drawings follow (`box #N`), re-read by the tracker.
     var elements: [String: AXNode] = [:]
+    public typealias Window = (id: UInt32, origin: CGPoint, pid: pid_t)
+    var windows: [String: Window] = [:]
     /// What the brain should hear: cleared, dismissed, moved, paused.
     public var onEvent: ((DrawEvent) -> Void)?
 
@@ -25,16 +27,18 @@ public final class DrawingStore: ObservableObject {
     public var items: [DrawItem] { board.items }
 
     /// Add a drawing. Throws `draw_limit` (too many kept or on screen) or `draw_paused`.
-    public func add(_ item: DrawItem, element: AXNode? = nil) throws {
+    public func add(_ item: DrawItem, element: AXNode? = nil, window: Window? = nil) throws {
         if paused { throw DrawError.limit("draw_paused: the user turned drawing off") }
         let evicted = try board.add(item)
         for id in evicted { forget(id) }
-        if let element { elements[item.id] = element }
+        elements[item.id] = element
+        windows[item.id] = element == nil ? window : nil
         now = BuddyModel.now
     }
 
     func forget(_ id: String) {
         elements[id] = nil
+        windows[id] = nil
         cardFrames[id] = nil
         lastMoved[id] = nil
         if hover == id { hover = nil }
@@ -61,6 +65,7 @@ public final class DrawingStore: ObservableObject {
         let names = board.items.compactMap(\.name)
         guard board.clear() > 0 else { return }
         elements.removeAll()
+        windows.removeAll()
         cardFrames.removeAll()
         lastMoved.removeAll()
         hover = nil
@@ -94,11 +99,6 @@ public final class DrawingStore: ObservableObject {
     /// `settle` seconds, not one per tracker tick while a window is dragged.
     var lastMoved: [String: Double] = [:]
     static let settle = 0.5
-
-    /// Move a window's drawings with it (dx, dy in points).
-    func move(window: UInt32, dx: Double, dy: Double, at t: Double = BuddyModel.now) {
-        for id in board.move(window: window, dx: dx, dy: dy) { lastMoved[id] = t }
-    }
 
     func setPlace(id: String, _ place: DrawPlacement, at t: Double = BuddyModel.now) {
         board.setPlace(id: id, place)
@@ -210,8 +210,6 @@ public final class DrawOverlayController {
     private var hadDrawings = false
     var displays: [DisplayGeometry] = [] { didSet { store.layout = nil; store.cardFrames.removeAll() } }
     var lastTrack: Double = 0
-    var windowOrigins: [UInt32: CGPoint] = [:]
-    var elementFrames: [String: CGRect] = [:]
     var tracking = false
     let trackQueue = DispatchQueue(label: "letitcook.draw.track")
 
@@ -273,7 +271,7 @@ public final class DrawOverlayController {
         store.tick(t)
         let items = store.items
         hadDrawings = !items.isEmpty
-        if t - lastTrack > 0.125, items.contains(where: { $0.window != nil || $0.onElement }) {
+        if t - lastTrack > 0.125, !store.windows.isEmpty || !store.elements.isEmpty {
             lastTrack = t
             track()
         }
@@ -330,71 +328,46 @@ public final class DrawOverlayController {
     // MARK: following windows and elements
 
     /// The frontmost normal window under `p` that is not ours: its id and origin.
-    public static func window(at p: CGPoint, excluding pid: pid_t = ProcessInfo.processInfo.processIdentifier)
-        -> (id: UInt32, origin: CGPoint, pid: pid_t)?
-    {
+    public static func window(at p: CGPoint, excluding pid: pid_t = getpid()) -> DrawingStore.Window? {
         AppWindow.at(p, excluding: pid).map { ($0.id, $0.frame.origin, $0.pid) }
     }
 
-    static func origin(of window: UInt32) -> CGPoint? {
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]],
-              let w = list.first, (w[kCGWindowIsOnscreen as String] as? Bool) == true,
-              let b = w[kCGWindowBounds as String] as? NSDictionary,
-              let r = CGRect(dictionaryRepresentation: b) else { return nil }
-        return r.origin
-    }
-
-    func anchor(window: UInt32, origin: CGPoint) {
-        if windowOrigins[window] == nil { windowOrigins[window] = origin }
-    }
-
-    /// 8 times a second, off the main thread: did a window or element move?
+    /// Sample each window once. A slow query belongs to the exact drawings
+    /// present at its start, even if another one later uses the same name.
     func track() {
         guard !tracking else { return }
         tracking = true
-        let windows = Set(store.items.compactMap(\.window)).filter { w in
-            store.items.contains { $0.window == w && !$0.onElement }
-        }
-        let elements = store.elements
+        let windows = store.windows, elements = store.elements
         trackQueue.async { [weak self] in
-            let origins = windows.map { ($0, Self.origin(of: $0)) }
-            let frames = elements.map { ($0.key, $0.value.frame) }
+            let visible = AppWindow.lookup(Set(windows.values.map(\.id)))
+            let frames = elements.mapValues(\.frame)
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.tracking = false
-                self.apply(origins: origins, frames: frames)
+                self?.tracking = false
+                self?.apply(windows, visible: visible, frames: frames)
             }
         }
     }
 
-    func apply(origins: [(UInt32, CGPoint?)], frames: [(String, CGRect?)]) {
-        let now = BuddyModel.now
-        for (w, o) in origins {
-            guard let o else {  // closed or minimized: its drawings go with it
-                store.dismiss(window: w, byUser: false)
-                windowOrigins[w] = nil
-                continue
-            }
-            guard let old = windowOrigins[w] else { windowOrigins[w] = o; continue }
-            let dx = o.x - old.x, dy = o.y - old.y
-            if abs(dx) > 0.5 || abs(dy) > 0.5 {
-                windowOrigins[w] = o
-                store.move(window: w, dx: dx, dy: dy, at: now)
-            }
-        }
-        for (id, f) in frames {
-            guard let item = store.items.first(where: { $0.id == id }) else { continue }
-            guard let f, f.width > 0 else { store.dismiss(id: id, byUser: false); continue }
-            if let old = elementFrames[id], abs(old.minX - f.minX) <= 1, abs(old.minY - f.minY) <= 1,
-               abs(old.width - f.width) <= 1, abs(old.height - f.height) <= 1 { continue }
-            let first = elementFrames[id] == nil
-            elementFrames[id] = f
-            if first { continue }
-            if let place = DrawGeometry.place(item.spec, mapping: nil, element: f, bounds: bounds(for: CGPoint(x: f.midX, y: f.midY))) {
-                store.setPlace(id: id, place, at: now)
+    func apply(_ anchors: [String: DrawingStore.Window], visible: [UInt32: AppWindow]?,
+               frames: [String: CGRect?], now: Double = BuddyModel.now) {
+        for item in store.items {
+            let id = item.id
+            if let old = anchors[id], let visible {
+                guard let w = visible[old.id], w.pid == old.pid else { store.dismiss(id: id, byUser: false); continue }
+                let dx = w.frame.minX - old.origin.x, dy = w.frame.minY - old.origin.y
+                guard abs(dx) > 0.5 || abs(dy) > 0.5 else { continue }
+                store.windows[id]?.origin = w.frame.origin
+                store.setPlace(id: id, item.place.offsetBy(dx: dx, dy: dy), at: now)
+            } else if let frame = frames[id] {
+                guard let f = frame, f.size.width > 0, f.size.height > 0, f.maxX.isFinite, f.maxY.isFinite,
+                      let place = DrawGeometry.place(item.spec, mapping: nil, element: f,
+                                                     bounds: bounds(for: CGPoint(x: f.midX, y: f.midY))) else {
+                    store.dismiss(id: id, byUser: false)
+                    continue
+                }
+                if place != item.place { store.setPlace(id: id, place, at: now) }
             }
         }
-        for k in Array(elementFrames.keys) where !store.items.contains(where: { $0.id == k }) { elementFrames[k] = nil }
     }
 }
 

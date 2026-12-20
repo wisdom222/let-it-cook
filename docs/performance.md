@@ -397,6 +397,14 @@ Across 12,000 synthetic stacks, overlay placement, background pointing and captu
 
 For timing we copied a real Window Server record for an off-display test window, changing the owner of nonmatching rows. In an optimized Swift build, finding the target in row 25 of 48 took 84.9 µs before and 5.5 µs after switching to lazy lookup. In row 2 of 2 it took 4.8 and 1.5 µs. These are medians of 14 alternating batches and exclude the system query and event delivery. Building rows as Swift dictionaries instead changes the cost of conversion and can favor the earlier implementation.
 
+Direct spoken gestures also use the window under the pointer at the start of the utterance. We sent 2,400 push-to-talk requests through the local service and Swift client, with synthetic recognition, a simulated window and recorded input. Of those, 1,680 went through a simulated confirmation. Both modes together accepted 400 current requests, rejected 2,000 invalidated ones and blocked 400 additional attempts to reuse an accepted request. These tests exercise delivery after recognition and cannot measure recognition accuracy.
+
+### Drawing and tracking
+
+In a debug build, the [previous drawing store](https://github.com/wisdom222/let-it-cook/commit/3358968b6bb17764eee3e76db14342f17c4fecb2) sent 3,600 change notifications during 1,800 simulated 60 Hz steps with stationary ink. The new store sent zero after the ink settled. Replacing one named card 1,000 times retained one set of click bounds and one control reference, down from 1,000 each. Across 48,000 steps with twelve shapes on two simulated displays, the hovered item and visible count matched at every step. A separate offscreen SwiftUI card moved without resizing. Its click area followed all three moves.
+
+We moved nine unclickable test windows outside all displays. All 720 tracked positions agreed with individual Window Server queries. Across 200 alternating samples per method, checking eight IDs including one hidden window took a median 536 µs individually and 109 µs together. One ID took 113 and 115 µs. These times exclude painting and accessibility reads.
+
 ### Reading real Mac controls
 
 The release clients for Freefall 4ddb9ab, [Let it Cook be6e9e3](https://github.com/wisdom222/let-it-cook/commit/be6e9e3642721bb983326239925acd73380dc08c) and the revised client read the same local test windows through Accessibility. The first three cases used FixtureApp. The fourth used an AppKit window with 120 synthetic controls, including five password fields. Each block discarded two warm-ups and timed 32 reads. Three rounds rotated the order and repeated it in reverse, for 192 reads per build per window. The table gives median / p95 milliseconds to produce the numbered table.
