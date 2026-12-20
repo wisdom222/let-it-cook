@@ -113,4 +113,29 @@ import Testing
         #expect(poster.events.map(\.kind) == [.keyDown, .keyUp])
         #expect(poster.events.compactMap(\.key) == ["cmd", "cmd"])
     }
+
+    @Test func aLocalWaitChecksForInterruptionBeforeAnotherLine() {
+        let exec = Executor(mode: .background, poster: RecordingPoster())
+        var checks = 0
+        _ = MacDesktop.protect(exec) { checks += 1; return checks == 1 }
+        #expect(!exec.execute(.wait(ms: 100), mapping: nil).ok)
+        #expect(checks == 2)
+    }
+
+    @Test func aLocalBatchNeverResumesAfterALostDesktop() {
+        let poster = RecordingPoster()
+        let exec = Executor(mode: .background, poster: poster)
+        exec.preferAX = false
+        exec.frontmostPID = { .max }
+        var restored = false
+        let active = MacDesktop.protect(exec) { restored || poster.log.isEmpty }
+        #expect(active())
+        #expect(!exec.execute(.press(keys: ["cmd", "f"]), mapping: nil).ok)
+        restored = true
+        #expect(!active())
+        exec.releaseAll()
+        #expect(!exec.execute(.press(keys: ["tab"]), mapping: nil).ok)
+        #expect(poster.log.map(\.0.kind) == [.keyDown, .keyUp])
+        #expect(poster.log.compactMap(\.0.key) == ["cmd", "cmd"])
+    }
 }

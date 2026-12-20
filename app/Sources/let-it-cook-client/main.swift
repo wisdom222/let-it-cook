@@ -109,8 +109,11 @@ case "hit":
     let g = Displays.mapping(for: Displays.main).toGlobal(x, y)
     let p = CGPoint(x: g.x, y: g.y)
     print("global \(Probe.fmt(p))")
-    print("hit test: \(root.element(at: p)?.description ?? "nil")")
+    let hit = root.element(at: p)?.description ?? "nil"
+    Probe.checkDesktop()
+    print("hit test: \(hit)")
     if let n = root.elementOrDeepest(at: p) {
+        Probe.checkDesktop()
         print("refined:  \(n.description) actions=\(n.actions) focusSettable=\(n.isSettable(kAXFocusedAttribute))")
     }
 case "elements":

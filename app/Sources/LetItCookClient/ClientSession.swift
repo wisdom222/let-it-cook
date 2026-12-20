@@ -338,7 +338,7 @@ public final class ClientSession {
 
     public func start() {
         guard !stopped else { return }
-        if desktop == nil, config.captureEnabled || config.mode == .drive || config.mode == .background {
+        if desktop == nil, config.inputTap || config.captureEnabled || config.mode == .drive || config.mode == .background {
             desktop = MacDesktop { [weak self] in self?.terminate(MacDesktop.unavailable) }
         }
         guard onDesktop else { return }

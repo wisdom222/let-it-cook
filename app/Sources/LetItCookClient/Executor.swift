@@ -443,7 +443,14 @@ public final class Executor {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .wait(let ms):
-            usleep(useconds_t(max(0, ms)) * 1000)
+            // Local CLI only. A wait can last ten seconds with a modifier held.
+            let end = clock.now() + Double(ms) / 1_000
+            while true {
+                guard !interrupted else { return .interrupted }
+                let remaining = end - clock.now()
+                if remaining <= 0 { break }
+                Thread.sleep(forTimeInterval: min(0.02, remaining))
+            }
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
             guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }

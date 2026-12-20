@@ -14,6 +14,18 @@ package final class MacDesktop {
         return session["CGSSessionScreenIsLocked"] == nil || session["CGSSessionScreenIsLocked"] as? Bool == false
     }
 
+    /// The synchronous CLI checks between lines and before each input. Once
+    /// interrupted, the rest of this batch stays disabled even after unlock.
+    package static func protect(_ executor: Executor, available: @escaping () -> Bool = active) -> () -> Bool {
+        var allowed = true
+        func check() -> Bool {
+            allowed = allowed && available()
+            return allowed
+        }
+        executor.interruption = { check() ? nil : .stopping }
+        return check
+    }
+
     private var observers = [(NotificationCenter, NSObjectProtocol)]()
     let available: () -> Bool
     let leave: () -> Void

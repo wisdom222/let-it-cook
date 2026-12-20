@@ -4,7 +4,15 @@ import LetItCookCore
 
 /// Local, brain-free commands: read the AX tree, locate elements, run lines.
 enum Probe {
+    static func checkDesktop(_ active: Bool = MacDesktop.active(), releasing exec: Executor? = nil) {
+        if !active {
+            exec?.releaseAll()
+            fail("Mac inactive. Run the command again when you return.")
+        }
+    }
+
     static func app(_ name: String) -> NSRunningApplication {
+        checkDesktop()
         guard let a = Apps.find(name) else { fail("app '\(name)' is not running") }
         return a
     }
@@ -14,6 +22,7 @@ enum Probe {
         let match: (AXNode) -> Bool = { $0.identifier == id || (!id.isEmpty && $0.title == id) }
         // An app can take a moment to answer AX after launch: retry for 3 s.
         for _ in 0..<15 {
+            checkDesktop()
             if let n = root.allWindows.lazy.compactMap({ $0.first(where: match) }).first { return n }
             usleep(200_000)
         }
@@ -23,6 +32,7 @@ enum Probe {
     static func dump(app name: String, depth: Int) {
         let root = AXNode.application(pid: app(name).processIdentifier)
         func walk(_ n: AXNode, _ d: Int) {
+            checkDesktop()
             let f = n.frame.map { String(format: " @%.0f,%.0f %.0fx%.0f", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
             let id = n.identifier
             print(String(repeating: "  ", count: d) + n.description + (id.isEmpty ? "" : " #\(id)") + f)
@@ -41,6 +51,7 @@ enum Probe {
         guard let f = n.frame else { fail("element '\(id)' has no frame") }
         var d = Displays.containing(CGPoint(x: f.midX, y: f.midY)) ?? Displays.main
         if appFrame, let r = ScreenCapturer.appRegion(pid: n.pid, in: d) { d = r }
+        checkDesktop()
         return (f, Displays.mapping(for: d))
     }
 
@@ -61,38 +72,28 @@ enum Probe {
     static func read(app name: String, id: String) -> String {
         let n = node(app: name, id: id)
         guard !n.isSecure else { fail("cannot read a secure field") }
-        return n.value ?? n.title
+        let value = n.value ?? n.title
+        checkDesktop()
+        return value
     }
 
     /// Run command lines locally (no brain). Coordinates are frame pixels of
     /// the main display (or the display holding --app's first window).
     static func act(lines: [String], mode: InputMode, app name: String?, preferAX: Bool = true) {
-        let exec = Executor(mode: mode, targetApp: name)
-        exec.preferAX = preferAX
+        if name != nil || mode == .background { checkDesktop() }
         var display = Displays.main
         if let name, let a = Apps.find(name), let w = AXNode.application(pid: a.processIdentifier).windows.first?.frame {
             display = Displays.containing(CGPoint(x: w.midX, y: w.midY)) ?? display
         }
         let mapping = Displays.mapping(for: display)
-        let pointerBefore = Displays.pointer
-        let frontBefore = Apps.frontmost?.localizedName ?? "?"
         print("mode=\(mode.rawValue) target=\(name ?? "app under point") frame=\(mapping.shotW)x\(mapping.shotH) display=\(display.id)")
-        print("before: frontmost=\(frontBefore) pointer=\(fmt(pointerBefore))")
+        let pointer = mode == .background ? Displays.pointer : nil
+        if let pointer { print("before: frontmost=\(Apps.frontmost?.localizedName ?? "?") pointer=\(fmt(pointer))") }
         var parser = LineParser(width: mapping.shotW, height: mapping.shotH)
-        var parsed: [ParsedLine] = []
-        for l in lines { parsed += parser.feed(l + "\n") }
-        for p in parsed {
-            guard let cmd = p.command else {
-                if case .rejected(let why) = p.result { print("  REJECT \(p.raw): \(why)") }
-                continue
-            }
-            let out = exec.execute(cmd, mapping: mapping)
-            let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-            print("  \(out.ok ? "ok  " : "FAIL") \(p.raw)  via=\(out.via)\(out.error.map { " error=\($0)" } ?? "")  \(obs)")
-            if mode == .dryRun { for e in out.planned { print("        \(e.describe)") } }
-            usleep(120_000)
-        }
-        exec.releaseAll()
+        let exec = Executor(mode: mode, targetApp: name)
+        exec.preferAX = preferAX
+        run(lines.flatMap { parser.feed($0 + "\n") }, with: exec, mapping: mapping)
+        guard let pointerBefore = pointer else { print("events_posted=\(exec.postedCount)"); return }
         let pointerAfter = Displays.pointer
         let warped = exec.postedCount > 0 && pointerAfter != pointerBefore
         print("after:  frontmost=\(Apps.frontmost?.localizedName ?? "?") pointer=\(fmt(pointerAfter)) "
@@ -111,14 +112,18 @@ enum Probe {
         }
         if let r = ScreenCapturer.appRegion(pid: a.processIdentifier, in: d) { d = r }
         let m = Displays.mapping(for: d)
-        let t0 = Date()
+        let start = Date()
         var (entries, truncated) = ElementReader.table(of: a, mapping: m)
-        let first = Date().timeIntervalSince(t0) * 1000
-        let t1 = Date()
-        (entries, truncated) = ElementReader.table(of: a, mapping: m)
-        let warm = Date().timeIntervalSince(t1) * 1000
-        print(String(format: "frame %dx%d, %d elements%@, read %.0f ms (warm %.0f ms)", m.shotW, m.shotH, entries.count,
-                     truncated ? " (truncated)" : "", first, warm))
+        let first = Date().timeIntervalSince(start) * 1000
+        checkDesktop()
+        var timing = String(format: "read %.0f ms", first)
+        if lines.isEmpty || entries.isEmpty || truncated {  // Measure a warm read or retry an incomplete tree.
+            let t = Date()
+            (entries, truncated) = ElementReader.table(of: a, mapping: m)
+            timing += String(format: " (warm %.0f ms)", Date().timeIntervalSince(t) * 1000)
+            checkDesktop()
+        }
+        print("frame \(m.shotW)x\(m.shotH), \(entries.count) elements\(truncated ? " (truncated)" : ""), \(timing)")
         for e in entries {
             let i = e.info
             let name = [i.title, i.label, i.placeholder, i.id].compactMap { $0 }.first ?? ""
@@ -127,21 +132,44 @@ enum Probe {
         }
         guard !lines.isEmpty else { return }
         let exec = Executor(mode: mode, targetApp: name)
-        for l in lines {
-            guard let cmd = CommandParser.parse(l)?.command, let n = cmd.element else { print("  REJECT \(l): not an element line"); continue }
-            guard n > 0, n <= entries.count else { print("  FAIL \(l): no element #\(n)"); continue }
-            let e = entries[n - 1]
-            let t = Date()
-            let out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: m)
-            let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-            print(String(format: "  %@ %@  via=%@%@  %.0f ms  %@", out.ok ? "ok  " : "FAIL", l, out.via,
-                         out.error.map { " error=\($0)" } ?? "", Date().timeIntervalSince(t) * 1000, obs))
-            usleep(150_000)
+        run(lines.map { CommandParser.parse($0) }, with: exec, mapping: m, entries: entries)
+    }
+
+    private static func run(_ lines: [ParsedLine?], with exec: Executor, mapping: Mapping, entries: [ElementEntry<AXNode>]? = nil) {
+        let active = exec.mode == .background || exec.targetApp != nil ? MacDesktop.protect(exec) : { true }
+        defer { exec.releaseAll() }
+        for (index, parsed) in lines.enumerated() {
+            guard let line = parsed else { print("  REJECT line \(index + 1): not an element line"); continue }
+            guard let cmd = line.command else {
+                if case .rejected(let why) = line.result { print("  REJECT \(line.raw): \(why)") }
+                continue
+            }
+            checkDesktop(active(), releasing: exec)
+            let start = Date(), out: ExecOutcome
+            if let entries {
+                guard let n = cmd.element else { print("  REJECT \(line.raw): not an element line"); continue }
+                guard n > 0, n <= entries.count else { print("  FAIL \(line.raw): no element #\(n)"); continue }
+                let e = entries[n - 1]
+                out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: mapping)
+            } else {
+                out = exec.execute(cmd, mapping: mapping)
+            }
+            let timing = entries == nil ? "" : String(format: "  %.0f ms", Date().timeIntervalSince(start) * 1000)
+            checkDesktop(active(), releasing: exec)
+            print("  \(out.report(line.raw, timing: timing))")
+            if exec.mode == .dryRun { for e in out.planned { print("        \(e.describe)") } }
+            if exec.mode == .background, index + 1 < lines.count { usleep(entries == nil ? 120_000 : 150_000) }
         }
-        exec.releaseAll()
     }
 
     static func fmt(_ p: CGPoint) -> String { String(format: "%.1f,%.1f", p.x, p.y) }
+}
+
+extension ExecOutcome {
+    func report(_ line: String, timing: String = "") -> String {
+        let obs = observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        return "\(ok ? "ok" : "FAIL") \(line)  via=\(via)\(error.map { " error=\($0)" } ?? "")\(timing) \(obs)"
+    }
 }
 
 func fail(_ msg: String) -> Never {
