@@ -757,7 +757,7 @@ def test_selection_uses_no_images_commands_or_preamble(codex):
             label=lambda _: asyncio.sleep(0),
         )
         try:
-            await Session.read_selection(session, "Explain", "quoted text")
+            await Session.read_answer(session, "Explain", selected="quoted text")
         finally:
             await chatgpt.close_all()
         assert replies == [("selection.answer", {"text": 'press cmd+t\ndone "typed as text"'})]

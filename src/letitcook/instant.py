@@ -271,6 +271,47 @@ def _switch(text: str) -> str | None:
     return None
 
 
+_NO_SCREEN = re.compile(
+    r"(?:^|[.?!,，。？！] ?)(?:(?:please )?(?:no screenshots?\b|(?:without (?:looking at|using|reading)|"
+    r"(?:don['’]t|do not) (?:look at|use|read)) (?:my |the )?screen\b)|[请請]?(?:不(?:用|需要|要)?|"
+    r"[无無][需须須]|[别別])(?:截[图圖屏]|(?:查?看|[读讀]取?)(?:我的?)?(?:[电電][脑腦])?(?:屏幕?|[螢荧]幕)))"
+)
+_REFERENCE = re.compile(
+    r"\b(?:this|that|these|those|it|here|there|i|we|my|our|your|current|now|today|selected|highlighted|open|"
+    r"screen|window|page|file|selection|button|label|field|pointer|cursor|mouse|above|below|last|previous|next|"
+    r"wrong|error|shown|left|right|top|bottom|being)\b|^(?:what|who)(?: is|['’]s) \w+(?:ed|ing)$"
+    r"|[这這那我你您选選]|屏幕|[螢荧]幕|窗[口戶]|[页頁]面|[当當]前|[现現]在|[刚剛]才|今天|文件|檔案|按[钮鈕]|[标標][签籤]"
+    r"|[错錯][误誤]|高亮|桌面|[图圖][标標示]|[左右][上下]?角|下一步|^(?:[查搜在把用]|打[开開]|[输輸]入|[点點][击擊]|[发發]送|[删刪]除|[帮幫])"
+)
+
+
+def plain_question(text: str) -> bool:
+    """Only self-contained questions and explicit requests to leave the screen out."""
+    s = " ".join(_request(text).casefold().split()).rstrip("。.!！?？")
+    if _NO_SCREEN.search(s):
+        # A directive inside a typing or search literal is part of the requested text.
+        return not s.startswith(("type ", "输入", "輸入", "在搜索框", "在搜尋框"))
+    s = re.sub(r"^[问問][，,]? *", "", s)
+    if len(s) > 90 or "\n" in text.strip() or _REFERENCE.search(s) or _ZH_TASK.search(s):
+        return False
+    if re.fullmatch(r"what does [\w -]+ stand for|how many [\w -]+ are in (?:an? )?[\w-]+", s):
+        return True
+    if _TASKY.search(s):
+        return False
+    number = r"[\d一二三四五六七八九十百零]{1,12}"
+    return bool(
+        re.fullmatch(
+            r"(?:what (?:is|are)|what['’]s|who (?:is|was)|define|how do) (?!the (?![\w -]+ of ))[\w '’-]{2,64}"
+            r"|explain [\w-]{2,64}"
+            r"|what does [\w -]+ mean|(?:什[么麼]是|解[释釋](?:一下)?)[\w -]{2,48}|[\w -]{2,48}是什[么麼](?:意思)?"
+            r"|[\w -]*[为為]什[么麼][\w -]{2,48}"
+            rf"|(?:how much is |what is |[计計]算)?{number} ?(?:[+*/×÷加减減乘除-]|times|plus|minus|divided by) ?{number}"
+            r"(?: ?等[于於] ?(?:几|幾|多少))?",
+            s,
+        )
+    )
+
+
 def label_request(text: str) -> Intent | None:
     """Exact read-only requests. An empty label requires an explicit point."""
     s = _request(text).rstrip("。.!！?？")

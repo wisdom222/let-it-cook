@@ -287,6 +287,20 @@ On a Mac with one active display, the same FixtureApp window moved 80 points hor
 
 Separate tests simulated switching between 1× and 2× displays, including identical output dimensions, a failed update, a move back, and late pixels and password scans. Physical multi-display behavior still needs a second monitor.
 
+### Answering without a screen
+
+On the same Mac, each Guide session had a synthetic 1,280 × 800 JPEG and 150 Accessibility labels. A loopback HTTP server recorded the actual requests to an OpenAI-compatible model and returned a scripted “OK”. We repeated 12 self-contained questions and six screen questions 48 times per service. Each took one request and generated no input. All 288 screen questions per build retained their image and controls.
+
+| 576 self-contained questions | Frames / prompts with labels | Total HTTP body bytes | Text tokens p50 | Local time p50 / p95 ms | CPU p50 ms |
+|---|---:|---:|---:|---:|---:|
+| [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) | 576 / 576 | 148,663,488 | 3,999 | 2.64 / 3.04 | 2.44 |
+| [Let it Cook 7e4730f](https://github.com/wisdom222/let-it-cook/commit/7e4730f) | 576 / 576 | 148,765,440 | 4,039 | 2.48 / 2.81 | 2.29 |
+| Text-only replies | 0 / 0 | 181,248 | 28.5 | 0.70 / 0.84 | 0.58 |
+
+The local timer includes the fixture’s request parsing and image decoding. Peak process memory was 81.1 / 70.4 / 75.9 MiB. A separate count used `o200k_base` on message text only. It excludes image tokens and message wrappers. No remote inference, answer quality or capture savings were measured.
+
+In 88 additional phrasings, the first pass routed 26 of 32 general questions and all eight explicit requests for no screen to the reader. Two of 32 screen questions and one of 16 commands also went there. The latter three now stay on their original paths. Both this set and an earlier set of 84 have informed the rules. An unrecognized question can still reach the screen planner.
+
 ### Inspecting the same view
 
 Each service ran 960 two-turn Guide requests with a scripted planner, synthetic 1,280 × 800 JPEGs and a simulated Accessibility hint. Seven changes covered the display, scale, crop, number of windows, a replacement at the same bounds, a switch back and a change to the requested pixels. Both [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) and [Let it Cook e8aa4d9](https://github.com/wisdom222/let-it-cook/commit/e8aa4d9) reused the old zoom and hint in all 560 changed cases. The revised planner reused neither. It retained the requested detail in the other 400 cases.
