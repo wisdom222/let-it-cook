@@ -81,6 +81,47 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
     assert "press cmd+l did not run (no_target_app)" in feedback and 'open "App name"' in feedback
 
 
+@pytest.mark.parametrize(
+    ("mode", "kind", "ok"),
+    [
+        ("background", "app", True),
+        ("background", "folder", True),
+        ("background", "url", True),
+        ("background", "draft", True),
+        ("background", ["app"], True),
+        ("background", "app", False),
+        ("drive", "app", True),
+    ],
+)
+def test_only_a_confirmed_background_app_open_explains_the_unchanged_front_window(monkeypatch, mode, kind, ok):
+    seen = []
+    planner(monkeypatch, [['open "Safari"'], ['done "OK"']], seen)
+
+    async def request(key, event, timeout, *, cmds):
+        if cmds[0]["line"].startswith("open"):
+            return dict(ok=ok, error=None if ok else "open_not_found", observed=dict(open=kind, opened_app="Hidden"))
+        return {"ok": True}
+
+    async def run():
+        async with client(mode, drive_consent=mode == "drive") as (_, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 0.01
+            monkeypatch.setattr(s, "request", request)
+            brain = s.brain(planning=True)
+            brain.cfg.early_done_threshold = None
+            await brain.run("open Safari")
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    background = mode == "background"
+    assert (BACKGROUND_HINT in seen[0][1]) == background
+    assert "The app opened in the background" not in seen[0][1]
+    followup = seen[1][1]
+    assert ("The app opened in the background" in followup) == (background and ok and kind == "app")
+    if background:
+        assert "Hidden" not in followup
+
+
 def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatch):
     seen = []
     planner(monkeypatch, [["click 10 10"], ['done "typed"']], seen)

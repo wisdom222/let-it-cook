@@ -47,6 +47,7 @@ def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch
     assert result.status == "done" and result.turns == 2
     ctx2 = provider.calls[1]["messages"][1].content
     assert "refused: in Background mode" in ctx2 and 'open "App Name"' in ctx2
+    assert "only the app in front" not in ctx2
     assert "(skipped: an earlier line was refused)" in ctx2
 
 

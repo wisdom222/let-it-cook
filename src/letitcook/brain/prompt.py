@@ -111,10 +111,9 @@ OPEN_COMMAND_LINE = (
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
-    "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
-    "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
-    'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
-    "typing or pressing keys there."
+    'Mode: background. Use open "Name" once. The app stays behind the front window. '
+    "Keys and typing go to the last app you opened or clicked. Never reopen it to bring it forward. "
+    "Spotlight, the app switcher and Mission Control are unavailable."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"

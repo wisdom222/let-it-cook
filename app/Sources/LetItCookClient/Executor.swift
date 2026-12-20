@@ -75,6 +75,11 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    // A workspace reply can precede the running-apps list. An unresolved
+    // open must never send its next keys to the window in front.
+    private enum Launch { case app(NSRunningApplication), pending(String?) }
+    private var launch: Launch?
+    var launchWait = 2.0
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -239,11 +244,33 @@ public final class Executor {
 
     // MARK: - Target resolution
 
-    public func targetPID(at point: CGPoint?) -> pid_t? {
+    /// State reports on the main thread only read the current recipient.
+    /// Only the serial input queue may wait for an app to finish launching.
+    public func targetPID(at point: CGPoint?, waitForLaunch: Bool = false) -> pid_t? {
         if targetApp != nil || boundTarget != nil { return appPID }
-        if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        if let p = point { return Apps.pidAt(p, excluding: [ownPID]) }
+        if let launch {
+            let deadline = clock.now() + (waitForLaunch ? launchWait : 0)
+            while !waitForLaunch || !interrupted {
+                switch launch {
+                case .app(let app):
+                    guard !app.isTerminated else { return nil }
+                    if app.isFinishedLaunching { return app.processIdentifier }
+                case .pending(let path):
+                    guard let path, waitForLaunch || lastPID != nil else { return nil }
+                    if let pid = runningPID(path) {
+                        guard pid > 0, pid != ownPID, lastPID == nil || pid == lastPID else { return nil }
+                        return pid
+                    }
+                    if lastPID != nil { return nil }
+                }
+                if !waitForLaunch || clock.now() >= deadline || interrupted { break }
+                usleep(20_000)
+            }
+            return nil
+        }
         if let last = lastPID { return last }
-        if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
+        if let f = frontmostPID(), f != ownPID { return f }
         return nil
     }
 
@@ -429,11 +456,12 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        guard let pid = targetPID(at: cursor, waitForLaunch: cursor == nil) else { return fail("no_target_app") }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
         }
+        if cursor != nil { launch = nil }
         lastPID = pid
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
@@ -468,7 +496,10 @@ public final class Executor {
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid))
+            let guardLaunch: (() -> Bool)? = launch == nil ? nil : { [unowned self] in self.targetPID(at: nil) == pid }
+            try postAll(planned, to: .process(pid), beforeKey: guardLaunch)
+        } catch is TargetLeftFront {
+            return fail("target_changed")
         } catch let refused as RefusedKeys {
             return fail(refused.message)
         } catch {
@@ -684,8 +715,9 @@ public final class Executor {
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
-        var failed = false
-        let finish: (NSRunningApplication?, Error?) -> Void = { _, error in
+        var failed = false, opened: NSRunningApplication?
+        let finish: (NSRunningApplication?, Error?) -> Void = { app, error in
+            opened = app
             failed = error != nil
             done.signal()
         }
@@ -707,7 +739,19 @@ public final class Executor {
         while done.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
             if self.interrupted || .now() >= deadline { return "open_timeout" }
         }
-        return failed ? "open_failed" : nil
+        if failed { return "open_failed" }
+        if case .folder = target { return nil }
+        if !activate, let opened {
+            guard opened.processIdentifier > 0, opened.processIdentifier != self.ownPID, !opened.isTerminated else {
+                return "no_target_app"
+            }
+            if case .app(let path) = target,
+               opened.bundleURL?.standardizedFileURL.path != URL(fileURLWithPath: path).standardizedFileURL.path {
+                return "target_changed"
+            }
+            self.launch = .app(opened)
+        }
+        return nil
     }
 
     /// Set by the session. Missing capture identity must never select a default browser.
@@ -770,21 +814,24 @@ public final class Executor {
         }
         guard !interrupted else { return .interrupted }
         let t = clock.now()
+        let retarget = mode == .background && kind != "folder"
+        if retarget && !held.isEmpty {
+            releaseAll()
+            return fail("target_changed")
+        }
+        if retarget { lastPID = nil; launch = .pending(nil) }
         if let err = performOpen(target, mode == .drive) { return fail(err) }
-        // Background opens without bringing the app forward, so nothing says
-        // where the next keys go: a `press cmd+l` straight after `open
-        // "Safari"` came back as no_target_app, or went to the app used before.
-        // The app just opened is now the one that receives pointless commands
-        // (keys, typing) until a click names another.
-        if mode == .background, held.isEmpty {
+        if retarget, case .app(let app) = launch {
+            lastPID = app.processIdentifier
+        } else if retarget {
+            let path: String?
             switch target {
-            case .app(let path):
-                if let pid = runningPID(path) { lastPID = pid }
-            case .link(let url, let browser):
-                // A following key must not go to the app used before the link.
-                lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
-            case .folder: break
+            case .app(let p): path = p
+            case .link(let url, let browser): path = (browser ?? defaultHandler(url))?.path
+            case .folder: path = nil
             }
+            launch = .pending(path)
+            if let pid = path.flatMap(runningPID), pid > 0, pid != ownPID { lastPID = pid }
         }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
@@ -825,7 +872,9 @@ public final class Executor {
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        return NSWorkspace.shared.runningApplications.first {
+            $0.bundleURL?.standardizedFileURL == url && $0.isFinishedLaunching && !$0.isTerminated
+        }?.processIdentifier
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)
@@ -870,6 +919,7 @@ public final class Executor {
             releaseAll()
             return fail("target_changed")
         }
+        launch = nil
         lastPID = pid
         let app = AXNode.application(pid: pid)
         let t = clock.now()

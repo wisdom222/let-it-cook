@@ -97,6 +97,7 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+ALL_REFUSED = "Stopped because every action in the last three turns was refused"
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -428,8 +429,7 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
-        # Verbs this turn ran (refused and denied lines included): a turn of
-        # only say (and note/task) lines is a question to the user.
+        # Verbs that passed the mode check, including waits and observations.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
@@ -437,6 +437,7 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._refused_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -624,10 +625,7 @@ class Brain:
                     if self.cfg.app_client
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
-                hint = (
-                    "in Background mode keys reach only the app in front, so system shortcuts "
-                    f"(app search, the app switcher) do nothing. {how}"
-                )
+                hint = f"in Background mode keys stay in the targeted app. System shortcuts are unavailable. {how}"
             reason = f"{mode} mode"
             hint += " The rest of that turn was skipped."
         self.confirmed.append(f"{cmd.as_written} (refused: {reason})")
@@ -1164,10 +1162,10 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             return
-        self._turn_verbs.add(cmd.verb)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        self._turn_verbs.add(cmd.verb)
         if self._skip_drawing(cmd, timing, assessment):
             return
         if cmd.verb == "point":
@@ -1326,6 +1324,11 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                if res.background_app_opened:
+                    self.feedback.append(
+                        "The app opened in the background. The front window may look unchanged. "
+                        "Continue with keys or finish if opening it was the task."
+                    )
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -1855,7 +1858,9 @@ class Brain:
                     await aclose()
                 except Exception:
                     pass
-        # Let already queued commands finish before marking the plan incomplete.
+        # Count mode refusals before folding in parser and stream errors.
+        blocked = self._refused_turn and not self._turn_verbs and not self.cfg.guide
+        self._refused_streak = self._refused_streak + 1 if blocked else 0
         self._refused_turn |= broken
         if (self._refused_turn or self._stroke_capped) and not self._stopping():
             self._done_summary = None
@@ -1906,6 +1911,9 @@ class Brain:
         the same scroll down a page, that keeps changing the screen is making
         progress, not stuck."""
         acts = self._turn_actions
+        if self._refused_streak >= 3:
+            result.status, result.error = "stuck", ALL_REFUSED
+            return True
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
         # Counted, not timed: a changed frame pushed during the turn can carry

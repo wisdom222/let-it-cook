@@ -6,9 +6,40 @@ import pytest
 
 from letitcook.config import Config
 from letitcook.providers.fake import FakeProvider
-from letitcook.server.session import Session
+from letitcook.server.session import Session, failure_message
 from letitcook.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
+
+REFUSED = 'press cmd+space\ntype "sensitive line"\ndone "opened"\n'
+
+
+@pytest.mark.parametrize("mode", ["background", "private_drive"])
+def test_three_refused_turns_stop_without_a_fourth_model_call_or_a_key(mode):
+    brain, provider, backend, _ = _live([REFUSED, "press cmd+tab\n", REFUSED], max_turns=24, **{mode: True})
+    result = asyncio.run(brain.run("switch apps"))
+    assert result.status == "stuck" and result.turns == len(provider.calls) == 3
+    assert not backend.posted
+    message = failure_message(result)
+    assert "refused" in message and "three" in message
+    assert "sensitive" not in message and "sensitive" not in result.error
+
+
+@pytest.mark.parametrize("middle", ["wait 1\n", "inspect 1 1 5 5\n", "click 1 1\n" + REFUSED, "click 99999 0\n"])
+def test_other_turns_reset_the_refusal_count_and_allow_recovery(middle):
+    script = [REFUSED, REFUSED, middle, REFUSED, REFUSED, 'done "checked"\n']
+    brain, provider, backend, _ = _live(script, background=True, early_done_threshold=None, verify_done=False)
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "done" and len(provider.calls) == 6
+    assert _clicks(backend) == int(middle.startswith("click 1 "))
+    assert not any(e.kind == "unicode" for e in backend.posted)
+
+
+@pytest.mark.parametrize(("line", "guide"), [("click 99999 0\n", False), ("press cmd+space\n", True)])
+def test_invalid_output_and_guide_have_their_own_recovery_rules(line, guide):
+    brain, provider, backend, _ = _live(line, guide=guide, max_turns=4)
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "max_turns" and len(provider.calls) == 4
+    assert not backend.posted
 
 
 @pytest.mark.parametrize("limit", [3, 6])

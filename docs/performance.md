@@ -392,6 +392,10 @@ We compiled both versions with Swift optimization and alternated the order of te
 
 On this Mac the original resolver returned 1,668 distinct translated names counted per bundle across 98 apps. Both implementations gave the same result for every name on its own bundle. The [tests](../app/Tests/LetItCookClientTests/ApplicationNamesTests.swift) also cover ambiguous names, changes on disk, splitting the two keys across formats, and Private mode. These timings exclude transcription, opening the target and ordinary filename matches.
 
+### Background app launches
+
+In 12 local cold launches, a temporary windowless Mac app delayed startup by 130 ms and exited shortly after it became ready. We disabled the running-app list lookup for this test. All 12 recorded Command-L chords targeted the process returned by NSWorkspace after launch completed. All 12 attempts after that process exited were refused. The median interval from the workspace reply to completion of the recorded chord was 201 ms. A recording poster intercepted every event. These trials test routing and cancellation on exit, without measuring how a foreground or background editor handles the keys.
+
 ## Local recall
 
 `make bench-memory` runs seven samples. The first builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.

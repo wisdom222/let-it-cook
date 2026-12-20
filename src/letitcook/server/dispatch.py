@@ -335,9 +335,10 @@ class WireSink(Executor):
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
-        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+        if cmd.verb == "open" and isinstance(observed, dict):
+            result.background_app_opened = s.mode == "background" and observed.get("open") == "app"
             display = observed.get("opened_app")
-            if isinstance(display, str) and display.isprintable() and len(display) <= 256:
+            if s.mode == "drive" and isinstance(display, str) and len(display) <= 256 and display.isprintable():
                 result.opened_app = display
         return result
 

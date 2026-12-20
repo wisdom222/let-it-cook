@@ -10,7 +10,9 @@ import Testing
     final class Opens { var calls: [(OpenTarget, Bool)] = [] }
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
-        let e = Executor(mode: mode, targetApp: target)
+        let e = Executor(mode: mode, targetApp: target, poster: RecordingPoster())
+        e.frontmostPID = { 3131 }
+        e.preferAX = false
         e.resolveOpen = { name in
             switch name.lowercased() {
             case "safari": return .app(path: "/Applications/Safari.app")
@@ -141,15 +143,83 @@ import Testing
         // A folder opens in Finder and names no app to type into.
         #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
         #expect(e.lastPID == 4242)
-        // An app that is not running yet (still launching) changes nothing.
-        e.runningPID = { _ in nil }
-        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && e.lastPID == 4242)
+        // A cold launch must not inherit the old recipient.
+        var checks = 0
+        e.runningPID = { path in
+            checks += 1
+            return path.hasSuffix("/FixtureApp.app") && checks >= 3 ? 7878 : nil
+        }
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok && e.lastPID == nil)
+        // Publishing client state on the main thread must never wait for a launch.
+        #expect(e.targetPID(at: nil) == nil && checks == 1)
+        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).ok)
+        #expect(e.lastPID == 7878 && e.postedCount > 0)
+        #expect((e.poster as? RecordingPoster)?.log.allSatisfy { $0.1 == .process(7878) } == true)
+        e.runningPID = { _ in 7879 }
+        #expect(e.targetPID(at: nil) == nil)  // a new process is not the one we opened
         // Dry-run and drive never retarget this way.
         for mode in [InputMode.dryRun, .drive] {
             let other = executor(mode, opens: opens)
             other.runningPID = { _ in 4242 }
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
+    }
+
+    @Test func interruptedLaunchNeverFallsBackToThePreviousAppOrFrontWindow() {
+        let e = executor(.background, opens: Opens())
+        e.runningPID = { _ in 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        var attempts = 0
+        e.runningPID = { _ in attempts += 1; return nil }
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        e.interruption = { attempts > 1 ? .stopping : nil }
+        #expect(!e.execute(.type(text: "draft"), mapping: nil).ok && attempts == 2)
+        #expect(e.lastPID == nil && e.postedCount == 0)
+        e.interruption = { nil }
+        e.runningPID = { _ in 7878 }
+        #expect(e.execute(.press(keys: ["tab"]), mapping: nil).ok && e.lastPID == 7878)
+    }
+
+    @Test func unresolvedOpenNeverTypesIntoTheForeground() {
+        let e = executor(.background, opens: Opens())
+        e.launchWait = 0
+        #expect(e.targetPID(at: nil) == 3131)
+        for invalid in [nil, 0, -1, e.ownPID] {
+            e.runningPID = { _ in invalid }
+            #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+            #expect(e.execute(.type(text: "draft"), mapping: nil).error == "no_target_app")
+            #expect(e.targetPID(at: nil) == nil && e.lastPID == nil && e.postedCount == 0)
+        }
+        e.runningPID = { _ in 4242 }
+        e.performOpen = { _, _ in "open_timeout" }
+        #expect(!e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(!e.execute(.press(keys: ["tab"]), mapping: nil).ok && e.postedCount == 0)
+    }
+
+    @Test func aLaunchCannotMoveHeldKeysOrSplitAChordAcrossApps() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.runningPID = { _ in 4242 }
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(e.execute(.hold(key: "shift"), mapping: nil).ok)
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).error == "target_changed")
+        #expect(e.held.isEmpty && e.lastPID == 4242 && opens.calls.count == 1)
+        var checks = 0
+        e.runningPID = { _ in checks += 1; return checks <= 2 ? 4242 : 7878 }
+        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).error == "target_changed")
+        let log = (e.poster as? RecordingPoster)?.log ?? []
+        #expect(e.held.isEmpty && log.compactMap { $0.0.key } == ["shift", "shift", "cmd", "cmd"])
+        #expect(log.allSatisfy { $0.1 == .process(4242) })
+    }
+
+    @Test func missingLinkHandlerCannotUseAnUnrelatedTarget() {
+        let e = executor(.background, opens: Opens())
+        e.runningPID = { _ in 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        e.defaultHandler = { _ in nil }
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(e.targetPID(at: nil) == nil)
+        #expect(e.lastPID == nil && e.postedCount == 0)
     }
 
     /// Demo parity: "take a screenshot of just the board, now paste that under
