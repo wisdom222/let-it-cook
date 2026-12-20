@@ -148,7 +148,8 @@ public enum BrainLaunch {
     /// in the app are not pushed to it.
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
+        let server = Disclosure.remoteBrain(sessionURL(brainURL)) ?? "the local service"
+        var note = "Using \(server), which is already running."
         if let account = p.keyAccount, keySaved {
             note += " Your \(p.name) key is saved in Let it Cook, but this brain was started outside the app and uses its own environment (\(account))."
         }
@@ -194,9 +195,8 @@ public enum BrainLaunch {
 
     /// Host and port when the brain URL points at this Mac (the only case the app starts a brain).
     public static func localEndpoint(_ urlString: String) -> (host: String, port: Int)? {
-        guard let u = sessionURL(urlString), let host = u.host?.lowercased(),
-              ["127.0.0.1", "localhost", "::1"].contains(host) else { return nil }
-        return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 8785)
+        guard let u = sessionURL(urlString), let host = u.host?.lowercased(), Disclosure.isLoopback(host: host) else { return nil }
+        return (host == "localhost" || host == "localhost." ? "127.0.0.1" : host, u.port ?? 8785)
     }
 
     /// Where `make app` / `scripts/install.sh` recorded the brain.
@@ -335,30 +335,28 @@ public enum BrainLaunch {
     public static let notInstalledMessage =
         "Let it Cook could not find its brain. In the Let it Cook folder, run: make app"
 
-    /// Turn the tail of the brain's log into one plain sentence. `bundled`:
-    /// the brain shipped inside the app, so the fix is a fresh download, not
-    /// `make app`.
+    public static func setupFailure(bundled: Bool) -> String {
+        bundled ? "Could not start the built-in service. Download Let it Cook again and replace the app."
+            : "Check the Python installation. Run make app in the Let it Cook folder."
+    }
+
+    /// Classify the last log entries locally. Never echo paths, credentials or free-form output.
     public static func explain(logTail: String, port: Int, bundled: Bool = false) -> String {
-        let t = logTail
-        if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
-            || t.contains("Library not loaded") || t.contains("code signature")) {
-            return "Let it Cook's built-in brain is damaged. Download Let it Cook again and replace the app."
+        let t = logTail.lowercased()
+        if ["no module named", "modulenotfounderror", "library not loaded", "code signature"].contains(where: t.contains) {
+            return setupFailure(bundled: bundled)
         }
-        if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the Let it Cook folder, run: make app"
-        }
-        if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
+        if t.contains("already in use") || t.contains("errno 48") {
             return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
         }
         if t.contains("must be private") {
-            return "The folder ~/.letitcook is shared with other users. Run: chmod 700 ~/.letitcook"
+            return "The folder ~/.letitcook is shared with other users. Run chmod 700 ~/.letitcook."
         }
-        if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+        if t.contains("requires a different python") || t.contains("syntaxerror") {
+            return bundled ? setupFailure(bundled: true) : "Install Python 3.11 or newer and run make app."
         }
-        let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
-        if let last, !last.isEmpty {
-            return "The brain stopped: \(last.prefix(160))"
+        if t.contains("bad provider") || t.contains("unknown provider") {
+            return "Check the provider and model in Settings → Models."
         }
         return "The brain did not start. See ~/Library/Logs/Let it Cook/brain.log"
     }

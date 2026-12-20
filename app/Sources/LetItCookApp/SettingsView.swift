@@ -2,6 +2,41 @@ import LetItCookClient
 import LetItCookCore
 import SwiftUI
 
+private extension ConnectionStatus {
+    var presentation: (String, Color) {
+        switch self {
+        case .connected: ("Connected", P.landed)
+        case .connecting: ("Connecting", P.hold)
+        case .unreachable: ("Not reachable", P.cutaway)
+        case .off: ("Not connected", P.ink3)
+        }
+    }
+}
+
+/// Build from fixed labels. Raw errors, logs, endpoint and model names never enter the preview.
+struct Diagnostics {
+    let text: String
+
+    init(_ state: AppState, screen: Bool, accessibility: Bool, microphone: Bool) {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let session = state.session?.config
+        let service = session.map { $0.ownerToken == nil ? "external" : "built-in" } ?? "no session"
+        let mode = session?.mode ?? state.effectiveMode
+        let capture = session?.captureMode ?? state.captureMode
+        text = """
+        Let it Cook \(LetItCook.version) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)
+        \(state.status.presentation.0) · \(service)
+        Input \(mode.rawValue) · Share \(capture.rawValue)
+        Screen Recording \(screen ? "yes" : "no") · Accessibility \(accessibility ? "yes" : "no")
+        Microphone \(microphone ? "yes" : "no")
+        """
+    }
+
+    func copy(to board: PasteboardWriting, injected: String? = BuddyModel.liveInjectedReason()) -> Bool {
+        injected == nil && board.write(text)
+    }
+}
+
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
@@ -158,7 +193,7 @@ struct SettingsView: View {
             LabeledContent("Brain") {
                 HStack(spacing: 8) {
                     statusDot
-                    TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                    TextField("", text: $state.brainURL).privacySensitive().font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
                         .onSubmit { state.brainSettingsChanged() }
                     if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
@@ -191,14 +226,7 @@ struct SettingsView: View {
     }
 
     var statusDot: some View {
-        let (text, color): (String, Color) = {
-            switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
-            }
-        }()
+        let (text, color) = state.status.presentation
         return HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(text).font(T.caption).foregroundStyle(P.ink2)
@@ -559,8 +587,11 @@ struct SettingsView: View {
         }
     }
 
+    @ViewState private var copyResult = ""
+
     var about: some View {
-        Form {
+        let report = Diagnostics(state, screen: perms.screen, accessibility: perms.accessibility, microphone: mic.status == .authorized)
+        return Form {
             Section {
                 HStack(spacing: 12) {
                     CookMark(size: 36)
@@ -570,7 +601,19 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section(header: FormHeader("Diagnostics")) {
+                Text(verbatim: report.text).font(T.mono).textSelection(.enabled)
+                HStack {
+                    Button("Copy Diagnostics") {
+                        copyResult = report.copy(to: state.pasteboard) ? "Copied" : "Could not copy"
+                    }
+                    Text(copyResult).foregroundStyle(P.ink2)
+                }
+                Text("Only the text above is copied. Nothing is uploaded.").font(T.callout).foregroundStyle(P.ink2)
+            }
         }
+        .onAppear { mic.refresh(); perms.refresh(state); copyResult = "" }
+        .onChange(of: report.text) { copyResult = "" }
     }
 }
 

@@ -62,6 +62,17 @@ import Testing
         #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Demo", keySaved: true).contains("key"))
     }
 
+    @Test func connectionNoticesKeepPrivateDataOutOfTheInterface() throws {
+        var url = try #require(URLComponents(string: "wss://example.invalid:9443/private-path?auth=private-key"))
+        url.user = "private-user"
+        url.password = "private-pass"
+        let note = BrainLaunch.externalBrainNote(brainURL: try #require(url.string), provider: "Demo", keySaved: false)
+        #expect(note.contains("example.invalid") && !note.contains("private"))
+        let tail = "RuntimeError in ~/Documents/private-name/project\nprivate note with a custom token\n"
+        let msg = BrainLaunch.explain(logTail: tail, port: 8785)
+        #expect(!msg.contains("private") && msg.contains("brain.log"))
+    }
+
     @Test func redactScrubsKeysAndTokenShapes() {
         let key = "plain-synthetic-value-42"
         let t = BrainLaunch.redact("bad \(key) Bearer abcdef123456 sk-or-v1-abcdef123 ?key=AIzaXYZ&alt=sse", secrets: [key, "short"])
@@ -203,7 +214,7 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8785).contains("make app"))
         #expect(BrainLaunch.explain(logTail: "error: port 8785 is already in use.", port: 8785).hasPrefix("Port 8785 is taken"))
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.letitcook must be private (0700)", port: 1).contains("chmod 700"))
-        #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
+        #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1).contains("Settings"))
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
 }

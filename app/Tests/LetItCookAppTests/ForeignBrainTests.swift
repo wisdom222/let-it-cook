@@ -4,6 +4,38 @@ import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
+@MainActor @Test func diagnosticsOnlyCopyThePreviewAfterManualInput() {
+    final class Board: PasteboardWriting {
+        var writes = [String]()
+        func write(_ text: String) -> Bool { writes.append(text); return true }
+    }
+    let state = onboardingState(), board = Board()
+    state.brainURL = "wss://private.invalid/private?key=private"
+    state.model = "private model"
+    state.privateApp = "private app"
+    state.provider = "Demo"
+    state.mode = .background
+    state.draft = "private request"
+    state.status = .unreachable("private error\nsecond private line")
+    let preview = Diagnostics(state, screen: true, accessibility: false, microphone: true)
+    #expect(preview.text.contains("Not reachable") && preview.text.contains("Input dry-run"))
+    #expect(preview.text.contains("Screen Recording yes · Accessibility no") && preview.text.contains("Microphone yes"))
+    #expect(!preview.text.contains("private"))
+    #expect(!preview.copy(to: board, injected: "automated input") && board.writes.isEmpty)
+    var config = SessionConfig()
+    config.ownerToken = "private token"
+    config.captureEnabled = false
+    config.mode = .guide
+    config.captureMode = .app
+    config.targetApp = state.privateApp
+    state.session = ClientSession(config: config)
+    state.status = .connected
+    let live = Diagnostics(state, screen: true, accessibility: true, microphone: false)
+    #expect(live.text.contains("Connected · built-in") && live.text.contains("Input guide · Share app"))
+    #expect(!live.text.contains("private"))
+    #expect(preview.copy(to: board, injected: nil) && board.writes == [preview.text])
+}
+
 @MainActor @Test func reviewActualServicesBeforeStartingTheSession() {
     let state = onboardingState()
     var config = SessionConfig()

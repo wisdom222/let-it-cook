@@ -91,26 +91,24 @@ public final class BrainProcess {
         guard let o = active, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
               o.host == ep.host, o.requested == ep.port,
               var c = URLComponents(url: brainURL, resolvingAgainstBaseURL: false) else { return nil }
-        c.percentEncodedHost = o.host.contains(":") ? "[\(o.host)]" : o.host
+        c.host = o.host.contains(":") ? "[\(o.host)]" : o.host
         c.port = o.port
         guard let url = c.url else { return nil }
         return (url, o.token)
     }
 
-    /// True when something accepts TCP connections on host:port.
+    /// Probe the literal loopback address we will bind, without resolving a hostname.
     public static func listening(host: String, port: Int) -> Bool {
-        guard (1...65535).contains(port) else { return false }
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard (1...65535).contains(port), Disclosure.isLoopback(host: host) else { return false }
+        var hints = addrinfo(), result: UnsafeMutablePointer<addrinfo>?
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_socktype = SOCK_STREAM
+        guard getaddrinfo(host, String(port), &hints, &result) == 0, let result else { return false }
+        defer { freeaddrinfo(result) }
+        let addr = result.pointee, fd = socket(addr.ai_family, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr(host == "::1" ? "127.0.0.1" : host)
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        return r == 0
+        return connect(fd, addr.ai_addr, addr.ai_addrlen) == 0
     }
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
@@ -174,7 +172,7 @@ public final class BrainProcess {
         do {
             try p.run()
         } catch {
-            return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
+            return .failed(BrainLaunch.setupFailure(bundled: cmd.bundled))
         }
         process = p
         exited = done
@@ -191,9 +189,9 @@ public final class BrainProcess {
             tokenLock.withLock { owner = (token, host, bound, requested ?? port, p) }
             return .started
         }
-        let tail = BrainLaunch.redact(logTail(), secrets: [token] + Array(keys.values))
+        let reason = BrainLaunch.explain(logTail: logTail(), port: port, bundled: cmd.bundled)
         stopNow()
-        return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
+        return .failed(reason)
     }
 
     /// The app went away without quitting cleanly (tests only): close the

@@ -6,7 +6,7 @@ import Testing
 
 /// Starting the local brain the way Let it Cook.app does. The live tests need the
 /// repo's .venv (`make app` or `scripts/install.sh --brain`) and are skipped
-/// without it. They bind 127.0.0.1 only and use the scripted demo model or a
+/// without it. They bind only loopback and use the scripted demo model or a
 /// synthetic key with no network call.
 @Suite(.serialized) struct BrainProcessTests {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -19,10 +19,10 @@ import Testing
         FileManager.default.temporaryDirectory.appendingPathComponent("letitcook-test-\(name)-\(UUID().uuidString).log")
     }
 
-    func freePort() -> Int {
+    func freePort(host: String = "127.0.0.1") -> Int {
         for _ in 0..<20 {
             let p = Int.random(in: 20000...40000)
-            if !BrainProcess.listening(host: "127.0.0.1", port: p) { return p }
+            if !BrainProcess.listening(host: host, port: p) { return p }
         }
         return 28785
     }
@@ -87,6 +87,29 @@ import Testing
         #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
             == .failed(BrainLaunch.notInstalledMessage))
         #expect(!b.running)
+    }
+
+    @Test func processLaunchFailureDoesNotQuoteTheExecutablePath() throws {
+        let b = BrainProcess(), file = scratchLog("personal-name")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        b.install = .init(python: file.path)
+        b.bundlePath = "/nonexistent/Let it Cook.app"
+        b.logURL = scratchLog("permission")
+        guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
+        else { Issue.record("expected a failure"); return }
+        #expect(!why.contains("personal-name") && why.contains("make app"))
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func ipv6LoopbackReusesTheSameReadyChild() throws {
+        let b = repoBrain("ipv6"), url = "ws://[::1]:\(freePort(host: "::1"))/v1/session"
+        defer { b.stop() }
+        #expect(ensure(b, url: url, spec: "fake:demo", keys: { [:] }) == .started)
+        let endpoint = try #require(URL(string: url))
+        let own = try #require(b.ownerConnection(for: endpoint))
+        #expect(own.url.absoluteString == url)
+        #expect(ensure(b, url: url, spec: "fake:demo", keys: { [:] }) == .started)
+        #expect(b.ownerToken(for: own.url) == own.token)
     }
 
     @MainActor @Test func closingDuringHandshakeReleasesTheConnection() async throws {
