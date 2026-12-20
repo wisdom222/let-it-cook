@@ -77,6 +77,44 @@ import Testing
     }
 
     @MainActor @Test(arguments: [true, false])
+    func backgroundKeysCannotBorrowTheBrowserInFront(resolved: Bool) async throws {
+        var cfg = SessionConfig()
+        cfg.mode = .background
+        cfg.captureMode = .screen
+        cfg.captureEnabled = false
+        let poster = RecordingPoster()
+        let s = verifiedSession(config: cfg, poster: poster)
+        s.readingFocus = true
+        s.executor.preferAX = false
+        s.executor.frontmostPID = { getppid() }
+        s.publishState()
+        #expect(s.lastState?.keys_front == true)
+        let revision = try #require(s.lastState?.front_revision)
+        s.lastFocus = ("AXTextField", "Search", "")
+        s.publishState()
+        #expect(s.lastState?.ax_focus?.title == "Search")
+        var cmd = WireCommand(cmdID: "once", line: "press cmd+r", mode: "background")
+        cmd.front_revision = revision
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.work.suspend()
+        s.queue = [cmd]
+        s.pump()
+        // A prior open may take the keys while Safari remains in front.
+        s.executor.resolveOpen = { _ in .app(path: "/tmp/Fixture.app") }
+        s.executor.performOpen = { _, _ in nil }
+        s.executor.runningPID = { _ in resolved ? .max : nil }
+        s.executor.launchWait = 0
+        #expect(s.executor.execute(.open(target: "Fixture"), mapping: nil).ok)
+        s.work.resume()
+        await waitUntil { result != nil }
+        #expect(result?.error == "stale_target" && poster.log.isEmpty)
+        #expect(s.lastState?.keys_front == false && s.lastState?.front_revision != revision)
+        #expect(s.lastState?.frontmost_bundle == nil && s.lastState?.ax_focus == nil)
+        #expect(s.lastFocus == nil)
+    }
+
+    @MainActor @Test(arguments: [true, false])
     func activationRefreshesStateBeforeReplyAndDropsThePreviousFocus(success: Bool) {
         let s = foregroundSession(RecordingPoster())
         s.lastFocus = ("AXButton", "Old label", "Old dialog")

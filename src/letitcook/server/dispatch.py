@@ -299,7 +299,8 @@ class WireSink(Executor):
         if self.instant_target and cmd.verb != "release" and not self.releasing():
             if self.instant_target != s.instant_target():
                 return ExecResult(cmd, error="stale_target")
-            if s.mode == "drive" and (revision := s.state.get("front_revision")) is not None:
+            revision = s.state.get("front_revision")
+            if revision is not None and (s.mode == "drive" or cmd.verb in ("press", "type")):
                 item["front_revision"] = revision
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
@@ -417,6 +418,8 @@ class SessionBrain(Brain):
         s = self.executor.s
         if s.state and not s.frame_hold():
             state = {"held": s.state.get("held", []), "frontmost_app": self.frontmost_app()}
+            if s.state.get("keys_front") is False:
+                state["keys_front"] = False
             hints.append("Client state (untrusted): " + json.dumps(state)[:1024])
         return hints
 
@@ -435,7 +438,8 @@ class SessionBrain(Brain):
     def notes_app(self):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
-        return self.executor.s.target_app or self.frontmost_app()
+        s = self.executor.s
+        return s.target_app or (None if s.state.get("keys_front") is False else self.frontmost_app())
 
     def clicks_keep_app(self):
         """Keys go to the target's process whatever a click hits: Background
@@ -451,8 +455,8 @@ class SessionBrain(Brain):
         (client.state `frontmost_bundle`: in Private mode the target's, only
         while it is in front). Trusted only from a report whose focus was read
         after the last command this session sent finished (`after_cmd` is that
-        command): an older one may name Notes while a scroll since sent keys
-        to Slack (a move or scroll does not mark focus as moved). No report
+        command): an older one may name Notes while a move since sent keys
+        to Slack (a move does not mark focus as moved). No report
         that fresh: None, and Return asks."""
         s = self.executor.s
         bundle = s.state.get("frontmost_bundle")

@@ -838,14 +838,22 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["refresh", "press tab", 'type "test"', "click"])
-@pytest.mark.parametrize("when", ["before_start", "before_post", "changed_back", "bundle", "instance", "unchanged"])
-def test_direct_drive_stays_on_the_app_that_matched_the_request(monkeypatch, text, when):
+@pytest.mark.parametrize(
+    "mode, text",
+    [(m, text) for m in ("drive", "background") for text in ("refresh", "press tab", 'type "test"')]
+    + [("drive", "click")],
+)
+@pytest.mark.parametrize(
+    "when", ["before_start", "before_post", "changed_back", "bundle", "instance", "keys", "unchanged"]
+)
+def test_direct_input_stays_on_the_app_that_matched_the_request(monkeypatch, text, when, mode):
     net = NoNetwork(monkeypatch)
 
     async def run():
-        async with client("drive") as (ws, s):
+        async with client(mode) as (ws, s):
             front = dict(frontmost_app="Safari", frontmost_bundle="com.apple.Safari", front_revision=4)
+            if mode == "background":
+                front["keys_front"] = True
 
             async def state(**changes):
                 await s.receive(json.dumps(dict(type="client.state", data=front | changes)))
@@ -863,6 +871,9 @@ def test_direct_drive_stays_on_the_app_that_matched_the_request(monkeypatch, tex
                         await state(frontmost_bundle="other.safari")
                     if when == "instance":
                         await state(front_revision=5)
+                    if when == "keys":
+                        await state(keys_front=False)
+                        await state()
                     if when == "unchanged":
                         await state(pointer=dict(x=101, y=54))
                 await label(value)

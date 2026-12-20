@@ -6,6 +6,7 @@ the phrase goes to the model as before. Undo stays global. No TCP, model or
 real input."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -121,6 +122,46 @@ def test_reload_with_a_browser_in_front_runs_locally(monkeypatch):
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize("text", [*BROWSER_PHRASES, "刷新页面"])
+def test_a_browser_in_front_cannot_lend_its_shortcuts_to_another_recipient(monkeypatch, text):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await send(ws, "client.state", held=[], frontmost_app="Safari", keys_front=False, front_revision=4)
+            await send(ws, "input.text.append", text=text)
+            async with asyncio.timeout(1):
+                while True:
+                    event = json.loads(await ws.recv())
+                    assert event["type"] not in ("computer.commands", "task.updated", "confirm.request")
+                    if event["type"] == "error":
+                        assert "browser" in event["data"]["message"].lower()
+                        break
+            assert not s.acted
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("target, text", [(None, 'type "draft"'), (None, "undo"), ("Safari", "reload")])
+def test_explicit_background_work_can_continue_behind_another_app(monkeypatch, target, text):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.target_app = target
+            await send(ws, "client.state", held=[], frontmost_app="Mail", keys_front=False, front_revision=4)
+            await send(ws, "input.text.append", text=text)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert "front_revision" not in cmd
+            await ack(ws, cmd)
+            await until(ws, "task.updated", state="done")
+            await s.job
+
+    asyncio.run(run())
+    assert not net.calls
 
 
 @pytest.mark.parametrize("target, front, instant_reload", [("Xcode", "Safari", False), ("Google Chrome", None, True)])

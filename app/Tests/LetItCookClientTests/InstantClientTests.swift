@@ -339,6 +339,26 @@ import Testing
         #expect(opens.calls.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func scrollingAnotherWindowDoesNotMoveBackgroundKeys(opened: Bool) {
+        let e = executor(.background, opens: Opens())
+        e.runningPID = { _ in 4242 }
+        if opened { #expect(e.execute(.open(target: "Safari"), mapping: nil).ok) }
+        let recipient = e.targetPID(at: nil)
+        let mapping = Mapping(shotW: 128, shotH: 96, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 64, heightPt: 48, scale: 2))
+        // Supply the window under the wheel without reading the real display.
+        e.boundTarget = { ProcessIdentity(pid: .max, startSec: 1, startUsec: 0) }
+        e.targetAlive = { _ in true }
+        let out = e.execute(.scroll(x: 64, y: 48, dx: 0, dy: 360), mapping: mapping)
+        #expect(out.ok && out.observed["pid"] == String(pid_t.max))
+        e.boundTarget = nil
+        #expect(e.targetPID(at: nil) == recipient)
+        if opened {
+            e.runningPID = { _ in nil }
+            #expect(e.targetPID(at: nil) == nil)
+        }
+    }
+
     @Test func instantLinesParseOnTheClient() {
         // The lines src/letitcook/instant.py sends.
         for line in ["scroll 64 48 0 360", "press control+tab", "press control+shift+tab", "press cmd+=", "press cmd+-",

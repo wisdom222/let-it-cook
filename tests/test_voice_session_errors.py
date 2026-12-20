@@ -262,7 +262,7 @@ def test_failed_or_empty_complete_early_recording_is_not_uploaded_again(session,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("changed", ["mode", "front", "pause", "bundle", "return", "binding", "instance"])
+@pytest.mark.parametrize("changed", ["mode", "front", "pause", "bundle", "return", "binding", "instance", "keys"])
 def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
     front = dict(frontmost_app="Notes", frontmost_bundle="example.notes", front_revision=1)
     session.state = front.copy()
@@ -280,6 +280,8 @@ def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
             await report(frontmost_bundle="other.notes")
         elif changed == "instance":
             await report(front_revision=2)
+        elif changed == "keys":
+            await report(keys_front=False)
         elif changed == "binding":
             session.target_app = "Notes"
         elif changed == "return":
@@ -347,6 +349,35 @@ def test_invalid_foreground_revision_is_not_echoed(session, value):
     with pytest.raises(ValueError, match="foreground revision"):
         asyncio.run(session.receive(json.dumps(dict(type="client.state", data={"front_revision": value}))))
     assert not session.state
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", None])
+def test_invalid_key_recipient_is_not_treated_as_a_match(session, value):
+    with pytest.raises(ValueError, match="key recipient"):
+        asyncio.run(session.receive(json.dumps(dict(type="client.state", data={"keys_front": value}))))
+    assert not session.state
+
+
+def test_front_app_cannot_supply_focus_or_search_confirmation_for_background_keys(session):
+    from letitcook import instant
+
+    async def run():
+        session.mode = "background"
+        state = dict(
+            keys_front=False,
+            frontmost_app="Safari",
+            frontmost_bundle="com.apple.Safari",
+            ax_focus=dict(role="AXTextField", title="Search"),
+        )
+        await session.receive(json.dumps(dict(type="client.state", data=state)))
+        assert "ax_focus" not in session.state and "frontmost_bundle" not in session.state
+        assert session.state["frontmost_app"] == "Safari"
+        session._confirmation = AsyncMock()
+        with pytest.raises(instant.InstantError, match="search app"):
+            await session.review_search("soup", "type soup into the search field")
+        session._confirmation.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 def test_disabled_silent_and_long_recordings_never_start_a_backup(session, monkeypatch):

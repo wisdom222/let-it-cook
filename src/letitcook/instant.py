@@ -146,6 +146,7 @@ class Intent:
     controls: tuple[int, ...] = ()  # one control, or field then submit button
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    browser: bool = False  # a browser phrase, as distinct from an explicit key chord
 
 
 _QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」"}
@@ -489,7 +490,7 @@ def match(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[m.lastgroup]))
+            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[m.lastgroup]), browser=m.lastgroup in BROWSER_ONLY)
 
     if verb == "type" and rest:
         q = _quoted(rest)

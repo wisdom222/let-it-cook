@@ -444,7 +444,9 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_app: String?
     /// The bundle id of the app `frontmost_app` names, under the same rule.
     public var frontmost_bundle: String? = nil
-    /// Session-local Drive revision, never a process identifier.
+    /// Without a target in Background, do key lines go to the app in front?
+    public var keys_front: Bool? = nil
+    /// Session-local foreground revision, never a process identifier.
     public var front_revision: UInt32? = nil
     public var pointer: Point
     public var ax_focus: Focus?

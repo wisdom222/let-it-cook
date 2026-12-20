@@ -73,7 +73,7 @@ public final class Executor {
     public private(set) var pressedAt: CGPoint?
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
-    /// Where the last pid-targeted command went (keyboard follows the last click).
+    /// Background keyboard recipient. A wheel event never takes keyboard focus.
     public private(set) var lastPID: pid_t?
     // A workspace reply can precede the running-apps list. An unresolved
     // open must never send its next keys to the window in front.
@@ -452,8 +452,10 @@ public final class Executor {
             releaseAll()
             return fail("target_changed")
         }
-        if cursor != nil { launch = nil }
-        lastPID = pid
+        if cmd.verb != "scroll" {
+            if cursor != nil { launch = nil }
+            lastPID = pid
+        }
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }

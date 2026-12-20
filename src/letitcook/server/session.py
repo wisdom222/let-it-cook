@@ -666,7 +666,9 @@ class Session:
             intent = instant.named(text, table) if target else None
             if self.guard_tripped() or self.stopping or (target and not intent):
                 raise instant.InstantError("Check the search field and button.")
-            if (not target and not front) or (mode == "drive" and target and front != target):
+            if (not target and (not front or self.state.get("keys_front") is False)) or (
+                mode == "drive" and target and front != target
+            ):
                 raise instant.InstantError("Switch to the search app first.")
             editable = self.owner and target and self.capture_mode == "app" and "search.edit" in self.capabilities
             options = {"search_term": term} if editable else {}
@@ -950,8 +952,16 @@ class Session:
                 revision = d.get("front_revision")
                 if revision is not None and (type(revision) is not int or not 0 <= revision <= 0xFFFFFFFF):
                     raise ValueError("invalid foreground revision")
+                if "keys_front" in d and not isinstance(d["keys_front"], bool):
+                    raise ValueError("invalid key recipient")
+                if d.get("keys_front") is False and not self.target_app:
+                    d.pop("frontmost_bundle", None)
+                    d.pop("ax_focus", None)
                 self.note_frames_held(d.get("frames_held"))
-                if any(d.get(k) != self.state.get(k) for k in ("frontmost_app", "frontmost_bundle", "front_revision")):
+                if any(
+                    d.get(k) != self.state.get(k)
+                    for k in ("frontmost_app", "frontmost_bundle", "front_revision", "keys_front")
+                ):
                     self._front_changes += 1  # switching away and back invalidates a pending action
                 self.state = d
                 if self.last_scroll and self.last_scroll[0] != self.instant_target():
@@ -1339,6 +1349,11 @@ class Session:
                 and "open.active" in self.capabilities
             )
             intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app, activate=activate)
+            if intent and intent.browser and not self.target_app and self.state.get("keys_front") is False:
+                await self.emit(
+                    "error", code="instant", message="Background keys are elsewhere. Share the browser and try again."
+                )
+                return
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
                 if not intent and mode != "guide":
@@ -1634,7 +1649,11 @@ class Session:
         self.mode = mode or self.mode
         t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
-        targeted = intent.kind in ("scroll", "repeat") or (self.mode == "drive" and intent.kind not in ("open", "read"))
+        targeted = (
+            intent.kind in ("scroll", "repeat")
+            or (self.mode == "drive" and intent.kind not in ("open", "read"))
+            or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
+        )
         target = self.instant_target() if targeted else None
         bound = self.elements.latest if intent.table else None
         binding = bound, self.table_layout(bound)

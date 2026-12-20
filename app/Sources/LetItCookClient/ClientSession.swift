@@ -1031,11 +1031,19 @@ public final class ClientSession {
         }
     }
 
+    private var trackBackgroundKeys: Bool {
+        config.mode == .background && config.captureMode == .screen && config.targetApp == nil
+    }
+
     private func noteFront(_ pid: pid_t?) {
         let visible = config.captureMode == .app ? executor.capturedApp.flatMap { $0.pid == pid ? $0 : nil }
             : pid.flatMap(ProcessIdentity.of)
         guard lastFront != visible else { return }
         lastFront = visible
+        invalidateFront()
+    }
+
+    private func invalidateFront() {
         generationLock.withLock { frontRevision &+= 1 }
         if config.targetApp == nil {
             lastFocus = nil
@@ -1050,7 +1058,10 @@ public final class ClientSession {
         let p = framesHeld == nil ? Displays.pointer : .zero
         let bound = executor.capturedApp
         let restricted = config.captureMode == .app
-        let canRead = !restricted || (bound != nil && latest != nil)
+        let keysPID = restricted ? bound?.pid : executor.targetPID(at: nil)
+        let keysFront: Bool? = trackBackgroundKeys ? lastFront != nil && lastFront?.pid == keysPID : nil
+        if let prior = lastState?.keys_front, prior != keysFront { invalidateFront() }
+        let canRead = keysFront != false && (!restricted || (bound != nil && latest != nil))
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: restricted, targetPID: bound?.pid)
         // What Space or Return would press, for the brain's safety gate: read
@@ -1087,9 +1098,10 @@ public final class ClientSession {
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: restricted, targetPID: bound?.pid),
-            frontPID: front?.processIdentifier, keysPID: restricted ? bound?.pid : executor.targetPID(at: nil))
+            frontPID: front?.processIdentifier, keysPID: keysPID)
+        s.keys_front = keysFront
         s.frames_held = framesHeld?.why.rawValue
-        if config.mode == .drive, lastFront != nil { s.front_revision = frontRevision }
+        if config.mode == .drive || trackBackgroundKeys, lastFront != nil { s.front_revision = frontRevision }
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
@@ -1565,7 +1577,7 @@ public final class ClientSession {
             overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
         }
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil
-        let expected = backend.mode == .drive && command.isMutating ? cmd.front_revision : nil
+        let expected = command.isMutating ? cmd.front_revision : nil
         let recipient = lastFront
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
@@ -1578,6 +1590,7 @@ public final class ClientSession {
                 if let change { return change }
                 if expected != nil {
                     guard let recipient, backend.frontmostPID() == recipient.pid, backend.targetAlive(recipient) else { return .moved }
+                    if backend.mode == .background, backend.targetPID(at: nil) != recipient.pid { return .moved }
                 }
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
@@ -1622,8 +1635,8 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
-        // Refresh after activation, before the service can match another shortcut.
-        if config.mode == .drive, lastState != nil { publishState(force: true) }
+        // An open or click can redirect keys even when the front app stays put.
+        if config.mode == .drive || trackBackgroundKeys, lastState != nil { publishState(force: true) }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Let it Cook the pill can land in a frame, so
