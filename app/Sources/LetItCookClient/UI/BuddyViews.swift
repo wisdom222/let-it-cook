@@ -76,7 +76,7 @@ public struct BuddyView: View {
                         .position(x: 16, y: 16)
                 }
             }
-            if !reduce, let b = burst, b < 0.6 {
+            if !reduce, let b = burst, b >= 0, b < 0.6 {
                 Circle().stroke(Theme.Palette.landed, lineWidth: 2)
                     .frame(width: 22, height: 22)
                     .scaleEffect(0.6 + 1.6 * (b / 0.6))
@@ -304,7 +304,7 @@ public struct SpeechBubble: View {
                 .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
             if bubble.style == .transcript && !Theme.Motion.reduce {
                 Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
-                    .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
+                    .opacity(bubble.caret(at: time) ? 1 : 0)
             }
         }
         .lineLimit(3)

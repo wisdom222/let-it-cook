@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import LetItCookClient
@@ -38,6 +39,92 @@ import Testing
         m.bubble = .init(text: "Listening", style: .spoken, start: t)
         advance(next)
         #expect(m.pose.time == t)
+    }
+
+    @Test func unchangedLabelsAndHiddenWorkDoNotWakeEveryScreen() {
+        let m = BuddyModel()
+        m.anchor = point
+        m.set(state: .working)
+        m.visible = false
+        let t = BuddyModel.now
+        m.advance(pointer: point, now: t)
+        var updates = 0
+        let observer = m.objectWillChange.sink { updates += 1 }
+        for i in 1...240 {
+            m.set(state: .working)
+            m.setMicLevel(Double(i % 2))
+            m.advance(pointer: point, now: t + Double(i) / 60)
+        }
+        #expect(updates == 0)
+        m.set(state: .working, text: "Opening")
+        #expect(updates == 1 && m.labelText == "Opening")
+        observer.cancel()
+        m.visible = true
+        m.setMicLevel(1)
+        m.advance(pointer: point, now: t + 5)
+        #expect(m.micLevel == 0)
+        m.set(state: .listening)
+        m.advance(pointer: point, now: t + 5.04)
+        #expect(abs(m.micLevel - (1 - exp(-1.0))) < 0.001)
+        m.visible = false
+        m.advance(pointer: point, now: t + 5.1)
+        #expect(m.micLevel == 0)
+    }
+
+    @Test(arguments: [BuddyModel.Bubble.Style.transcript, .say, .spoken])
+    func stationaryCaptionsUpdateOnPageCaretAndFadeChanges(_ style: BuddyModel.Bubble.Style) {
+        let m = BuddyModel()
+        m.anchor = point
+        m.state = .working
+        let start = 100.13
+        let b = BuddyModel.Bubble(text: String(repeating: "显示下一行 text ", count: 20), style: style, start: start)
+        if style == .say { #expect(b.pages.count > 1) }
+        m.bubble = b
+        let count = style == .transcript ? 540 : b.pages.count * 300 + 60
+        var changed = 0, stale = 0
+        for i in 0...count {
+            let t = start + Double(i) / 60, old = m.pose.time
+            m.advance(pointer: point, now: t)
+            let frame = m.pose.time
+            if frame != old { changed += 1 }
+            if b.expired(at: t) { continue }
+            if b.shown(at: frame) != b.shown(at: t) || b.opacity(at: frame) != b.opacity(at: t) ||
+                (style == .transcript && !Theme.Motion.reduce && Int(frame * 2) % 2 != Int(t * 2) % 2) { stale += 1 }
+        }
+        #expect(m.bubble == nil && stale == 0)
+        #expect(changed < count / 3)
+    }
+
+    @Test func hiddenGuideInkAndPausedConfirmationStillExpireOnTime() {
+        let m = BuddyModel()
+        m.anchor = point
+        m.visible = false
+        var t = 100.0, replies = [Bool]()
+        m.clock = { t }
+        m.onConfirm = { _, ok in replies.append(ok) }
+        m.requestConfirm(id: "c", summary: "Test", countdown: 3)
+        m.draw(.init(shape: "rect", rect: screen, color: .black, until: 102))
+        m.advance(pointer: point, now: t)
+        t = 100.5
+        m.hoverConfirm(true)
+        var changed = 0
+        for i in 1...180 {
+            let old = m.pose.time
+            t = 100.5 + Double(i) / 60
+            m.advance(pointer: point, now: t)
+            if m.pose.time != old { changed += 1 }
+            if let ink = m.ink.first { #expect(ink.opacity(at: m.pose.time) == ink.opacity(at: t)) }
+        }
+        #expect(m.ink.isEmpty && changed < 55 && replies.isEmpty)
+        m.hoverConfirm(false)
+        for i in 1...149 {
+            t = 103.5 + Double(i) / 60
+            m.advance(pointer: point, now: t)
+            #expect(m.pose.time == t && replies.isEmpty)
+        }
+        t = 106
+        m.advance(pointer: point, now: t)
+        #expect(replies == [false] && m.confirm == nil)
     }
 
     @Test func pinnedPointSurvivesPointerMovementButNotAWindowOrDisplayChange() throws {

@@ -427,6 +427,10 @@ Direct spoken gestures also use the window under the pointer at the start of the
 
 ### Drawing and tracking
 
+Over 3,600 simulated 60 Hz ticks, the stationary companion published 594 poses while working or paused, down from 3,600 at [5f56924](https://github.com/wisdom222/let-it-cook/commit/5f569249d39399793a1061e94fdf458a91d83072). Hidden work published zero. A spoken caption replaced every ten seconds used 712 poses. A transcript with a blinking caret used 797. Movement across displays still updated on every tick. These are model notifications, not measurements of power or rendering time.
+
+The [overlay tests](../app/Tests/LetItCookClientTests/PointingTests.swift) check the caption page, caret, fades and refusal at the deadline. In an offscreen SwiftUI window, the button bounds matched before and after the change at four corners and the center for two pages and after dismissal. A second build forced Reduce Motion for the same checks without changing system settings.
+
 In a debug build, the [previous drawing store](https://github.com/wisdom222/let-it-cook/commit/3358968b6bb17764eee3e76db14342f17c4fecb2) sent 3,600 change notifications during 1,800 simulated 60 Hz steps with stationary ink. The new store sent zero after the ink settled. Replacing one named card 1,000 times retained one set of click bounds and one control reference, down from 1,000 each. Across 48,000 steps with twelve shapes on two simulated displays, the hovered item and visible count matched at every step. A separate offscreen SwiftUI card moved without resizing. Its click area followed all three moves.
 
 We moved nine unclickable test windows outside all displays. All 720 tracked positions agreed with individual Window Server queries. Across 200 alternating samples per method, checking eight IDs including one hidden window took a median 536 µs individually and 109 µs together. One ID took 113 and 115 µs. These times exclude painting and accessibility reads.

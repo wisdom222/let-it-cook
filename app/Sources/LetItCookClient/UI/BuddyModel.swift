@@ -60,10 +60,9 @@ public final class BuddyModel: ObservableObject {
             }
         }
 
-        public func shown(at time: Double) -> String {
-            guard !pages.isEmpty else { return "" }
-            return pages[min(pages.count - 1, max(0, Int((time - start) / 5)))]
-        }
+        func page(at t: Double) -> Int { min(pages.count - 1, max(0, Int((t - start) / 5))) }
+        func caret(at t: Double) -> Bool { t.truncatingRemainder(dividingBy: 1) < 0.5 }
+        public func shown(at time: Double) -> String { pages.isEmpty ? "" : pages[page(at: time)] }
 
         public func expired(at time: Double) -> Bool { opacity(at: time) <= 0 }
         public func opacity(at time: Double) -> Double {
@@ -82,8 +81,7 @@ public final class BuddyModel: ObservableObject {
         public var pausedFor: Double = 0
         public var hoverStart: Double?
         public func remaining(at time: Double) -> Double {
-            let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
-            return max(0, total - (time - start - paused))
+            max(0, total - max(0, (hoverStart ?? time) - start - pausedFor))
         }
     }
 
@@ -156,13 +154,13 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
-        let changed = s != state
-        state = s
-        labelText = text ?? s.word
-        if changed {
+        let label = text ?? s.word
+        if s != state {
+            state = s
             lastStateChange = Self.now
-            Announcer.shared.announce("Let it Cook is \(labelText.isEmpty ? "idle" : labelText)")
+            Announcer.shared.announce("Let it Cook is \(label.isEmpty ? "idle" : label)")
         }
+        if label != labelText { labelText = label }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
         stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
@@ -259,10 +257,10 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func hoverConfirm(_ inside: Bool) {
-        guard var c = confirm else { return }
+        guard var c = confirm, inside == (c.hoverStart == nil) else { return }
         let t = clock()
-        if inside, c.hoverStart == nil { c.hoverStart = t }
-        if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
+        if let h = c.hoverStart { c.pausedFor += t - h }
+        c.hoverStart = inside ? t : nil
         confirm = c
     }
 
@@ -361,15 +359,30 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Frame step
 
+    // Read the clock every tick. A still pose needs publishing only when time
+    // changes something on screen, including ink and confirmations when hidden.
+    private func needsTime(from old: Double, to t: Double, reduce: Bool) -> Bool {
+        if ripple != nil || ink.contains(where: { $0.opacity(at: t) < 1 }) { return true }
+        if let c = confirm, !c.editing && c.hoverStart == nil { return true }
+        guard visible else { return false }
+        if state == .listening || (!reduce && (state == .thinking || burstStart != nil)) { return true }
+        guard confirm == nil, let b = bubble else { return false }
+        return old < b.start || b.opacity(at: t) < 1 || b.page(at: old) != b.page(at: t)
+            || (b.style == .transcript && !reduce && b.caret(at: old) != b.caret(at: t))
+    }
+
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now, area: CGRect? = nil) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
-        var p = pose
+        let previous = pose
+        var p = previous
         let reduce = Theme.Motion.reduce
-        // mic level: 40 ms attack, 180 ms release
-        let tau = rawLevel > micLevel ? 0.04 : 0.18
-        let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
-        if abs(lv - micLevel) > 0.002 { micLevel = lv }
+        // Only the visible listening ring uses the meter.
+        if visible && state == .listening {
+            let tau = rawLevel > micLevel ? 0.04 : 0.18
+            let delta = (rawLevel - micLevel) * (1 - exp(-dt / tau))
+            if abs(delta) > 0.002 { micLevel += delta }
+        } else if micLevel != 0 { micLevel = 0 }
 
         if let anchor, pending == nil {
             flight = nil
@@ -426,12 +439,9 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        // A resting companion breathes by 1.5 pt. Publish changes at subpixel
-        // intervals without slowing the pointer, captions or confirmation clock.
-        if state == .idle, bubble == nil, confirm == nil, ink.isEmpty, ripple == nil, burstStart == nil {
-            if !visible || (p.breath > 0 && abs(p.breath - pose.breath) < 0.05) { p.breath = pose.breath }
-            if p == pose { return }
-        }
+        // The full breath moves the companion just 1.5 pt.
+        if !visible || (p.breath > 0 && abs(p.breath - previous.breath) < 0.05) { p.breath = previous.breath }
+        if p == previous, !needsTime(from: previous.time, to: t, reduce: reduce) { return }
         p.time = t
         pose = p
     }
