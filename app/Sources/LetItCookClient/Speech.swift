@@ -304,9 +304,9 @@ public final class OpenAISpeech: SpeechEngine {
             line.update(text, final: false)
             do {
                 for try await bytes in fetch(request(for: text)) {
-                    guard current(gen) else { return }
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
+                        guard current(gen) else { return }
                         line.play(pending.prefix(Self.chunkBytes), on: sink)
                         pending.removeFirst(Self.chunkBytes)
                         played = true

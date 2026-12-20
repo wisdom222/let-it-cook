@@ -204,6 +204,8 @@ Seven [Live interruption cases](../tests/test_live.py) used simulated Gemini and
 
 A separate test sent 700 interruptions per build over a local socket to the Swift client and rendered the next buffer through AVAudioEngine offline. At 8aa5141, 400 buffers had wrong samples and 300 final texts were missing or incorrect. The revised service produced 700 matching buffers and captions, with no premature full caption. The test used synthetic data and no screen, model or microphone. It cannot measure how quickly a remote service detects speech or an output device falls silent.
 
+The [cloud speech test](../app/Tests/LetItCookClientTests/GuideTests.swift) now withholds the rest of the audio until the first packet reaches the player. An injected stream also delivered bursts of 1, 2, 4, 8 or 16 packets and stopped from the first playback callback. At fb76c40, 240 of 300 stops and 240 of 300 immediate restarts handed a total of 3,120 extra packets to the recording sink. Checking cancellation before each packet reduced that count to zero. All 300 ordinary streams played in order on both builds. The standard fetcher normally yields one packet at a time.
+
 ### Live text and reading
 
 An offline probe sent 40 answers each at 48, 360 and 800 fragments. English, simplified and traditional Chinese, emoji and combining marks were split every 2, 4 or 6 Unicode scalars. Freefall 67d3757 and Let it Cook 2966450 retained only the last 400 scalars of all 80 long answers. With [byte offsets](../protocol/README.md), all 120 matched. At 800 fragments the serialized events occupied 7.97 MB, down from 65.83 MB in both earlier versions.

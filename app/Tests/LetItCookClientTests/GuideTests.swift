@@ -20,7 +20,12 @@ final class FakeSink: PCMSink {
     private var _flushes = 0
     var chunks: [Data] { lock.lock(); defer { lock.unlock() }; return _chunks }
     var flushes: Int { lock.lock(); defer { lock.unlock() }; return _flushes }
-    func play(_ pcm: Data, played: @escaping () -> Void) { lock.lock(); _chunks.append(pcm); lock.unlock(); played() }
+    var onFirst: (() -> Void)?
+    func play(_ pcm: Data, played: @escaping () -> Void) {
+        let first = lock.withLock { _chunks.append(pcm); return _chunks.count == 1 }
+        if first { onFirst?() }
+        played()
+    }
     func flush() { lock.lock(); _flushes += 1; lock.unlock() }
 }
 
@@ -223,44 +228,26 @@ final class FakeSink: PCMSink {
 
     // MARK: Cloud voice, streamed
 
-    /// A fetch that yields `chunks` one by one, waiting `gap` between them.
-    static func slowFetch(_ chunks: [Data], gap: UInt64 = 40_000_000, requests: Box<[URLRequest]>) -> OpenAISpeech.Fetch {
-        { req in
-            requests.value.append(req)
-            return AsyncThrowingStream { c in
-                let t = Task {
-                    for ch in chunks {
-                        try? await Task.sleep(nanoseconds: gap)
-                        if Task.isCancelled { break }
-                        c.yield(ch)
-                    }
-                    c.finish()
-                }
-                c.onTermination = { _ in t.cancel() }
-            }
-        }
-    }
-
-    final class Box<T> { var value: T; init(_ v: T) { value = v } }
-
-    func waitUntil(_ cond: () -> Bool, timeout: Double = 2) async {
+    @MainActor func waitUntil(_ cond: () -> Bool, timeout: Double = 2) async {
         let end = Date().addingTimeInterval(timeout)
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
-    @Test func cloudVoiceStreamsAndStartsOnTheFirstChunk() async throws {
+    @MainActor @Test func cloudVoiceStreamsAndStartsOnTheFirstChunk() async throws {
         let sink = FakeSink()
-        let reqs = Box<[URLRequest]>([])
+        var request: URLRequest?
+        let (stream, audio) = AsyncThrowingStream<Data, Error>.makeStream()
         let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "sk-test-123", voice: "nova", rate: 0.5, sink: sink,
-                               fetch: Self.slowFetch([chunk, chunk, chunk, Data([1, 2, 3])], requests: reqs))
+        let tts = OpenAISpeech(key: "sk-test-123", voice: "nova", rate: 0.5, sink: sink) { request = $0; return stream }
         tts.speak("Search is at the top.")
+        audio.yield(chunk)
         await waitUntil { !sink.chunks.isEmpty }
-        // Playing before the stream is done: only the first chunk so far.
-        #expect(sink.chunks.count < 4)
+        #expect(sink.chunks == [chunk])  // The server has yet to send the rest.
+        audio.yield(chunk + chunk + Data([1, 2, 3]))
+        audio.finish()
         await waitUntil { sink.chunks.count == 4 }
         #expect(sink.chunks.map(\.count) == [4_800, 4_800, 4_800, 2])  // the odd tail byte is dropped
-        let req = try #require(reqs.value.first)
+        let req = try #require(request)
         #expect(req.url == OpenAISpeech.endpoint && req.httpMethod == "POST")
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-123")
         let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
@@ -269,24 +256,30 @@ final class FakeSink: PCMSink {
         #expect(body?["speed"] as? Double == 1.0)
     }
 
-    @Test func stopCancelsCloudPlayback() async {
+    @MainActor @Test(arguments: [false, true])
+    func stopCancelsCloudPlayback(burst: Bool) async {
         let sink = FakeSink()
-        let reqs = Box<[URLRequest]>([])
+        let (stream, audio) = AsyncThrowingStream<Data, Error>.makeStream()
         let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "k", sink: sink, fetch: Self.slowFetch(Array(repeating: chunk, count: 20), requests: reqs))
+        let next = Data(repeating: 2, count: 4_800)
+        var requests = 0
+        let tts = OpenAISpeech(key: "k", sink: sink) { _ in
+            requests += 1
+            if requests == 1 { return stream }
+            return AsyncThrowingStream { $0.yield(next); $0.finish() }
+        }
+        if burst { sink.onFirst = { [weak tts] in tts?.stop() } }
         tts.speak("one long line")
         tts.speak("a second line that must never play")
+        audio.yield(burst ? chunk + chunk + chunk : chunk)
         await waitUntil { !sink.chunks.isEmpty }
-        tts.stop()
-        let played = sink.chunks.count
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(sink.chunks.count == played && played < 20)  // nothing more after stop
-        #expect(sink.flushes == 1)  // what was scheduled is dropped
-        #expect(reqs.value.count == 1)  // the queued line was never fetched
-        // It speaks again after a stop.
+        if !burst { tts.stop() }
+        audio.yield(chunk)
+        audio.finish()
         tts.speak("again")
-        await waitUntil { reqs.value.count == 2 }
-        #expect(reqs.value.count == 2)
+        await waitUntil { sink.chunks.last == next }
+        #expect(sink.chunks == [chunk, next] && sink.flushes == 1)
+        #expect(requests == 2)
         tts.stop()
     }
 
@@ -325,17 +318,17 @@ final class FakeSink: PCMSink {
         #expect(fallback.stops == 1 && fallback.spoken.isEmpty)
     }
 
-    @Test func cloudErrorsFallBackAndNeverShowTheKey() async {
+    @MainActor @Test func cloudErrorsFallBackAndNeverShowTheKey() async {
         let fallback = FakeSpeech()
-        let errors = Box<[String]>([])
+        var errors = [String]()
         let tts = OpenAISpeech(key: "sk-secret-999", sink: FakeSink(), fallback: fallback, fetch: { _ in
             AsyncThrowingStream { $0.finish(throwing: OpenAISpeech.FetchError.status(401)) }
         })
-        tts.onError = { errors.value.append($0) }
+        tts.onError = { errors.append($0) }
         tts.speak("hello")
         await waitUntil { !fallback.spoken.isEmpty }
         #expect(fallback.spoken == ["hello"])
-        #expect(errors.value.first?.contains("HTTP 401") == true)
-        #expect(!errors.value.joined().contains("sk-secret"))
+        #expect(errors.first?.contains("HTTP 401") == true)
+        #expect(!errors.joined().contains("sk-secret"))
     }
 }
