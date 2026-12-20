@@ -181,6 +181,15 @@ def test_secondary_display_with_negative_origin():
     assert m.to_shot(10, 10) is None  # main display point, not on this one
 
 
+def test_pixel_centers_round_to_the_same_tenth_as_swift():
+    # The Mac rounds the scaled Double halfway away from zero, including on a left display.
+    m = Mapping(128, 96, -32, -24, 64, 48)
+    assert m.to_global(64, 48) == (0.3, 0.3)
+    assert m.to_global(63, 47) == (-0.3, -0.3)
+    assert m.to_global(-10, 200) == (-31.8, 23.8)
+    assert RETINA.to_global(327.5, 21.5) == (387.5, 26.0)
+
+
 def test_mapping_from_frame():
     d = DisplayGeometry(7, 100, 50, 1000, 500, 2.0)
     f = Frame(b"", 500, 250, 0.0, display=d)

@@ -34,6 +34,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import MODIFIERS, format_combo, parse_combo
+from .act.mapping import Mapping, coordinates
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
@@ -663,31 +664,16 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
 
 
 def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, int] | None:
-    """Global Quartz point -> pixels of `frame`, or None when outside it.
-
-    A cropped frame (target-app capture) carries `region` [x, y, w, h] in
-    global points; a whole-display frame maps through its display's origin
-    and size from `session.create`.
-    """
-    if not (isinstance(gx, (int, float)) and isinstance(gy, (int, float)) and math.isfinite(gx) and math.isfinite(gy)):
-        return None
-    region = frame.meta.get("region")
-    if region is not None:
-        if not (isinstance(region, list) and len(region) == 4 and all(type(v) in (int, float) for v in region)):
-            return None
-        ox, oy, w_pt, h_pt = region
-    else:
-        d = displays.get(frame.meta.get("display"))
-        if not d:
-            return None
-        try:
-            ox, oy = float(d["origin"][0]), float(d["origin"][1])
-            w_pt, h_pt = float(d["width_pt"]), float(d["height_pt"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            return None
-    if not (w_pt > 0 and h_pt > 0 and all(math.isfinite(v) for v in (ox, oy, w_pt, h_pt))):
-        return None
-    lx, ly = gx - ox, gy - oy
-    if not (0 <= lx < w_pt and 0 <= ly < h_pt):
-        return None
-    return int(lx * frame.width / w_pt), int(ly * frame.height / h_pt)
+    """Use the app crop if supplied. Never fall back from a bad crop to the whole display."""
+    try:
+        if "region" in frame.meta:
+            bounds = frame.meta["region"]
+        else:
+            d = displays[frame.meta["display"]]
+            ox, oy = d["origin"]
+            bounds = [ox, oy, d["width_pt"], d["height_pt"]]
+        if isinstance(bounds, list) and len(bounds) == 4 and coordinates(gx, gy, *bounds):
+            return Mapping(frame.width, frame.height, *bounds).to_shot(gx, gy)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    return None

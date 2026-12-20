@@ -220,6 +220,19 @@ def test_point_maps_into_current_image_and_is_not_reused(monkeypatch):
     assert "User pointed at" not in seen[1]
 
 
+@pytest.mark.parametrize("bad", [True, "2", None, float("inf"), float("nan"), 10**500])
+def test_a_malformed_point_or_region_cannot_become_a_pixel(bad):
+    frame = Frame(b"", 200, 100, 0, meta=dict(display=1))
+    display = dict(origin=[0, 0], width_pt=200, height_pt=100)
+    for x, y in [(bad, 0), (0, bad)]:
+        assert instant.pointer_in_frame(x, y, frame, {1: display}) is None
+    for key, value in [("width_pt", bad), ("height_pt", bad), ("origin", [bad, 0])]:
+        assert instant.pointer_in_frame(0, 0, frame, {1: display | {key: value}}) is None
+    for region in [bad, [0, 0, 200, bad]]:
+        frame.meta["region"] = region
+        assert instant.pointer_in_frame(0, 0, frame, {1: display}) is None
+
+
 def test_point_uses_grid_and_malformed_crop_does_not_fall_back_to_the_display():
     frame = Frame(b"", 200, 100, 0, meta=dict(display=1, region=[0, 0, "bad", 100]))
     assert instant.pointer_in_frame(20, 40, frame, {1: dict(origin=[0, 0], width_pt=200, height_pt=100)}) is None

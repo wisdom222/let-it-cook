@@ -11,11 +11,24 @@ NSScreen space is the bottom-left one).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import copysign, modf
+from sys import float_info
 
-from ..types import DisplayGeometry, Frame
+from ..types import Frame
 
 
-@dataclass(frozen=True)
+def coordinates(*values) -> bool:
+    """JSON numbers representable as finite Quartz doubles, excluding booleans."""
+    return all(type(v) in (float, int) and abs(v) <= float_info.max for v in values)
+
+
+def _tenth(v: float) -> float:
+    # Match Swift's (v * 10).rounded() / 10, including ties on negative displays.
+    fraction, whole = modf(v * 10)
+    return (whole + copysign(1, fraction) if abs(fraction) >= 0.5 else whole) / 10
+
+
+@dataclass(frozen=True, slots=True)
 class Mapping:
     shot_w: int
     shot_h: int
@@ -27,7 +40,8 @@ class Mapping:
 
     @classmethod
     def for_frame(cls, frame: Frame) -> "Mapping":
-        d = frame.display or DisplayGeometry(0, 0.0, 0.0, float(frame.width), float(frame.height), 1.0)
+        if not (d := frame.display):
+            return cls(frame.width, frame.height, 0, 0, frame.width, frame.height)
         return cls(frame.width, frame.height, d.x, d.y, d.width_pt, d.height_pt, d.display_id)
 
     def to_global(self, x: float, y: float) -> tuple[float, float]:
@@ -35,7 +49,7 @@ class Mapping:
         y = min(max(y, 0), self.shot_h - 1)
         gx = self.origin_x + (x + 0.5) * self.width_pt / self.shot_w
         gy = self.origin_y + (y + 0.5) * self.height_pt / self.shot_h
-        return round(gx, 1), round(gy, 1)
+        return _tenth(gx), _tenth(gy)
 
     def to_shot(self, gx: float, gy: float) -> tuple[int, int] | None:
         """Global point -> screenshot pixel, or None if not on this display."""

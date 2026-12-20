@@ -19,6 +19,7 @@ from PIL import Image
 from websockets.exceptions import ConnectionClosed
 
 from .. import draw, instant
+from ..act.mapping import coordinates
 from ..app_notes import AppNotes
 from ..audio.local_speech import SHORT_AUDIO_S, LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -178,9 +179,7 @@ def _point(value):
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
-        return None
-    return {"x": float(x), "y": float(y)}
+    return {"x": float(x), "y": float(y)} if coordinates(x, y) else None
 
 
 def log(line: str) -> None:

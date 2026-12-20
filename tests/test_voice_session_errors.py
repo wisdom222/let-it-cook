@@ -331,6 +331,20 @@ def test_speech_binds_before_the_recognition_task_gets_cpu_time(session):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("value", [True, "1", 10**500, float("inf"), float("nan")])
+def test_invalid_mac_pointer_does_not_break_transcription(session, value):
+    session.transcribe = AsyncMock(return_value="What is this?")
+    session.start = AsyncMock()
+
+    async def run():
+        session.audio.extend(SPEECH)
+        await session.receive(json.dumps(dict(type="input.audio.end", data=dict(pointer=dict(x=value, y=1)))))
+        await session.transcription
+        assert session.start.await_args.kwargs["point"] is None
+
+    asyncio.run(run())
+
+
 def test_first_report_followed_by_a_switch_also_revokes_speech(session):
     session.start = AsyncMock()
 
