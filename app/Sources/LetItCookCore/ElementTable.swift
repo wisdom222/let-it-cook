@@ -52,12 +52,14 @@ public struct ElementEntry<Ref> {
     public var actionable: Bool
     public var snapshot: ElementSnapshot
     public var ref: Ref
+    public var window: Ref?
 
-    public init(info: AXElementInfo, actionable: Bool, snapshot: ElementSnapshot, ref: Ref) {
+    public init(info: AXElementInfo, actionable: Bool, snapshot: ElementSnapshot, ref: Ref, window: Ref? = nil) {
         self.info = info
         self.actionable = actionable
         self.snapshot = snapshot
         self.ref = ref
+        self.window = window
     }
 }
 
@@ -127,16 +129,32 @@ public struct ElementTableStore<Ref> {
     public func searchField(_ ref: WireCommand.ElementRef, button: ElementEntry<Ref>,
                             sameRef: (Ref, Ref) -> Bool) -> ElementEntry<Ref>? {
         guard let search = ref.search, latest == ref.table, search.table != ref.table,
-              button.info.role == "AXButton",
+              button.info.role == "AXButton", let window = button.window,
               let field = lookup(table: ref.table, n: search.current_field),
               field.info.role == "AXSearchField" || field.info.role == "AXTextField",
               field.info.value?.isEmpty == false else { return nil }
         for (n, row) in [(search.field, field), (search.button, button)] {
             guard let original = lookup(table: search.table, n: n),
+                  let then = original.window, let now = row.window, sameRef(then, window), sameRef(now, window),
                   original.info.inexact != true, row.info.inexact != true,
                   original.snapshot == row.snapshot, sameRef(original.ref, row.ref) else { return nil }
         }
         return field
+    }
+
+    /// A same-sized replacement window can expose identical labels, values and coordinates.
+    /// Only attest to rows from the original Mac window with both original controls still present.
+    public func followsSearch(_ ref: WireCommand.ElementRef, in rows: [ElementEntry<Ref>], sameRef: (Ref, Ref) -> Bool) -> Bool {
+        guard let search = ref.search, let field = lookup(table: ref.table, n: search.current_field),
+              let button = lookup(table: ref.table, n: ref.n), let window = field.window, let other = button.window,
+              sameRef(window, other) else { return false }
+        var hasField = false, hasButton = false
+        for row in rows {
+            guard let source = row.window, sameRef(source, window) else { return false }
+            if row.info.role == field.info.role && sameRef(row.ref, field.ref) { hasField = true }
+            if row.info.role == button.info.role && sameRef(row.ref, button.ref) { hasButton = true }
+        }
+        return hasField && hasButton
     }
 
     public mutating func removeAll() { tables.removeAll() }

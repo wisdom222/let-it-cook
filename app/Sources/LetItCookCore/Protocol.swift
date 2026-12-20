@@ -347,6 +347,7 @@ public struct AXElements: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]?
     public var truncated: Bool?
     public var unchanged: Bool?
+    public var after_search: String?
     public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil) {
         self.table = table
         frame_seq = frameSeq
@@ -722,6 +723,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
 
     /// Older services send just the lifecycle state. A question ends the run but still needs a reply.
     public var runState: String {
+        if state == "stopped", outcome == "unverified" { return "unverified" }
         guard state == "done", let outcome, outcome != "completed" else { return state }
         return outcome == "needs_input" ? outcome : "stopped"
     }

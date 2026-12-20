@@ -429,23 +429,26 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
 
         last_table: list = [None, None]
 
-        async def send_table(frame_seq):
+        typed_in = submitted = None
+
+        async def send_table(frame_seq, els, search):
             await asyncio.sleep(args.ax_ms / 1000)
-            els = fx.elements()
             if els == last_table[1]:
                 await event("ax.elements", table=last_table[0], frame_seq=frame_seq, frame=[W, H], unchanged=True)
                 return
             last_table[:] = [f"e{frame_seq}", els]
-            await event("ax.elements", table=last_table[0], frame_seq=frame_seq, frame=[W, H], elements=els)
+            proof = {"after_search": search} if search else {}
+            await event("ax.elements", table=last_table[0], frame_seq=frame_seq, frame=[W, H], elements=els, **proof)
 
         async def frame(changed):
             nonlocal seq
             seq += 1
+            frame_seq, rows, search = seq, fx.elements(), submitted
             captured = time.monotonic() - t0
-            await ws.send(HEADER.pack(1, captured, seq) + fx.render())
+            await ws.send(HEADER.pack(1, captured, frame_seq) + fx.render())
             await event(
                 "media.frame.meta",
-                seq=seq,
+                seq=frame_seq,
                 width=W,
                 height=H,
                 display=1,
@@ -453,7 +456,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                 changed_rect=changed,
                 captured=captured,
             )
-            spawn(send_table(seq))
+            spawn(send_table(frame_seq, rows, search))
 
         background: set[asyncio.Task] = set()
 
@@ -560,6 +563,15 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                         for c in data["cmds"]:
                             await asyncio.sleep(args.exec_ms / 1000)
                             verb = c["line"].split()[0]
+                            ref = c.get("element", {})
+                            if verb == "type" and ref.get("n") == 1:
+                                typed_in, submitted = ref["table"], None
+                            if ref.get("search"):
+                                # This fixture has a single window and two permanent controls.
+                                assert c["line"] == "press #2" and ref["n"] == 2 and fx.query
+                                assert ref["table"] == last_table[0] != typed_in
+                                assert ref["search"] == dict(table=typed_in, field=1, button=2, current_field=1)
+                                submitted = c["cmd_id"]
                             if verb == "open":
                                 # The simulated Mac has no app or folder by any name, as
                                 # the real client answers for one it cannot find.

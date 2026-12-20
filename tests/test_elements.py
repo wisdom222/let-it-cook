@@ -39,6 +39,17 @@ def table(*els, **kw):
     return parse_table(payload(*els, **kw))
 
 
+def test_search_evidence_expires_with_its_frame():
+    store = ElementStore()
+    store.receive(dict(payload(FIELD, SEARCH, RESULT), after_search="cmd1"))
+    assert store.latest.after_search == "cmd1"
+    store.receive(dict(table="t1", frame_seq=18, frame=[W, H], unchanged=True, after_search="cmd2"))
+    assert store.latest.frame_seq == 18 and store.latest.after_search is None
+    for invalid in (False, "", "x" * 129, ["cmd1"]):
+        with pytest.raises(ValueError):
+            store.receive(dict(payload(FIELD, SEARCH), after_search=invalid))
+
+
 def test_overlapping_controls_use_half_open_edges_and_stable_numbers():
     rows = [dict(SEARCH, n=7), SEARCH, dict(SEARCH, n=9, w=18), dict(SEARCH, n=1, role="AXStaticText", w=5)]
     for ordered in (rows, rows[::-1]):

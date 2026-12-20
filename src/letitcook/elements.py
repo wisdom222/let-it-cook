@@ -100,6 +100,7 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    after_search: str | None = None
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -229,7 +230,10 @@ def parse_table(data: dict) -> ElementTable:
             el["layer"] = e["layer"]
         out[n] = el
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    source = data.get("after_search")
+    if source is not None and (not isinstance(source, str) or not 1 <= len(source) <= 128):
+        raise ValueError("invalid search command id")
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, after_search=source)
 
 
 class ElementStore:
@@ -263,6 +267,7 @@ class ElementStore:
                 and frame == [t.width, t.height]
             ):
                 t.frame_seq = seq
+                t.after_search = None  # A heartbeat cannot turn an earlier result into new evidence.
                 self._changed.set()
             return
         self.put(parse_table(data))

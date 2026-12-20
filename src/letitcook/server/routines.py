@@ -7,6 +7,7 @@ from ..clock import ActionTiming
 from ..instant import visible_control
 from ..tasks.routines import Routine
 from .dispatch import recoverable
+from .search import verify_search
 
 
 def _key(name: str) -> str:
@@ -108,6 +109,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
                 if not button or not visible_control(button.args["element"], table):
                     break
                 search = table, (cmd.args["el"], button.args["el"])
+                brain.executor.instant_target = session.instant_target()
             if index > 1 and not brain.cfg.dry_run and routine.steps[index - 2].action == "type":
                 prior = routine.steps[index - 2].resolve(table, routine.request)
                 if (
@@ -115,12 +117,12 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
                     or not visible_control(prior.args["element"], table)
                     or prior.args["element"].get("value") != prior.args["text"]
                 ):
-                    break
+                    return RunResult("stopped", "The field changed. Nothing was submitted.")
                 if search:
                     original, controls = search
                     brain.executor.search = original.search_ref(controls, table, (prior.args["el"], cmd.args["el"]))
                     if not brain.executor.search:
-                        break
+                        return RunResult("stopped", "The controls changed. Nothing was submitted.")
         brain.table = table
         now = brain.clock.now()
         timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
@@ -139,14 +141,17 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
         if index < len(routine.steps) and not brain.cfg.dry_run:
             if strict and step.action == "type":
                 if await session.after_typing(brain, table, frame) is None:
-                    break
+                    return RunResult("stopped", "The field was not verified. Nothing was submitted.")
                 continue
             if not await brain.ring.wait_for(
                 brain.shows_result, brain.cfg.app_response_timeout_s, newest=True, metadata=True
             ):
                 return RunResult("stopped", "No new screen after the last action. Check the app before running again.")
     else:
-        return RunResult("done", "Routine finished", commands=len(routine.steps), timings=brain.timings)
+        summary = "Routine finished"
+        if search and routine.search and not brain.cfg.dry_run:
+            summary = await verify_search(brain, search[0])
+        return RunResult("done", summary, commands=len(routine.steps), timings=brain.timings)
 
     # Count fully acknowledged steps, never dispatcher attempts or timing records.
     label = f" Next target (untrusted app text): {step.role} {step.label!r}." if step.label else ""

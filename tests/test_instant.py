@@ -726,10 +726,10 @@ def test_a_scroll_ack_alone_never_verifies_motion_or_enables_a_repeat(monkeypatc
                 await scroll_frame(ws, **meta)
             await asyncio.wait_for(s.job, 1)
             task = s.describe(s.tasks.list()[-1])
-            assert task["state"] == "stopped" and task["outcome"] != "completed"
+            assert task["state"] == "stopped" and task["outcome"] == "unverified"
             assert s.last_scroll is None and len(s.acted) == 1
             assert "scroll" in task["notes"][-1].lower() and "did not run" not in task["notes"][-1]
-            assert (await until(ws, "error", code="instant"))["message"] == task["notes"][-1]
+            assert (await until(ws, "error", code="unverified"))["message"] == task["notes"][-1]
             assert not s.ring._waiters and not s.pending
 
     asyncio.run(run())
@@ -782,7 +782,7 @@ def test_a_valid_scroll_frame_can_beat_the_ack_and_an_unverified_repeat_clears_i
             await scroll_frame(ws, 20, "green")
             await asyncio.wait_for(s.job, 1)
             assert not s.last_scroll and len(s.acted) == 2
-            assert "scroll" in (await until(ws, "error", code="instant"))["message"].lower()
+            assert "scroll" in (await until(ws, "error", code="unverified"))["message"].lower()
 
     asyncio.run(run())
 

@@ -53,6 +53,7 @@ from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
+from .search import verify_search
 from .recall import Recall, is_repeat, is_subject, memory_question, proposed_name
 
 HEADER = struct.Struct(">BdI")
@@ -314,6 +315,7 @@ class Session:
         self.current = None
         self.stopping = False
         self.stopped = _TaskFlags(self.tasks)
+        self.unverified = _TaskFlags(self.tasks)
         self.asked = _TaskFlags(self.tasks)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
@@ -1043,6 +1045,7 @@ class Session:
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)
+                    self.unverified.discard(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
                     else:
@@ -1072,7 +1075,7 @@ class Session:
     def _task_version(self, key, status):
         origin = "user" if key in self.user_tasks else "model"
         if key in self.stopped:
-            return "stopped", origin, "stopped"
+            return "stopped", origin, "unverified" if key in self.unverified else "stopped"
         if status == "done":
             return status, origin, "needs_input" if key in self.asked else "completed"
         return status, origin, None
@@ -1374,7 +1377,9 @@ class Session:
             if self._interrupted or not recent or not is_subject(recent[-1]) or mode != self.mode:
                 await self.emit("error", code="instant", message="Please say the full request to repeat it.")
                 return
-        if not routine_only:
+        # A reviewed run and a bound two-step search never hand off to a planner.
+        local_plan = routine_only or bool(routine and routine.search and mode != "dry-run")
+        if not local_plan:
             self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1406,7 +1411,7 @@ class Session:
             b.pointed = locate
         self._turn_until = self._memory_until = math.inf
         self._skip_history = not (self.memory or b.cfg.guide)
-        self.job = asyncio.create_task(self.plan(b, t, routine, routine_only))
+        self.job = asyncio.create_task(self.plan(b, t, routine, local_plan))
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1480,6 +1485,7 @@ class Session:
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, **details)
         self.stopped.discard(t.id)
+        self.unverified.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
         return t
@@ -1506,13 +1512,16 @@ class Session:
             code, message, status = "timeout", "Task exceeded its time limit", "timeout"
         elif isinstance(exc, AgentActing):
             code, message, status = acting_code(exc), str(exc), "stopped"
+        elif isinstance(exc, instant.Unverified):
+            code, message, status = "unverified", str(exc), "unverified"
+            self.unverified.add(t.id)
         elif isinstance(exc, instant.InstantError):
             code, message, status = "instant", str(exc), "stopped"
         else:
             code, message, status = "task", f"Task failed: {error_text(exc)}"[:300], "error"
         self.stopped.add(t.id)
         self.tasks.note(message, t.id)
-        if status != "stopped":
+        if status not in ("stopped", "unverified"):
             log(f"task {t.id} {status}: {message}")
         await self.emit("error", code=code, message=message)
         return status
@@ -1561,6 +1570,8 @@ class Session:
             else:
                 message = delivery_warning(b) or failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
+                if result.status == "unverified":
+                    self.unverified.add(t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
@@ -1672,14 +1683,14 @@ class Session:
                         or brain._stopping()
                         or brain.executor.instant_target != self.instant_target()
                     ):
-                        raise instant.InstantError("Scroll sent. The shared view changed before it could be checked.")
+                        raise instant.Unverified("Scroll sent. The shared view changed before it could be checked.")
                     seq = hit.seq
                     if scroll_changed(base, hit, cmd.args["x"], cmd.args["y"]):
                         return
         latest = self.ring.newest()
         if not latest or not brain.shows_result(latest):
-            raise instant.InstantError("Scroll sent. No new screen frame arrived to verify it.")
-        raise instant.InstantError("Scroll sent. No movement verified here. Point at the area to scroll.")
+            raise instant.Unverified("Scroll sent. No new screen frame arrived to verify it.")
+        raise instant.Unverified("Scroll sent. No movement verified here. Point at the area to scroll.")
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None, target=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
@@ -1691,6 +1702,7 @@ class Session:
         targeted = (
             point
             or intent.gesture
+            or len(intent.controls) == 2
             or (self.mode == "drive" and intent.kind not in ("open", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
@@ -1750,6 +1762,7 @@ class Session:
                 cmd = b._last_mutating_cmd
                 if cmd and cmd.verb == "scroll" and not b.cfg.dry_run and not b._stopping():
                     await self.verify_scroll(b, frame, cmd)
+                summary = None
                 if (
                     len(intent.controls) == 2
                     and b.timings
@@ -1770,11 +1783,16 @@ class Session:
                         b.executor.search = ref
                     lines.append(f"press #{same.controls[1]}")
                     await b.raw(lines[-1:])
+                    if not b.cfg.dry_run and not b._stopping() and b._last_mutating_cmd.verb == "el_press":
+                        summary = await verify_search(b, table)
             failed = next(
                 (m.extra for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"), None
             )
             skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
-            self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
+            if len(intent.controls) == 2:
+                self.tasks.note(summary or ("Search simulated" if b.cfg.dry_run else "Search interrupted"), t.id)
+            else:
+                self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
             if failed or skipped or len(b.timings) < len(lines) or b._stopping():
                 self.stopped.add(t.id)
                 why = "stopped"

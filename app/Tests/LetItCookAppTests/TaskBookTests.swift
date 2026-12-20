@@ -7,6 +7,22 @@ private func step(_ id: String, _ line: String) -> Step {
     Step(id: id, line: line, text: line, status: .done)
 }
 
+@Test func aSubmittedSearchNeedsEvidenceBeforeHistoryCanRecommendIt() throws {
+    let json = #"{"task_id":42,"title":"搜索天气","origin":"user","state":"stopped","outcome":"unverified","notes":["已提交，结果未确认。"]}"#
+    var event = try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8))
+    let plan = #"{"request":"搜索天气","target":"FixtureApp","steps":[{"action":"type","label":"搜索","role":"AXTextField","word":2},{"action":"press","label":"搜索","role":"AXButton"}]}"#
+    event.routine = try JSONDecoder().decode(RoutinePlan.self, from: Data(plan.utf8))
+    var tasks: [TaskRecord] = []
+    TaskBook.update(event, session: "a", mode: "background", in: &tasks)
+    #expect(!tasks[0].landed && tasks[0].ended != nil && tasks[0].summary == "Unconfirmed")
+    #expect(tasks[0].routine == nil && TaskBook.reviewedPlan(event, target: "FixtureApp", mode: .background) == nil)
+    #expect(CompanionNotice.error(code: "unverified", message: tasks[0].notes[0]).short == "已提交，结果未确认。")
+    event.state = "active"
+    event.outcome = nil
+    TaskBook.update(event, session: "a", mode: "background", in: &tasks)
+    #expect(tasks[0].status == .active && tasks[0].ended == nil)
+}
+
 @Test func questionsEndTheRunWithoutMarkingTheRequestComplete() throws {
     let json = #"{"task_id":4503599627370495,"title":"Plan a trip","state":"done","outcome":"needs_input","notes":["Which city?"]}"#
     var event = try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8))

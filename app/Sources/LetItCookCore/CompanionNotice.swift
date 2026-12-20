@@ -53,7 +53,7 @@ public struct CompanionNotice: Equatable, Sendable {
         case "max_turns":
             short = "Ran out of steps before finishing"
         case "unverified":
-            short = "Done, but I could not confirm it"
+            short = "Could not confirm the result"
         case "instant":
             short = "That command did not run"
         case "insert":

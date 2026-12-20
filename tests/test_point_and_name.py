@@ -408,7 +408,7 @@ def test_typed_search_only_submits_exact_fresh_value(tmp_path, monkeypatch, valu
 
     async def check():
         async with app(tmp_path, monkeypatch, mode="background") as sim:
-            sim.after = lambda c: c.frame(dict(FIELD, value=value), dict(SEARCH, enabled=enabled))
+            sim.after = lambda c: c.typed(dict(FIELD, value=value), dict(SEARCH, enabled=enabled))
             result = await sim.ask("Type Jev into the search field, then press the Search button.")
             assert sim.lines == ['type #1 "Jev"'] + (["press #2"] if run else [])
             assert not sim.data("confirm.request")
@@ -541,7 +541,7 @@ def test_spoken_search_shows_exact_term_before_typing(tmp_path, monkeypatch, spo
         async with app(tmp_path, monkeypatch, mode="background") as sim:
             field, button = dict(FIELD, placeholder=label), dict(SEARCH, title=label)
             sim.frame(field, button)
-            sim.after = lambda c: c.frame(dict(field, value=term), button)
+            sim.after = lambda c: c.typed(dict(field, value=term), button)
             sim.session.cfg.stt = "fake:" + spoken
             await sim.session.listen(VOICE)
             assert sim.data("confirm.request")[0]["summary"] == f"Search for “{term}”"
@@ -571,7 +571,7 @@ def test_search_correction_requires_a_fresh_approval_and_unchanged_controls(
             s.cfg.stt = "fake:" + spoken
             field, button = dict(FIELD, placeholder=label), dict(SEARCH, title=label)
             sim.frame(field, button)
-            sim.after = lambda c: c.frame(dict(field, value=new), button)
+            sim.after = lambda c: c.typed(dict(field, value=new), button)
             sim.approve = None
             s.transcription = asyncio.create_task(s.listen(VOICE))
             await sim.blocked.wait()
@@ -740,7 +740,7 @@ def test_spoken_approval_stays_with_the_current_mode_and_app(tmp_path, monkeypat
             planner = FakeProvider(script=['done "checked"\n'])
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
             monkeypatch.setattr(s.cfg, "provider", "ollama:local")
-            sim.after = lambda c: c.frame(dict(FIELD, value="jv"), SEARCH)
+            sim.after = lambda c: c.typed(dict(FIELD, value="jv"), SEARCH)
             s.transcription = asyncio.create_task(s.listen(VOICE))
             async with asyncio.timeout(2):
                 await sim.blocked.wait()
@@ -786,7 +786,7 @@ def test_spoken_search_respects_confirmation_setting(tmp_path, monkeypatch):
         async with app(tmp_path, monkeypatch, mode="background") as sim:
             sim.session.confirmations = False
             sim.session.cfg.stt = "fake:" + SPOKEN_SEARCH
-            sim.after = lambda c: c.frame(dict(FIELD, value="jv"), SEARCH)
+            sim.after = lambda c: c.typed(dict(FIELD, value="jv"), SEARCH)
             await sim.session.listen(VOICE)
             await sim.session.job
             assert sim.lines == ['type #1 "jv"', "press #2"] and not sim.data("confirm.request")
@@ -1015,6 +1015,7 @@ def test_search_binds_both_controls_through_submission(tmp_path, monkeypatch, sa
         sim.frame(field, button)
         if change == "crop":
             sim.session.ring.newest().meta["region"] = [100, 0, 128, 96]
+        return lambda client: client.results(field, button)
 
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as sim:

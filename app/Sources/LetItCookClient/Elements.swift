@@ -79,9 +79,9 @@ public enum ElementReader {
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, entries, incomplete) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000) { node, info, control, f in
+        let (_, entries, incomplete) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000) { node, info, control, f, window in
             let snap = control.snapshot(f, pid: node.pid)
-            return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
+            return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node, window: window)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
         return (numbered, cut || incomplete)

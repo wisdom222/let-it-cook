@@ -27,7 +27,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     /// session, so the raw task id is not unique. Nil in older records.
     var run: String?
     var title: String
-    var state: String  // active | queued | done | needs_input | stopped
+    var state: String  // active | queued | done | needs_input | stopped | unverified
     var started: Date
     var ended: Date?
     var mode: String
@@ -46,7 +46,13 @@ struct TaskRecord: Identifiable, Codable, Equatable {
         default: .failed
         }
     }
-    var summary: String { state == "needs_input" ? "Needs input" : formatDuration(duration) }
+    var summary: String {
+        switch state {
+        case "needs_input": "Needs input"
+        case "unverified": "Unconfirmed"
+        default: formatDuration(duration)
+        }
+    }
     static let privateTitle = "Private request"
     var canReplay: Bool { title != Self.privateTitle && !title.isEmpty }
 

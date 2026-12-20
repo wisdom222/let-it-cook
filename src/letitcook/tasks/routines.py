@@ -125,6 +125,19 @@ class Routine:
     target: str
     steps: tuple[Step, ...]
 
+    @property
+    def search(self) -> bool:
+        if len(self.steps) != 2:
+            return False
+        field, button = self.steps
+        return (
+            field.action == "type"
+            and button.action == "press"
+            and button.role == "AXButton"
+            and field.label == button.label
+            and field.label.casefold() in ("search", "搜索", "搜尋")
+        )
+
     def payload(self) -> dict:
         return dict(request=self.request, target=self.target, steps=[step.payload() for step in self.steps])
 

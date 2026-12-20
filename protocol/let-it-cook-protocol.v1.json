@@ -432,7 +432,8 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "after_search": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Command id for a pending search only while both AX controls and the source window match. A full table only. Never includes native handles."}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
@@ -569,7 +570,7 @@
       "properties": {
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
-        "outcome": {"enum": ["completed", "stopped", "needs_input", null], "description": "A done run may need an answer to the question in its last note. Active and queued runs have no outcome."},
+        "outcome": {"enum": ["completed", "stopped", "unverified", "needs_input", null], "description": "A done run may need an answer to its last question. A stopped run can have an unverified effect. Active and queued runs have no outcome."},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},

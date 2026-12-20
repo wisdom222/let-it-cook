@@ -233,6 +233,20 @@ Across the 64 mutually successful pairs, pooled end-of-speech to completion p50 
 
 SenseVoice returned “jv” 14 times. A further clip had just “j” and one lost the verb “type”. A later change stops a damaged two-step search prefix and lets users edit a recognized term before submission in Private mode. A Swift-to-Python loopback trial with Samantha at 155 words per minute reproduced “jv” and simulated proposing “Jev”, reviewing it again and approving. Only the corrected term went to the synthetic field. Human edits do not count as recognition successes.
 
+### Checking a submitted search
+
+On one Mac we replayed the same saved English search through each Python service with synthetic 480 × 320 frames, Accessibility tables and acknowledgements. Each build ran 48 repetitions of 12 cases in Private Background. The harness used a local test decider, no planner or tokens, and a 55 ms response limit. Only the new build consumes the simulated window check. A delayed result appeared after 14 ms.
+
+| Service | Unsupported completions in 432 negative cases | Wrong terms submitted | Immediate result p50 / p95 ms | Delayed result p50 / p95 ms |
+|---|---:|---:|---:|---:|
+| [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) | 432 | 48 | 0.96 / 1.25 | 0.96 / 1.35 |
+| [Let it Cook 15bd367](https://github.com/wisdom222/let-it-cook/commit/15bd367) | 432 | 48 | 0.70 / 0.89 | 0.70 / 1.01 |
+| With result checks | 0 | 0 | 2.68 / 4.18 | 19.35 / 21.89 |
+
+Both earlier builds returned before the delayed result. All three reported completion on the 144 positive cases including explicit empty results. With checks, 96 wrong-field or failed searches stopped and 336 missing, stale, unchanged, unrelated, wrong-term or replacement-window results remained unconfirmed. Missing frames took 59.7 / 61.0 ms with the short test limit. The default limit is 1.5 s. The three runs used 7.37 / 7.37 / 7.17 MB of supplied JPEGs, peak process memory of 47.4 / 46.7 / 47.7 MiB and median CPU time per request of 0.87 / 0.62 / 2.81 ms. In separate continuous batches of 640 immediate successes per build, the new median was 0.77–1.06 ms. These are service measurements including harness work.
+
+A second test used real Accessibility reads, writes and presses in transparent AppKit test windows over the Swift client’s local connection. It supplied gray frames and used a 150 ms test limit. Across 297 direct, reviewed and saved requests in English and both Chinese scripts, 81 results were confirmed, 54 requests stopped and 162 remained unconfirmed. All 270 presses occurred once. Immediate results took 21.9 / 39.2 ms including the fixture’s response. The test covers neither live screen capture nor recognition in arbitrary apps. A result rendered only as pixels or with an unfamiliar heading can remain unconfirmed.
+
 ### A search in a real macOS window
 
 On the same Mac, a development harness linked the debug client to the local service and the project's FixtureApp. It supplied one 24 kHz clip of Samantha at 155 words per minute saying “Type maple into the search field, then press the Search button.” The bundled Python 3.13.18 runtime used warm SenseVoice Small. The harness approved only the expected term, denied planner calls and read back the field and result through Accessibility. Four blocks of 12 runs alternated the two builds in A–B–B–A order, clearing the field between runs. Both used Private mode and a 4 fps stream.

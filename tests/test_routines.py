@@ -66,10 +66,21 @@ class App:
         self.session.clock.t0_mono -= 0.05
         self.session.media(HEADER.pack(1, float(seq), seq) + jpeg(color=color))
         self.session.ring.newest().meta.update(captured=float(seq), meta_received=True)
-        self.session.elements.put(table(*elements, seq=seq))
+        current = table(*elements, seq=seq)
+        if self.commands and self.commands[-1].get("element", {}).get("search"):
+            current.after_search = self.commands[-1]["cmd_id"]
+        self.session.elements.put(current)
 
     def data(self, kind):
         return [e["data"] for e in self.events if e["type"] == kind]
+
+    def typed(self, field, button):
+        self.frame(field, button)
+        return lambda client: client.results(field, button)
+
+    def results(self, field, button):
+        heading = dict(n=10, role="AXStaticText", x=4, y=40, w=110, h=16, value="Results for " + field["value"])
+        self.frame(field, button, heading)
 
     @property
     def lines(self):
@@ -261,6 +272,7 @@ def test_search_checks_when_the_updated_table_was_captured(tmp_path, monkeypatch
                 app.session.ring.newest().meta["captured"] = 0.5 if arrives == "during" else 0.4
                 if arrives == "fresh":
                     asyncio.get_running_loop().call_soon(app.frame, dict(FIELD, value="Jev"), dict(BUTTON, n=5))
+                    return lambda c: c.results(dict(FIELD, value="Jev"), dict(BUTTON, n=5))
 
             client.after = response
             if path == "instant":
@@ -473,6 +485,7 @@ def test_private_app_fixture_search_and_result_after_a_clean_approved_run(tmp_pa
         async with app(tmp_path, monkeypatch, mode="background") as client:
             await client.register()
             result = []
+            client.frame(FIELD, dict(BUTTON, x=30))
 
             def fixture(app):
                 # An in-memory stand-in for FixtureApp's search field and button.
@@ -482,6 +495,7 @@ def test_private_app_fixture_search_and_result_after_a_clean_approved_run(tmp_pa
                 def submit(app):
                     assert app.lines[-1] == "press #7"
                     result.append(f"Results for {query}")
+                    app.results(dict(FIELD, value=query), dict(BUTTON, n=7, x=30))
 
                 return submit
 
@@ -547,7 +561,7 @@ def test_reviewed_plan_is_consumed_once_and_rechecks_field(tmp_path, monkeypatch
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             await client.register()
-            client.after = lambda sim: sim.frame(dict(FIELD, value=value), BUTTON)
+            client.after = lambda sim: sim.typed(dict(FIELD, value=value), BUTTON)
             result = await client.ask(routine_only=True)
             assert (result["state"] == "done") == success
             assert result["origin"] == "model" and "routine" not in result
@@ -583,7 +597,7 @@ def test_reviewed_search_uses_only_this_runs_term_and_current_controls(tmp_path,
             field, button = dict(FIELD, placeholder=label), dict(BUTTON, title=label)
             await client.register(plan)
             client.frame(field, button)
-            client.after = lambda sim: sim.frame(dict(field, value=term, n=4), dict(button, n=5))
+            client.after = lambda sim: sim.typed(dict(field, value=term, n=4), dict(button, n=5))
             result = await client.ask(routine_only=True)
             assert result["state"] == "done" and result["origin"] == "model"
             assert client.lines == [f'type #1 "{term}"', "press #5"]

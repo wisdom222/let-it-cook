@@ -55,7 +55,7 @@ import Testing
 
     func entry(_ role: String, _ x: Int, _ y: Int, actionable: Bool, enabled: Bool = true, ref: Int) -> ElementEntry<Int> {
         ElementEntry(info: AXElementInfo(role: role, title: "t\(ref)", x: x, y: y, w: 10, h: 10), actionable: actionable,
-                     snapshot: snap(role, name: "t\(ref)", enabled: enabled), ref: ref)
+                     snapshot: snap(role, name: "t\(ref)", enabled: enabled), ref: ref, window: 42)
     }
 
     @Test func tableListsActionableFirstInReadingOrderAndCaps() {
@@ -138,6 +138,9 @@ import Testing
             copy = current
             copy[i].info.inexact = true
             #expect(check(copy) == nil)
+            copy = current
+            copy[i].window = 99
+            #expect(check(copy) == nil)
         }
         var empty = current
         empty[1].info.value = nil
@@ -160,6 +163,32 @@ import Testing
             ref.search = .init(table: original, field: 1, button: 2, current_field: 1)
             #expect(store.searchField(ref, button: rows[1], sameRef: ==) == nil)
         }
+    }
+
+    @Test func aSearchReceiptRequiresBothControlsAndTheSameWindow() {
+        var rows = ElementOrdering.numbered([
+            entry("AXTextField", 0, 0, actionable: true, ref: 1),
+            entry("AXButton", 80, 0, actionable: true, ref: 2)
+        ]).0
+        var store = ElementTableStore<Int>(capacity: 1)
+        var ref = WireCommand.ElementRef(table: store.add(rows), n: 2)
+        ref.search = .init(table: "e0", field: 1, button: 2, current_field: 1)
+        rows.append(entry("AXStaticText", 0, 40, actionable: false, ref: 3))
+        #expect(store.followsSearch(ref, in: rows.reversed(), sameRef: ==))
+        for i in rows.indices {
+            var other = rows
+            other[i].window = nil
+            #expect(!store.followsSearch(ref, in: other, sameRef: ==))
+            other[i].window = 43
+            #expect(!store.followsSearch(ref, in: other, sameRef: ==))
+            if i < 2 {
+                other = rows
+                other[i].ref += 10
+                #expect(!store.followsSearch(ref, in: other, sameRef: ==))
+            }
+        }
+        _ = store.add(rows)
+        #expect(!store.followsSearch(ref, in: rows, sameRef: ==))
     }
 
     @Test func layerWinsAndEqualKeysKeepTreeOrderEvenAtTheLimit() {

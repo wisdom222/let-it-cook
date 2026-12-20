@@ -156,6 +156,7 @@ public final class ClientSession {
             history = FrameHistory(staleMs: config.staleMs)
             clearPendingInput()
             tables.removeAll()
+            submittedSearch = nil
             pendingElements = nil
             lastFocus = nil
             lastFocusAfter = nil
@@ -1004,6 +1005,7 @@ public final class ClientSession {
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
+    var submittedSearch: (id: String, ref: WireCommand.ElementRef)?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
@@ -1049,13 +1051,18 @@ public final class ClientSession {
         guard connection.isOpen, !stopped, mapping == latest, acceptsFrame(seq), history.contains(seq) else { return }
         defer { if seq == lastFrameSeq { sendFirstText() } }
         let size = [mapping.shotW, mapping.shotH]
+        if let search = submittedSearch, !tables.followsSearch(search.ref, in: entries, sameRef: { CFEqual($0.element, $1.element) }) {
+            submittedSearch = nil
+        }
         if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
             send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
         let id = tables.add(entries, truncated: truncated)
-        send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
-                                              truncated: truncated ? true : nil))
+        var data = AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
+                              truncated: truncated ? true : nil)
+        data.after_search = submittedSearch?.id
+        send(EventType.axElements, data)
     }
 
     /// The frontmost app name the brain may see (it goes into the planner's
@@ -1288,6 +1295,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "stopped" || t.state == "done" { submittedSearch = nil }
                 if t.runState == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
@@ -1564,6 +1572,7 @@ public final class ClientSession {
     func pump() {
         guard inFlight == nil, !queue.isEmpty, onDesktop else { return }
         let cmd = queue.removeFirst()
+        submittedSearch = nil
         inFlight = cmd
         busy = true
         let ticket = generation
@@ -1613,6 +1622,7 @@ public final class ClientSession {
                 finish(cmd, .staleTarget)
                 return
             }
+            if field != nil { submittedSearch = (cmd.cmd_id, ref) }
             execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, bound: bound, entry: entry, field: field)
             return
         }

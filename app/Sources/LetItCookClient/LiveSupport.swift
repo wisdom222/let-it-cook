@@ -46,7 +46,7 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, rows, incomplete) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) { _, info, _, _ in info }
+        let (name, rows, incomplete) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) { _, info, _, _, _ in info }
         return (name, incomplete ? [] : rows)
     }
 
@@ -60,7 +60,7 @@ public enum AXSearch {
 
     /// Build either wire rows or actionable entries directly from the same AX read.
     static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
-                             row: (AXNode, AXElementInfo, ElementReader.Control, CGRect) -> Row) -> (String?, [Row], Bool) {
+                             row: (AXNode, AXElementInfo, ElementReader.Control, CGRect, AXNode?) -> Row) -> (String?, [Row], Bool) {
         guard let a, let m = mapping else { return (nil, [], false) }
         let pid = a.processIdentifier, root = AXNode.application(pid: pid)
         var out = [Row]()
@@ -72,14 +72,14 @@ public enum AXSearch {
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
-        // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        // Keep the window we already walked. Transient roots have no trusted window.
+        var stack: [(AXNode, String, String, String?, Bool, AXNode?)] = windows.map { ($0, "", "", nil, false, $0) }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true, nil) }
         var seen = 0, incomplete = false
-        while seen < maxNodes, out.count < limit, let (n, ancestor, dialog, inherited, isRoot) = stack.popLast() {
+        while seen < maxNodes, out.count < limit, let (n, ancestor, dialog, inherited, isRoot, window) = stack.popLast() {
             seen += 1
             // Children from a batched read bypass AXNode.children. A skipped
             // control makes exact matches in this table ambiguous.
@@ -111,14 +111,14 @@ public enum AXSearch {
                                              x: box.x, y: box.y, w: box.w, h: box.h,
                                              help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
                                              dialog: dialog.nilIfEmpty, layer: layer, inexact: control.inexact ? true : nil)
-                    out.append(row(n, info, control, f))
+                    out.append(row(n, info, control, f, window))
                 }
             }
             if !control.children.isEmpty {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: control.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                stack.append(contentsOf: control.children.reversed().map { ($0, childAncestor, childDialog, layer, false, window) })
             }
         }
         // A missing row can make two matching controls appear unambiguous.

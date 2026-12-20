@@ -147,6 +147,10 @@ class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
 
+class Unverified(InstantError):
+    """Delivered once. The view did not prove the requested effect."""
+
+
 class TargetChanged(InstantError):
     def __init__(self):
         super().__init__("Target changed. Please ask again.")
@@ -417,7 +421,15 @@ def named(text, table, *, typed="") -> Intent | None:
         return None
     if not fast_name_ok(label) or _TASKY.search(label) or _ZH_TASK.search(label):
         return None
+    if controls := named_controls(table, label, wanted, typed):
+        return Intent("element", text=value, table=table.table, controls=controls)
+    return None
 
+
+def named_controls(table, label, wanted, typed):
+    """Recheck uniqueness before and after submission, independent of row numbering."""
+    if table.truncated:
+        return None
     label = label.casefold()
     hits = {}
     for n, el in table.elements.items():
@@ -434,7 +446,7 @@ def named(text, table, *, typed="") -> Intent | None:
             return None
         hits[kind] = n
     if len(hits) == len(wanted):
-        return Intent("element", text=value, table=table.table, controls=tuple(hits[k] for k in wanted))
+        return tuple(hits[k] for k in wanted)
     return None
 
 
