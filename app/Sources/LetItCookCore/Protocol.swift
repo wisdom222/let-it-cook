@@ -444,6 +444,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_app: String?
     /// The bundle id of the app `frontmost_app` names, under the same rule.
     public var frontmost_bundle: String? = nil
+    /// Session-local Drive revision, never a process identifier.
+    public var front_revision: UInt32? = nil
     public var pointer: Point
     public var ax_focus: Focus?
     /// Why screen sharing is paused, and since when (session clock).
@@ -586,6 +588,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var image: Picture?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
+    /// Foreground revision the service matched this direct action against.
+    public var front_revision: UInt32?
     public var element: ElementRef?
     /// The line took the brain's fast safety path: act through AX only, and
     /// refuse with `ax_focus_failed` rather than click or type at the

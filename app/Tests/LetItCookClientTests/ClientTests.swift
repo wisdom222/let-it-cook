@@ -363,11 +363,40 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(poster.log.allSatisfy { $0.1 == .process(42) })
     }
 
-    @Test func wholeScreenDriveKeepsTypingIntoWhateverIsInFront() {
+    @Test func wholeScreenDriveTypesIntoTheCurrentApp() {
         let (e, poster) = privateDrive(front: { 999 })
         e.restrictClicksToTarget = false  // the whole screen is shared
         #expect(e.execute(.type(text: "hello"), mapping: nil).ok)
         #expect(poster.log.contains { $0.0.kind == .unicode })
+    }
+
+    @Test(arguments: ["press cmd+shift+t", "type \"" + String(repeating: "海", count: 100) + "\""])
+    func wholeScreenDriveStopsAtTheFirstChangeWithinOneAction(text: String) {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, poster: poster)
+        e.frontmostPID = { poster.log.isEmpty ? 101 : 102 }
+        let out = e.execute(line(text), mapping: nil)
+        #expect(!out.ok && out.via == "hid-events" && out.error == Executor.targetChanged)
+        #expect(e.held.isEmpty && poster.log.allSatisfy { $0.1 == .system })
+        if text.hasPrefix("press") {
+            #expect(poster.log.map(\.0.kind) == [.keyDown, .keyUp])
+            #expect(poster.log.allSatisfy { $0.0.key == "cmd" })
+        } else {
+            #expect(poster.log.map(\.0.kind) == [.unicode])
+        }
+        // Another line may deliberately target the newly activated app.
+        #expect(e.execute(.type(text: "ok"), mapping: nil).ok)
+    }
+
+    @Test(arguments: [nil, 102] as [pid_t?])
+    func wholeScreenDriveLosesTheForegroundBeforeTheFirstKey(next: pid_t?) {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, poster: poster)
+        e.frontmostPID = { 101 }
+        #expect(e.execute(.hold(key: "shift"), mapping: nil).ok)
+        e.frontmostPID = { next }
+        #expect(!e.execute(.type(text: "incomplete"), mapping: nil).ok)
+        #expect(e.held.isEmpty && poster.log.map(\.0.kind) == [.keyDown, .keyUp])
     }
 
     @Test func fastPathLineNeverFallsBackToAClickAtTheCentre() {

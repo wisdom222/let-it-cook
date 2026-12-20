@@ -838,6 +838,59 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("text", ["refresh", "press tab", 'type "test"', "click"])
+@pytest.mark.parametrize("when", ["before_start", "before_post", "changed_back", "bundle", "instance", "unchanged"])
+def test_direct_drive_stays_on_the_app_that_matched_the_request(monkeypatch, text, when):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            front = dict(frontmost_app="Safari", frontmost_bundle="com.apple.Safari", front_revision=4)
+
+            async def state(**changes):
+                await s.receive(json.dumps(dict(type="client.state", data=front | changes)))
+
+            await state()
+            label = s.label
+
+            async def at_post(value):
+                if value == "Working":
+                    if when in ("before_post", "changed_back"):
+                        await state(frontmost_app="Mail", frontmost_bundle="com.apple.mail")
+                    if when == "changed_back":
+                        await state()
+                    if when == "bundle":
+                        await state(frontmost_bundle="other.safari")
+                    if when == "instance":
+                        await state(front_revision=5)
+                    if when == "unchanged":
+                        await state(pointer=dict(x=101, y=54))
+                await label(value)
+
+            monkeypatch.setattr(s, "label", at_post)
+            await s.start(text, user=True, point=dict(x=110, y=60))
+            if when == "before_start":
+                await state(frontmost_app="Mail")
+            async with asyncio.timeout(1):
+                while True:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "computer.commands":
+                        assert when == "unchanged"
+                        cmd = event["data"]["cmds"][0]
+                        assert cmd.get("front_revision") == 4
+                        await ack(ws, cmd)
+                        break
+                    if event["type"] == "error":
+                        assert when != "unchanged"
+                        assert "changed" in event["data"]["message"]
+                        break
+                await s.job
+            assert len(s.acted) == (when == "unchanged") and not s.pending
+
+    asyncio.run(run())
+    assert not net.calls
+
+
 def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
     """Voice: synthesized PCM and a fake recognizer, never the microphone."""
     NoNetwork(monkeypatch)

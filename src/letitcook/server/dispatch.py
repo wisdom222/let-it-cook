@@ -218,7 +218,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
-        self.scroll_target = None  # direct scroll or repeat, including the original capture layout
+        self.instant_target = None  # app and capture layout that matched a direct request
         self.bound_table = self.search = None  # reviewed controls and direct named actions
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
@@ -294,10 +294,13 @@ class WireSink(Executor):
                 bound or table is None or checked is None or table.at(*point) != checked.at(*point)
             ):
                 return ExecResult(cmd, error="stale_target")
-        if stale(cmd, frame, latest, s.clock.now()) or (
-            self.scroll_target is not None and self.scroll_target != s.scroll_target()
-        ):
+        if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
+        if self.instant_target and cmd.verb != "release" and not self.releasing():
+            if self.instant_target != s.instant_target():
+                return ExecResult(cmd, error="stale_target")
+            if s.mode == "drive" and (revision := s.state.get("front_revision")) is not None:
+                item["front_revision"] = revision
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])

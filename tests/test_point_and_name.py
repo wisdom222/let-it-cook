@@ -498,7 +498,7 @@ def test_unclear_search_stops_before_planning(tmp_path, monkeypatch, phrase):
 
 
 @pytest.mark.parametrize("target", [None, "FixtureApp"])
-@pytest.mark.parametrize("change", ["app", "mode", "resumed", "allow"])
+@pytest.mark.parametrize("change", ["app", "bundle", "return", "mode", "resumed", "allow"])
 def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monkeypatch, target, change):
     from test_routines import app
 
@@ -523,8 +523,17 @@ def test_spoken_search_binds_approval_to_the_current_mode_and_app(tmp_path, monk
             async with asyncio.timeout(2):
                 await sim.blocked.wait()
                 assert not planner.calls and not sim.lines and not sim.data("task.updated")
-                if change == "app":
+                if change in ("app", "return"):
                     await sim.receive("client.state", held=[], frontmost_app="Notes", pointer=dict(x=5, y=6))
+                if change in ("bundle", "return"):
+                    bundle = "other.fixture" if change == "bundle" else None
+                    await sim.receive(
+                        "client.state",
+                        held=[],
+                        frontmost_app="FixtureApp",
+                        frontmost_bundle=bundle,
+                        pointer=dict(x=5, y=6),
+                    )
                 if change == "mode":
                     s.mode = "dry-run"
                 if change == "resumed":

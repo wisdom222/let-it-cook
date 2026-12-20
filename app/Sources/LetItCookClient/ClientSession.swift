@@ -191,6 +191,8 @@ public final class ClientSession {
     public var microphoneOpen: () -> Bool = { false }
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    private var lastFront: ProcessIdentity?
+    private var frontRevision: UInt32 = 0
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
@@ -571,8 +573,20 @@ public final class ClientSession {
     /// session started, or the user switches Space, try capture again. Each
     /// start() binds to the new process instance (pid + start time) from scratch.
     func watchTargetApp() {
-        guard config.captureMode == .app, let target = config.targetApp, appObservers.isEmpty else { return }
+        guard appObservers.isEmpty else { return }
         let ws = NSWorkspace.shared.notificationCenter
+        if config.mode == .drive || config.captureMode == .screen {
+            appObservers.append(ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+                guard let self, self.brainVerified, !self.stopped, self.framesHeld == nil else { return }
+                // Two queued activations may already have returned to the original app.
+                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    self.noteFront(app.processIdentifier)
+                }
+                self.publishState()
+            })
+        }
+        guard config.captureMode == .app, let target = config.targetApp else { return }
         let retry: (Notification) -> Void = { [weak self] note in
             guard let self, !self.stopped, self.connection.isOpen else { return }
             // A fast relaunch can beat the old stream's final callback.
@@ -585,7 +599,7 @@ public final class ClientSession {
             self.events.log("capture: retrying target app")
             self.startCapture()
         }
-        appObservers = [
+        appObservers += [
             ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
             ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
         ]
@@ -634,6 +648,7 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         stopSpeaking()
+        if capturer != nil { publishState() }
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil), lookup: !replay)
     }
 
@@ -738,6 +753,7 @@ public final class ClientSession {
 
     public func endAudio() {
         defer { clearPoint() }
+        if capturer != nil { publishState() }
         var data = [String: ClientState.Point]()
         if let pin, pin.mapping == latest, let w = pointedWindow(pin.point),
            pin.window == w.id, pin.owner == w.pid {
@@ -1015,9 +1031,22 @@ public final class ClientSession {
         }
     }
 
+    private func noteFront(_ pid: pid_t?) {
+        let visible = config.captureMode == .app ? executor.capturedApp.flatMap { $0.pid == pid ? $0 : nil }
+            : pid.flatMap(ProcessIdentity.of)
+        guard lastFront != visible else { return }
+        lastFront = visible
+        generationLock.withLock { frontRevision &+= 1 }
+        if config.targetApp == nil {
+            lastFocus = nil
+            lastFocusAfter = nil
+        }
+    }
+
     func publishState(force: Bool = false) {
         guard brainVerified, force || (!busy && !stopped) else { return }
-        let front = framesHeld == nil ? Apps.frontmost : nil
+        noteFront(framesHeld == nil ? executor.frontmostPID() : nil)
+        let front = lastFront.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
         let p = framesHeld == nil ? Displays.pointer : .zero
         let bound = executor.capturedApp
         let restricted = config.captureMode == .app
@@ -1031,16 +1060,18 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if canRead, AXPermission.trusted, !readingFocus, framesHeld == nil {
+        if canRead, !readingFocus, framesHeld == nil, AXPermission.trusted {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: bound)
-            let after = lastRanCmd, seq = lastFrameSeq
+            let app = config.targetApp == nil ? (front?.processIdentifier == executor.ownPID ? nil : front)
+                : AXSearch.app(target: config.targetApp, bound: bound)
+            let after = lastRanCmd, seq = lastFrameSeq, revision = frontRevision
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.readingFocus = false
-                    guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound else { return }
+                    guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound,
+                          self.config.targetApp != nil || revision == self.frontRevision else { return }
                     self.lastFocus = f
                     self.lastFocusAfter = after
                 }
@@ -1058,6 +1089,7 @@ public final class ClientSession {
                                    hasTarget: restricted, targetPID: bound?.pid),
             frontPID: front?.processIdentifier, keysPID: restricted ? bound?.pid : executor.targetPID(at: nil))
         s.frames_held = framesHeld?.why.rawValue
+        if config.mode == .drive, lastFront != nil { s.front_revision = frontRevision }
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
@@ -1533,14 +1565,20 @@ public final class ClientSession {
             overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
         }
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil
+        let expected = backend.mode == .drive && command.isMutating ? cmd.front_revision : nil
+        let recipient = lastFront
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
             backend.interruption = { [unowned self] in
                 let change: Executor.Interruption? = self.generationLock.withLock {
                     if self._generation != ticket { return .stopping }
+                    if let expected, expected != self.frontRevision { return .moved }
                     return positioned && self.geometry != revision ? .moved : nil
                 }
                 if let change { return change }
+                if expected != nil {
+                    guard let recipient, backend.frontmostPID() == recipient.pid, backend.targetAlive(recipient) else { return .moved }
+                }
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
             defer { backend.interruption = { nil } }
@@ -1584,6 +1622,8 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        // Refresh after activation, before the service can match another shortcut.
+        if config.mode == .drive, lastState != nil { publishState(force: true) }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Let it Cook the pill can land in a frame, so

@@ -204,11 +204,12 @@ public final class Executor {
     /// cmd or control is down, so typed text would run shortcuts.
     var shortcutModifierHeld: Bool { Keys.flags(for: held.keys) & Self.shortcutFlags != 0 }
     static let shortcutFlags = (Keys.modifierFlags["cmd"] ?? 0) | (Keys.modifierFlags["control"] ?? 0)
-    /// Private Drive: the shared app's pid once keys went to it.
+    /// Drive keeps a held chord tied to the app that received its first key.
     private(set) var keyPID: pid_t?
+    private var driveKeys: PostTarget? { keysStayInApp ? keyPID.map { .process($0) } : nil }
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
-    static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
+    static let targetChanged = "target_changed: the front app changed during input, stopped and released held keys"
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// Allow asynchronous accessibility trees time to report the write.
@@ -338,19 +339,11 @@ public final class Executor {
                     return out
                 }
             }
-            // Private mode: HID keys go to whatever app is in front, and focus
-            // can move between the chunks of one long `type`. Each key down
-            // and each typed chunk first checks the bound target is still the
-            // frontmost app; on a change nothing more is typed and held keys
-            // are let go. (Whole-display Drive acts on any app, as before.)
-            // Keys go to the shared app's process, not the HID stream, so a
-            // panel that takes keyboard focus while the app stays in front
-            // (Spotlight, Alfred, the emoji picker) and system shortcuts
-            // (screenshots) never get them. Clicks stay HID events.
+            // A new action may follow an app switch. A chord or a single
+            // text insertion must keep one recipient across all its chunks.
             var keyGuard: (() -> Bool)?
-            var keysTo: PostTarget?
-            if targetApp != nil, restrictClicksToTarget {
-                if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
+            if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
+                if keysStayInApp {
                     guard let target = keyTarget() else {
                         releaseAll()  // keys an earlier `hold` line left down
                         return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
@@ -363,15 +356,20 @@ public final class Executor {
                     }
                     keyGuard = { [unowned self] in self.frontmostPID() == target.pid && self.targetAlive(target) }
                     keyPID = target.pid
+                } else {
+                    guard let pid = frontmostPID(), pid > 0, held.keys.isEmpty || keyPID == pid else {
+                        releaseAll()
+                        return .staleTarget
+                    }
+                    keyPID = pid
+                    keyGuard = { [unowned self] in self.frontmostPID() == pid }
                 }
-                // A release goes where its key went down.
-                keysTo = keyPID.map { .process($0) }
             }
+            let keysTo = driveKeys  // Private keys bypass system panels. Releases follow the same route.
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
-                // Keys stop only on the pid path, so what went out went to the pid.
                 return ExecOutcome(ok: false, error: Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
                                    postedAt: t, planned: planned, cursor: cursor)
             } catch let refused as RefusedKeys {
@@ -1048,7 +1046,7 @@ public final class Executor {
         case .dryRun, .guide: break
         case .drive:
             // Private Drive posted keys to the shared app: release them there.
-            let keys: PostTarget = keyPID.map { .process($0) } ?? .system
+            let keys = driveKeys ?? .system
             for e in evs { try? poster.post(e, to: Self.isKey(e) ? keys : .system) }
         case .background:
             if let pid = lastPID { for e in evs { try? poster.post(e, to: .process(pid)) } }

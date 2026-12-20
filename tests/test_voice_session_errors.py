@@ -262,16 +262,29 @@ def test_failed_or_empty_complete_early_recording_is_not_uploaded_again(session,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("changed", ["mode", "front", "pause"])
+@pytest.mark.parametrize("changed", ["mode", "front", "pause", "bundle", "return", "binding", "instance"])
 def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
-    session.state["frontmost_app"] = "Notes"
+    front = dict(frontmost_app="Notes", frontmost_bundle="example.notes", front_revision=1)
+    session.state = front.copy()
     session.start = AsyncMock()
+
+    async def report(**changes):
+        await session.receive(json.dumps(dict(type="client.state", data=front | changes)))
 
     async def late(*args):
         if changed == "mode":
             session.mode = "drive" if session.mode != "drive" else "background"
         elif changed == "front":
             session.state["frontmost_app"] = "Mail"
+        elif changed == "bundle":
+            await report(frontmost_bundle="other.notes")
+        elif changed == "instance":
+            await report(front_revision=2)
+        elif changed == "binding":
+            session.target_app = "Notes"
+        elif changed == "return":
+            await report(frontmost_app="Mail")
+            await report()
         else:
             session.note_frames_held("paused")
         return "click here"
@@ -280,6 +293,60 @@ def test_late_recognition_cannot_act_on_a_changed_target(session, changed):
     asyncio.run(session.listen(SPEECH))
     session.start.assert_not_awaited()
     assert "Target changed" in session.emit.await_args.kwargs["message"]
+
+
+@pytest.mark.parametrize("case", ["initial", "background", "stop"])
+def test_speech_survives_first_report_private_background_and_stop(session, case):
+    session.start, session.stop = AsyncMock(), AsyncMock()
+    session.mode = "background"
+    if case != "initial":
+        session.state["frontmost_app"] = "Mail"
+    if case == "background":
+        session.target_app = "Notes"
+
+    async def late(*args):
+        await session.receive(json.dumps(dict(type="client.state", data={"frontmost_app": "Safari"})))
+        return "停止" if case == "stop" else "press space"
+
+    session.transcribe = late
+    asyncio.run(session.listen(SPEECH))
+    assert session.start.await_count == (case != "stop")
+    assert session.stop.await_count == (case == "stop")
+
+
+def test_speech_binds_before_the_recognition_task_gets_cpu_time(session):
+    session.start = AsyncMock()
+    session.state["frontmost_app"] = "Notes"
+    session.transcribe = AsyncMock(return_value="press space")
+
+    async def run():
+        session.audio.extend(SPEECH)
+        await session.receive(json.dumps(dict(type="input.audio.end", data={})))
+        await session.receive(json.dumps(dict(type="client.state", data={"frontmost_app": "Mail"})))
+        await session.transcription
+        session.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_first_report_followed_by_a_switch_also_revokes_speech(session):
+    session.start = AsyncMock()
+
+    async def late(*args):
+        for app in ("Notes", "Mail"):
+            await session.receive(json.dumps(dict(type="client.state", data={"frontmost_app": app})))
+        return "press space"
+
+    session.transcribe = late
+    asyncio.run(session.listen(SPEECH))
+    session.start.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [True, -1, 2**32, "1", 3.0])
+def test_invalid_foreground_revision_is_not_echoed(session, value):
+    with pytest.raises(ValueError, match="foreground revision"):
+        asyncio.run(session.receive(json.dumps(dict(type="client.state", data={"front_revision": value}))))
+    assert not session.state
 
 
 def test_disabled_silent_and_long_recordings_never_start_a_backup(session, monkeypatch):

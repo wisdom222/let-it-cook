@@ -639,13 +639,27 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
+    def input_scope(self):
+        """A private Background request follows its bound app even when it is behind."""
+        front = None
+        if not self.target_app or self.mode == "drive":
+            front = self._front_changes, self.state.get("frontmost_app")
+        return (self.mode, self.target_app, self.ring.generation), front
+
+    @staticmethod
+    def same_input(before, after):
+        capture, old = before
+        current, new = after
+        # A request can precede the first foreground report. Only that first arrival is harmless.
+        return capture == current and (old == new or (old == (0, None) and new[0] == 1))
+
     async def review_search(self, term, text):
         """Hold the turn until approval, before creating or sharing any task."""
         with self.live_turn() as held:
             if not held:
                 raise instant.InstantError("Busy. Stop the active task first.")
             mode, target = self.mode, self.target_app
-            generation = self.ring.generation
+            scope = self.input_scope()
             front = self.state.get("frontmost_app")
             table = await self.synced_table() if target else None
             layout = self.table_layout(table)
@@ -669,12 +683,9 @@ class Session:
                 self.stopping
                 or self.guard_tripped()
                 or self.frame_hold()
-                or generation != self.ring.generation
-                or self.mode != mode
-                or self.target_app != target
+                or scope != self.input_scope()
                 or current is not table
                 or self.table_layout(current) != layout
-                or ((not target or mode == "drive") and self.state.get("frontmost_app") != front)
             ):
                 raise instant.InstantError("The search target changed. Try again.")
             return text, intent
@@ -751,11 +762,13 @@ class Session:
             if native:
                 await self.emit("speech.local", request_id=request_id, retry=False)
 
-    async def listen(self, pcm, early=None, point=None, request_id=None):
+    def listen(self, pcm, early=None, point=None, request_id=None):
+        # Bind at release, before create_task can yield to another client.state.
+        return self._listen(pcm, early, point, request_id, self.input_scope())
+
+    async def _listen(self, pcm, early, point, request_id, scope):
         try:
             failure = None
-            mode, generation = self.mode, self.ring.generation
-            app = self.target_app or self.state.get("frontmost_app")
             text = clean_transcript(await self.transcribe(pcm, early, request_id))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
@@ -767,11 +780,7 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
-            if (
-                mode != self.mode
-                or generation != self.ring.generation
-                or (app and app != (self.target_app or self.state.get("frontmost_app")))
-            ):
+            if not self.same_input(scope, self.input_scope()):
                 raise instant.InstantError("Target changed. Please ask again.")
             if await self.local_memory(text, request_id):
                 return
@@ -938,11 +947,14 @@ class Session:
                     raise ValueError("invalid held keys")
                 # One snapshot. An omitted focus, app or pause is no longer
                 # current. Only held keys need an explicit release report.
+                revision = d.get("front_revision")
+                if revision is not None and (type(revision) is not int or not 0 <= revision <= 0xFFFFFFFF):
+                    raise ValueError("invalid foreground revision")
                 self.note_frames_held(d.get("frames_held"))
-                if any(d.get(k) != self.state.get(k) for k in ("frontmost_app", "frontmost_bundle")):
-                    self._front_changes += 1  # switching away and back also invalidates a pending scroll
+                if any(d.get(k) != self.state.get(k) for k in ("frontmost_app", "frontmost_bundle", "front_revision")):
+                    self._front_changes += 1  # switching away and back invalidates a pending action
                 self.state = d
-                if self.last_scroll and self.last_scroll[0] != self.scroll_target():
+                if self.last_scroll and self.last_scroll[0] != self.instant_target():
                     self.last_scroll = None
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
@@ -1317,7 +1329,7 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            scroll = last[1] if user and last and mode == self.mode and last[0] == self.scroll_target() else None
+            scroll = last[1] if user and last and mode == self.mode and last[0] == self.instant_target() else None
             activate = (
                 user
                 and self.owner
@@ -1575,16 +1587,9 @@ class Session:
         except TimeoutError:
             return None
 
-    def scroll_target(self):
-        front = self.state.get("frontmost_app")
+    def instant_target(self):
         frame = self.ring.newest()
-        if (
-            not frame
-            or not self.frame_ready(frame)
-            or (self.mode == "drive" and (not front or self.target_app and front != self.target_app))
-        ):
-            return None
-        return self.mode, self.target_app, front, self._front_changes, frame.layout
+        return self.input_scope(), frame.layout if frame and self.frame_ready(frame) else None
 
     async def verify_scroll(self, brain, base, cmd):
         """The Mac can acknowledge an ignored wheel event or send the pixels before the ack."""
@@ -1613,7 +1618,7 @@ class Session:
                     if (
                         not self.frame_ready(base)
                         or brain._stopping()
-                        or brain.executor.scroll_target != self.scroll_target()
+                        or brain.executor.instant_target != self.instant_target()
                     ):
                         raise instant.InstantError("Scroll sent. The shared view changed before it could be checked.")
                     seq = hit.seq
@@ -1629,7 +1634,8 @@ class Session:
         self.mode = mode or self.mode
         t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
-        target = self.scroll_target() if user and intent.kind in ("scroll", "repeat") else None
+        targeted = intent.kind in ("scroll", "repeat") or (self.mode == "drive" and intent.kind not in ("open", "read"))
+        target = self.instant_target() if targeted else None
         bound = self.elements.latest if intent.table else None
         binding = bound, self.table_layout(bound)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target, binding))
@@ -1651,11 +1657,12 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Let it Cook needs Screen Recording to act.")
-                if intent.kind in ("scroll", "repeat"):
-                    scope = self.scroll_target()
-                    if (target and target != scope) or (intent.kind == "repeat" and not target):
-                        raise instant.InstantError("Scroll target changed. Please say the direction again.")
-                    b.executor.scroll_target = scope  # recheck after any safety decision
+                if target:
+                    original, layout = target
+                    current, latest = self.instant_target()
+                    if not self.same_input(original, current) or (layout and layout != latest):
+                        raise instant.InstantError("Target changed. Please ask again.")
+                    b.executor.instant_target = current, latest  # check again after any safety decision
                 reading = intent.kind == "read"
                 if reading or intent.table:
                     table = await self.synced_table()
@@ -1717,8 +1724,10 @@ class Session:
                 await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
-                if target and cmd and cmd.verb == "scroll" and target == self.scroll_target():
-                    self.last_scroll = target, (self.clock.now(), cmd.args["dx"], cmd.args["dy"])
+                if cmd and cmd.verb == "scroll" and t.id in self.user_tasks and target == self.instant_target():
+                    app = self.state.get("frontmost_app")
+                    if self.mode != "drive" or (app and (not self.target_app or app == self.target_app)):
+                        self.last_scroll = target, (self.clock.now(), cmd.args["dx"], cmd.args["dy"])
         except asyncio.CancelledError:
             await self._cancelled_job(t)
             raise

@@ -28,6 +28,72 @@ import Testing
         return (s, overlay)
     }
 
+    @MainActor func foregroundSession(_ poster: RecordingPoster) -> ClientSession {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureMode = .screen
+        cfg.captureEnabled = false
+        let s = verifiedSession(config: cfg, poster: poster)
+        s.readingFocus = true  // keep the test independent of the user's accessibility tree
+        s.executor.frontmostPID = { getpid() }
+        s.publishState()
+        return s
+    }
+
+    @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release"])
+    func directInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
+        let poster = RecordingPoster()
+        let s = foregroundSession(poster)
+        var cmd = WireCommand(cmdID: "once", line: change == "release" ? "release shift" : "press cmd+r", mode: "drive")
+        cmd.front_revision = try #require(s.lastState?.front_revision)
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        if change == "release" { #expect(s.executor.execute(.hold(key: "shift"), mapping: nil).ok) }
+        s.work.suspend()
+        s.queue = [cmd]
+        s.pump()
+        if change == "process" { s.executor.frontmostPID = { -1 } }
+        if change == "replaced" { s.executor.targetAlive = { _ in false } }
+        if change == "return" || change == "lost" || change == "release" {
+            s.executor.frontmostPID = { nil }
+            s.publishState(force: true)
+            if change == "return" {
+                s.executor.frontmostPID = { getpid() }
+                s.publishState(force: true)
+            }
+        }
+        s.work.resume()
+        await waitUntil { result != nil }
+        switch change {
+        case "current":
+            #expect(result?.ok == true && poster.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.key) == ["cmd", "r"])
+        case "release":
+            #expect(result?.ok == true && poster.log.map(\.0.kind) == [.keyDown, .keyUp])
+        default:
+            #expect(result?.error == "stale_target" && result?.via == "none" && poster.log.isEmpty)
+        }
+        #expect(!s.inputUnfinished)
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func activationRefreshesStateBeforeReplyAndDropsThePreviousFocus(success: Bool) {
+        let s = foregroundSession(RecordingPoster())
+        s.lastFocus = ("AXButton", "Old label", "Old dialog")
+        s.lastFocusAfter = "old"
+        s.publishState()
+        #expect(s.lastState?.ax_focus?.title == "Old label")
+        var sent = [String]()
+        s.connection.sentTap = { sent.append($0.type) }
+        s.executor.frontmostPID = { nil }
+        let cmd = WireCommand(cmdID: "open", line: "open \"Mail\"", mode: "drive")
+        s.inFlight = cmd
+        s.finish(cmd, ExecOutcome(ok: success, error: success ? nil : "action_unverified", via: "workspace"))
+        #expect(sent == [EventType.clientState, EventType.commandResults])
+        #expect(s.lastState?.frontmost_app == nil && s.lastState?.front_revision == nil)
+        #expect(s.lastState?.ax_focus == nil && s.lastFocus == nil && s.lastFocusAfter == nil)
+    }
+
     @MainActor @Test(arguments: [SecureFieldMask.Hold.noBounds, .movingDisplay])
     func holdCancelsQueuedInputAndRejectsLateCommandsAfterResume(_ reason: SecureFieldMask.Hold) async throws {
         let (s, _) = session()
