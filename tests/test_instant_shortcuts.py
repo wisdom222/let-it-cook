@@ -127,7 +127,16 @@ def test_spoken_find_runs_with_no_model_and_through_the_gate(monkeypatch):
 @pytest.mark.parametrize(
     "case", ["verified", "private", "bare", "wrong", "stale", "simulated", "route", "other", "returned", "key", "stop"]
 )
-def test_find_requires_new_native_focus_not_just_an_accepted_key(monkeypatch, mode, case):
+@pytest.mark.parametrize(
+    "text, keys, effect, value",
+    [
+        ("打开查找栏", "cmd+f", "find", "focused"),
+        ("下一个标签页", "control+tab", "tab", "next"),
+        ("Previous tab", "control+shift+tab", "tab", "previous"),
+        ("Nueva pestaña", "cmd+t", "tab", "new"),
+    ],
+)
+def test_shortcut_needs_fresh_evidence_on_the_same_target(monkeypatch, mode, case, text, keys, effect, value):
     net = NoNetwork(monkeypatch)
 
     async def run():
@@ -141,12 +150,14 @@ def test_find_requires_new_native_focus_not_just_an_accepted_key(monkeypatch, mo
             if case == "private":
                 s.target_app, s.capture_mode = "Safari", "app"
             await state(None if case == "private" and mode == "background" else "Safari", 4)
-            await send(ws, "input.text.append", text="press cmd+f" if case == "key" else "打开查找栏")
+            await send(ws, "input.text.append", text="press " + keys if case == "key" else text)
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press cmd+f" and bool(c.get("browser_only")) == (case != "key")
+            assert c["line"] == "press " + keys
+            assert bool(c.get("browser_only")) == (case != "key" and keys.startswith("cmd+"))
+            assert c.get("tab_action") == (value if case != "key" and effect == "tab" else None)
             observed = {
                 "via": "pid-events" if mode == "background" or case == "private" else "hid-events",
-                "find": "focused",
+                effect: value,
             }
             if case == "stop":
                 await send(ws, "computer.input.nack", scope="escape", cmd_ids=[c["cmd_id"]], released=[])
@@ -160,23 +171,38 @@ def test_find_requires_new_native_focus_not_just_an_accepted_key(monkeypatch, mo
                 await ack(ws, dict(cmd_id="old"), observed=observed)
                 observed = None
             if case == "wrong":
-                observed["find"] = True
+                observed[effect] = {"focused": True, "next": "previous"}.get(value, "next")
             if case == "simulated":
                 observed["via"] = "dry-run"
             if case == "route":
                 observed["via"] = "hid-events" if mode == "background" else "pid-events"
             await ack(ws, c, observed=observed)
             if case == "stale":
-                await ack(ws, c, observed={"via": "pid-events", "find": "focused"})
+                await ack(ws, c, observed={"via": "pid-events", effect: value})
             if case in ("verified", "key", "private"):
                 assert (await until(ws, "task.updated", state="done"))["outcome"] == "completed"
             else:
                 if case != "stop":
-                    assert "Find" in (await until(ws, "error", code="unverified"))["message"]
+                    assert effect in (await until(ws, "error", code="unverified"))["message"].lower()
                 assert (await until(ws, "task.updated", state="stopped"))["outcome"] == (
                     "stopped" if case == "stop" else "unverified"
                 )
             assert len(s.acted) == (case != "stop") and not s.pending and not net.calls
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("front, keys", [(None, True), ("Notes", False)])
+def test_tab_switch_needs_a_keyboard_target(monkeypatch, front, keys):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await send(ws, "client.state", held=[], frontmost_app=front, keys_front=keys)
+            await send(ws, "input.text.append", text="previous tab")
+            await until(ws, "error", code="instant")
+            await asyncio.wait_for(s.job, 1)
+            assert not s.acted and not s.pending and not net.calls
 
     asyncio.run(run())
 

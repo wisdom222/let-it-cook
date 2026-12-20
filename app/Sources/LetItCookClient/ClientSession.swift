@@ -189,7 +189,7 @@ public final class ClientSession {
     public var inputUnfinished: Bool { firstText != nil || inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
-    var readFindBar: (pid_t, AXNode?) -> FindBar? = FindBar.init
+    var readShortcut: (pid_t, AXNode?, TabAction?, () -> Bool) throws -> ShortcutCheck? = ShortcutCheck.init
     public private(set) var live: LiveState?
     private(set) var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
@@ -1705,6 +1705,12 @@ public final class ClientSession {
             finish(cmd, .staleTarget)
             return
         }
+        if let action = cmd.tab_action, TabAction(rawValue: action)?.command != command
+            || (action == "new") != (cmd.browser_only == true)
+            || (cmd.mode != "dry-run" && (config.mode == .drive || trackBackgroundKeys) && cmd.front_revision == nil) {
+            finish(cmd, .staleTarget)
+            return
+        }
         if cmd.find_menu == true, command != .press(keys: ["cmd", "f"]) || cmd.browser_only == true
             || !offersFind || lastState?.find_menu != true || cmd.front_revision == nil || findWindow == nil
             || cmd.frame_seq == nil || mapping == nil || cmd.mode == "dry-run" {
@@ -1795,8 +1801,9 @@ public final class ClientSession {
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
         }
-        let checkingFind = cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
-        let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checkingFind
+        let tab = cmd.tab_action.flatMap(TabAction.init)
+        let checking = tab != nil || cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
+        let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checking
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
@@ -1827,9 +1834,16 @@ public final class ClientSession {
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
             backend.pointPID = pointPID
-            var find: FindBar?
-            if checkingFind { backend.beforeFind = { find = self.readFindBar($0, document) } }
-            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeFind = nil }
+            var proof: ShortcutCheck?
+            if checking {
+                backend.beforeShortcut = { pid in
+                    do {
+                        proof = try self.readShortcut(pid, document, tab) { backend.interrupted }
+                        return true
+                    } catch { return false }
+                }
+            }
+            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeShortcut = nil }
             let out: ExecOutcome
             if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
@@ -1840,19 +1854,20 @@ public final class ClientSession {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
                                       findWindow: document)
             }
-            if out.ok, let find {
+            if out.ok, let proof {
                 // Stop synchronizes with the input queue. Never wait for the UI on it.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let focused = find.wait {
-                        self.generation == ticket && desktop?.available() != false && backend.targetAlive(find.app)
+                    let verified = proof.wait {
+                        self.generation == ticket && desktop?.available() != false && backend.targetAlive(proof.app)
                     }
                     DispatchQueue.main.async {
                         guard self.generation == ticket else { return }
                         var result = out
                         let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
-                        if focused, self.geometry == revision, pid == find.app.pid, backend.targetAlive(find.app),
+                        if verified, self.geometry == revision, pid == proof.app.pid, backend.targetAlive(proof.app),
                            expected == nil || expected == self.frontRevision {
-                            result.observed["find"] = "focused"
+                            if let tab { result.observed["tab"] = tab.rawValue }
+                            else { result.observed["find"] = "focused" }
                         }
                         self.finish(cmd, result)
                     }

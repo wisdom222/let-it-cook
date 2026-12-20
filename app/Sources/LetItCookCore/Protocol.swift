@@ -632,6 +632,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var browser_only: Bool?
     /// Require a verified Find menu item. Never synthesize the shortcut.
     public var find_menu: Bool?
+    /// Only semantic tab requests ask for a selection check.
+    public var tab_action: String?
     /// The push-to-talk event whose window the Mac must still see at this point.
     public var point_id: String?
     public var element: ElementRef?

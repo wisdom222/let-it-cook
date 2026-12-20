@@ -2,20 +2,22 @@ import AppKit
 import Carbon
 import LetItCookCore
 
-/// One Find request. Only the focus transition leaves the Mac, never the field value.
-struct FindBar {
+/// Keep the window and controls local. Only the requested transition leaves the Mac.
+struct ShortcutCheck {
     let app: ProcessIdentity
-    let check: () -> Bool?  // nil while the original view still has focus
+    let check: () -> Bool?  // nil while the original state is unchanged
 
     func wait(current: () -> Bool) -> Bool {
         let until = DispatchTime.now() + .milliseconds(360)
         while .now() < until && current() {
-            if let focused = check() { return focused && .now() < until && current() }
+            if let changed = check() { return changed && .now() < until && current() }
             usleep(20_000)
         }
         return false
     }
+}
 
+enum FindBar {
     static func matches(_ fields: AXNode.Attributes) -> Bool {
         guard permits(fields), let (role, subrole) = AXNode.kind(fields),
               fields[kAXEnabledAttribute] as? Bool == true, fields[kAXFocusedAttribute] as? Bool == true else { return false }
@@ -49,7 +51,7 @@ struct FindBar {
         let safe = AXNode.roleKeys + visibility
         let path = safe + [kAXParentAttribute]
         let bounds = [kAXPositionAttribute, kAXSizeAttribute]
-        guard !stopped(), field.limitFindWait(),
+        guard !stopped(), field.limitShortcutWait(),
               let data = field.read(path + [kAXWindowAttribute] + (requireFind ? bounds : [])), permits(data),
               let owner = try? field.link(data[kAXWindowAttribute]), CFEqual(owner.element, window.element) else { return false }
         let box = AXNode.rect(data[kAXPositionAttribute], data[kAXSizeAttribute])
@@ -60,7 +62,7 @@ struct FindBar {
         }
         var next = try? field.link(data[kAXParentAttribute])
         for _ in 0..<12 {
-            guard !stopped(), let node = next, node.limitFindWait() else { return false }
+            guard !stopped(), let node = next, node.limitShortcutWait() else { return false }
             let atWindow = CFEqual(node.element, window.element)
             let extra = atWindow ? windowKeys + (requireFind ? bounds : []) : []
             guard let fields = node.read(path + extra), permits(fields) else { return false }
@@ -73,31 +75,36 @@ struct FindBar {
         }
         return false
     }
-}
 
-extension AXNode {
-    func limitFindWait() -> Bool { AXUIElementSetMessagingTimeout(element, 0.04) == .success }
-}
-
-extension FindBar {
     static func focus(in root: AXNode) -> (AXNode, AXNode)? {
         guard let data = root.read([kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
               let window = try? root.link(data[kAXFocusedWindowAttribute]),
               let field = try? root.link(data[kAXFocusedUIElementAttribute]) else { return nil }
         return (window, field)
     }
+}
 
-    init?(_ pid: pid_t, window expected: AXNode?) {
+extension AXNode {
+    func limitShortcutWait() -> Bool { AXUIElementSetMessagingTimeout(element, 0.04) == .success }
+}
+
+extension ShortcutCheck {
+    init?(_ pid: pid_t, window expected: AXNode?, tab: TabAction?, stopped: () -> Bool) throws {
         guard pid > 0, pid != getpid(), AXPermission.trusted, !IsSecureEventInputEnabled(),
               let app = ProcessIdentity.of(pid) else { return nil }
         let root = AXNode.application(pid: pid)
-        guard root.limitFindWait(), let (window, before) = Self.focus(in: root),
+        guard root.limitShortcutWait() else { return nil }
+        if let tab {
+            try self.init(tab, app: app, root: root, stopped: stopped)
+            return
+        }
+        guard let (window, before) = FindBar.focus(in: root),
               expected.map({ CFEqual(window.element, $0.element) }) != false else { return nil }
         self.init(app: app) {
-            guard !IsSecureEventInputEnabled(), let (active, field) = Self.focus(in: root),
+            guard !IsSecureEventInputEnabled(), let (active, field) = FindBar.focus(in: root),
                   CFEqual(active.element, window.element) else { return false }
             if CFEqual(field.element, before.element) { return nil }
-            guard Self.contains(field, in: window, requireFind: true), let (last, current) = Self.focus(in: root) else { return false }
+            guard FindBar.contains(field, in: window, requireFind: true), let (last, current) = FindBar.focus(in: root) else { return false }
             return CFEqual(last.element, window.element) && CFEqual(current.element, field.element)
         }
     }

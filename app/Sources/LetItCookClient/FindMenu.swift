@@ -29,7 +29,7 @@ enum FindMenu {
             let children = parent.children
             guard children.count <= 128 else { return nil }
             for node in children {
-                guard !stopped(), node.limitFindWait(), let fields = node.read(labels),
+                guard !stopped(), node.limitShortcutWait(), let fields = node.read(labels),
                       fields[kAXSelectedAttribute] as? Bool != true else { return nil }
                 guard let name = fields[kAXTitleAttribute] as? String, names.contains(name) else { continue }
                 guard match == nil, fields[kAXRoleAttribute] as? String == role,
@@ -41,10 +41,10 @@ enum FindMenu {
         func submenu(_ parent: AXNode, _ names: [String], _ role: String) -> AXNode? {
             guard let item = unique(parent, names: names, role: role), !stopped() else { return nil }
             let children = item.children
-            guard children.count == 1, !stopped(), children[0].limitFindWait(), children[0].role == kAXMenuRole else { return nil }
+            guard children.count == 1, !stopped(), children[0].limitShortcutWait(), children[0].role == kAXMenuRole else { return nil }
             return children[0]
         }
-        guard !stopped(), let bar = root.node(kAXMenuBarAttribute), bar.limitFindWait(), bar.role == kAXMenuBarRole,
+        guard !stopped(), let bar = root.node(kAXMenuBarAttribute), bar.limitShortcutWait(), bar.role == kAXMenuBarRole,
               let edit = submenu(bar, edit, kAXMenuBarItemRole), let find = submenu(edit, group, kAXMenuItemRole),
               let item = unique(find, names: titles, role: kAXMenuItemRole), !stopped(),
               let fields = item.read(attributes), accepts(fields), item.actions.contains(kAXPressAction) else { return nil }
@@ -65,13 +65,13 @@ extension Executor {
                   FindBar.contains(focus, in: window, requireFind: false, stopped: stopped) else { return false }
             return !stopped() && frontmostPID() == pid
         }
-        guard root.limitFindWait(), current() else { return .staleTarget }
+        guard root.limitShortcutWait(), current() else { return .staleTarget }
         guard let item = FindMenu.item(in: root, stopped: stopped), !stopped() else {
             if stopped() { return .staleTarget }
             return ExecOutcome(ok: false, error: "no_find_menu", via: "none")
         }
-        beforeFind?(pid)
-        guard current(), let fields = item.read(FindMenu.attributes), FindMenu.accepts(fields), !stopped() else { return .staleTarget }
+        guard beforeShortcut?(pid) != false, current(), let fields = item.read(FindMenu.attributes),
+              FindMenu.accepts(fields), !stopped() else { return .staleTarget }
         return axAction(item.perform(kAXPressAction))
     }
 }

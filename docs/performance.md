@@ -277,6 +277,18 @@ Across 2,608 local socket requests in Background and Drive, 152 valid transition
 
 With warm SenseVoice Small, 34 of 40 English and 66 of 152 Mandarin synthetic requests reached the menu. Tingting and Meijia accounted for 58 of 76, Flo and Eddy for 8 of 76. Release to completion on hits took 37 / 75 ms in English and 41 / 57 ms in Mandarin (median / p95). None of 312 distractors triggered direct input. Unmatched requests stopped at the missing planner key. This measures local recognition and routing. Live applications, human voices and planner fallback remain untested here.
 
+### Checking a tab change
+
+Each service received 2,304 synthetic Background requests for next, previous and new tabs or the corresponding explicit chords. The 16 cases per chord ran 48 times. No model ran. Each service received 9,280,368 JPEG bytes and issued one chord per request. All kept the 288 matching immediate or delayed receipts and 144 explicit key requests. The other receipts included a wrong direction, old command ID, changed recipient, unrelated focus and wrong input route.
+
+| Service | Unsupported completions of 1,872 | Matching receipt p50 / p95 ms | Median Python CPU ms | Peak Python MiB |
+|---|---:|---:|---:|---:|
+| Freefall 67d3757 | 1,872 | 0.35 / 0.48 | 0.30 | 47.6 |
+| [Let it Cook 51363e2](https://github.com/wisdom222/let-it-cook/commit/51363e2) | 1,872 | 0.36 / 0.54 | 0.32 | 54.7 |
+| With selection checks | 0 | 0.35 / 0.50 | 0.31 | 54.7 |
+
+A separate local client and service test used [AppKit tabs](../app/Tests/LetItCookClientTests/FindBarTests.swift) with identical labels. It simulated window identity, Accessibility transport and input, with no real keystrokes or user apps. Of 3,782 requests, 350 completed, 672 stopped before input and 2,760 remained unverified. An immediate expected change took 4.00 / 5.96 ms in Background and 3.40 / 5.12 ms in Drive (median / p95). Explicit chords made no extra Accessibility reads. These measurements exclude real browser latency and do not establish which browsers expose standard tab groups. The change adds 140 runtime lines.
+
 ### Checking a scroll on the Mac
 
 A local AppKit experiment rendered a scroll view offscreen, sampled each frame with the Mac client's `FrameGate`, and supplied the JPEG and metadata to a session with a simulated command acknowledgement. Two sets of 44 and 120 transitions informed the checks. On the second set, an early version recognized 58 of 60 scrolls and accepted 10 unrelated side-panel updates. The revised check considers both the changed region and how many thumbnail rows changed near the requested position.

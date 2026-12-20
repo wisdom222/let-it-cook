@@ -1873,7 +1873,7 @@ class Session:
         targeted = (
             point
             or intent.gesture
-            or intent.find_bar
+            or intent.shortcut_effect
             or len(intent.controls) == 2
             or (self.mode == "drive" and intent.kind not in ("open", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
@@ -1891,6 +1891,7 @@ class Session:
         b = None
         status = "stopped"
         candidate = None
+        control = "requested tab" if intent.tab_action else "Find bar"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
@@ -1939,10 +1940,10 @@ class Session:
                 if cmd and not b.cfg.dry_run and not b._stopping():
                     if cmd.verb == "scroll":
                         await self.verify_scroll(b, frame, cmd)
-                    if intent.find_bar and (
-                        not b.executor.find_focused or b.executor.instant_target != self.instant_target()
+                    if intent.shortcut_effect and (
+                        not b.executor.shortcut_verified or b.executor.instant_target != self.instant_target()
                     ):
-                        raise instant.Unverified("Find sent. Could not verify the Find bar in the same window.")
+                        raise instant.Unverified(f"Request sent. Could not verify the {control} in the same window.")
                 summary = None
                 if (
                     len(intent.controls) == 2
@@ -1981,8 +1982,8 @@ class Session:
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], "check the app" if t.title == SEARCH_TITLE else why)
                 warning = delivery_warning(b)
-                if warning and intent.find_bar:
-                    raise instant.Unverified("Find may have opened. Check the app before trying again.")
+                if warning and intent.shortcut_effect:
+                    raise instant.Unverified(f"The {control} may have changed. Check before trying again.")
                 message = warning or f"“{t.title[:80]}” did not run: {why}"[:300]
                 await self.emit("error", code="instant", message=message)
             else:

@@ -659,12 +659,13 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
 
     async def run():
         async with client("background") as (ws, s):
+            await send(ws, "client.state", held=[], frontmost_app="Safari", keys_front=True, front_revision=1)
             await send(ws, "input.text.append", text="next tab")
             safety = await until(ws, "computer.safety.finished")
             assert safety["outcome"] == "allow"  # control+tab is a safe navigation combo
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "press control+tab" and c["mode"] == "background"
-            await ack(ws, c)
+            await ack(ws, c, observed={"via": "pid-events", "tab": "next"})
             done = await until(ws, "task.updated", state="done")
             assert done["title"] == "next tab"
             await asyncio.wait_for(s.job, 1)

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 import Testing
@@ -5,6 +6,26 @@ import Testing
 @testable import LetItCookCore
 
 extension FlightDispatchTests {
+    @MainActor @Test func nativeTabsUseIdentityEvenWithTheSameTitle() throws {
+        let group = NSTabView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        func read() throws -> TabSelection<NSTabViewItem> {
+            let tabs = try #require(group.accessibilityTabs() as? [NSTabViewItem])
+            let selected = try #require(group.accessibilityValue() as? NSTabViewItem)
+            return try #require(TabSelection(tabs, selected: selected))
+        }
+        for i in 0..<3 {
+            let item = NSTabViewItem(identifier: i)
+            item.label = "Same"
+            group.addTabViewItem(item)
+        }
+        group.selectTabViewItem(at: 1)
+        let before = try read()
+        group.selectTabViewItem(at: 2)
+        let after = try read()
+        #expect(before.check(.next, after) == true)
+        #expect(after.check(.previous, before) == true)
+    }
+
     @Test func findUsesOnlyTheControlsOwnNameAndState() {
         var fields: AXNode.Attributes = [
             kAXRoleAttribute: "AXTextField" as NSString, kAXSubroleAttribute: "AXSearchField" as NSString,
@@ -31,9 +52,29 @@ extension FlightDispatchTests {
         }
     }
 
+    @Test func tabSelectionFollowsTheOriginalOrder() throws {
+        let start = try #require(TabSelection([1, 2, 3], selected: 1))
+        #expect(TabSelection([1, 1], selected: 1) == nil)
+        #expect(TabSelection([1, 2], selected: 3) == nil)
+        #expect(start.check(.next, start) == nil)
+        let end = try #require(TabSelection([1, 2, 3], selected: 3))
+        #expect(start.check(.previous, end) == true)
+        #expect(start.check(.next, end) == false)
+        #expect(end.check(.next, start) == true)
+        let reordered = try #require(TabSelection([1, 3, 2], selected: 3))
+        #expect(start.check(.next, reordered) == false)
+        for (tabs, selected, result) in [([1, 4, 2, 3], 4, true), ([1, 2, 3, 4], 4, true),
+                                         ([1, 3, 2, 4], 4, false), ([1, 4, 3], 4, false), ([1, 2, 3, 4], 2, false)] {
+            let current = try #require(TabSelection(tabs, selected: selected))
+            #expect(start.check(.new, current) == result)
+            #expect(start.check(.next, current) == false)
+        }
+    }
+
     @MainActor @Test(arguments: [InputMode.background, .drive],
-                     ["found", "delayed", "unchanged", "missing", "wrong", "return", "layout", "stop", "key", "sim"])
-    func findWaitsForThisRequestOnly(mode: InputMode, scenario: String) async throws {
+                     ["found", "delayed", "unchanged", "missing", "wrong", "return", "layout", "stop", "key", "sim",
+                      "next", "previous", "new", "mismatch", "manual", "tab-stop", "changed"])
+    func shortcutWaitsForThisRequestOnly(mode: InputMode, scenario: String) async throws {
         var cfg = SessionConfig()
         cfg.captureEnabled = false
         cfg.captureMode = .screen
@@ -52,34 +93,40 @@ extension FlightDispatchTests {
         var reads = 0
         var entered = false
         let resume = DispatchSemaphore(value: 0)
-        s.readFindBar = { pid, document in
+        let tab = TabAction(rawValue: scenario) ?? (["tab-stop", "changed"].contains(scenario) ? .next : nil)
+        s.readShortcut = { pid, document, action, _ in
+            #expect(action == tab)
             #expect(document == nil)
             #expect(pid == owner.pid && poster.log.isEmpty)
             reads += 1
             if scenario == "missing" { return nil }
             var count = 0
-            return FindBar(app: owner) {
+            if scenario == "changed" { throw AXNode.OffTarget() }
+            return ShortcutCheck(app: owner) {
                 count += 1
                 if scenario == "unchanged" || scenario == "delayed" && count == 1 { return nil }
-                if ["stop", "return", "layout"].contains(scenario) {
+                if ["stop", "return", "layout", "tab-stop"].contains(scenario) {
                     DispatchQueue.main.async { entered = true }
                     #expect(resume.wait(timeout: .now() + 1) == .success)
                 }
                 return scenario != "wrong"
             }
         }
-        var cmd = WireCommand(cmdID: "find", line: "press cmd+f", frameSeq: 1, mode: scenario == "sim" ? "dry-run" : mode.rawValue)
-        cmd.browser_only = scenario != "key"
+        let keys = ["next": "control+tab", "previous": "control+shift+tab", "new": "cmd+t", "changed": "control+tab",
+                    "manual": "control+tab", "tab-stop": "control+tab", "mismatch": "control+shift+tab"][scenario] ?? "cmd+f"
+        var cmd = WireCommand(cmdID: "probe", line: "press " + keys, frameSeq: 1, mode: scenario == "sim" ? "dry-run" : mode.rawValue)
+        cmd.browser_only = keys.hasPrefix("cmd+") && scenario != "key"
+        cmd.tab_action = scenario == "mismatch" ? "next" : tab?.rawValue
         if scenario != "sim" { cmd.front_revision = try #require(s.lastState?.front_revision) }
         var result: ExecOutcome?
         s.events.commandDone = { _, out in result = out }
         s.queue = [cmd]
         s.pump()
-        if ["stop", "return", "layout"].contains(scenario) {
+        if ["stop", "return", "layout", "tab-stop"].contains(scenario) {
             await waitUntil { entered }
             #expect(entered)
             switch scenario {
-            case "stop": s.userStop()
+            case "stop", "tab-stop": s.userStop()
             case "layout": s.latest?.display.x += 1
             default:
                 s.executor.frontmostPID = { nil }
@@ -89,16 +136,18 @@ extension FlightDispatchTests {
             }
             resume.signal()
         }
-        if scenario == "stop" {
+        let refused = ["mismatch", "changed"].contains(scenario)
+        if scenario == "stop" || scenario == "tab-stop" {
             try await Task.sleep(for: .milliseconds(50))
             #expect(result == nil && !s.busy)
         } else {
             await waitUntil { result != nil }
-            #expect(result?.ok == true)
+            #expect(result?.ok == !refused)
+            #expect(result?.observed["tab"] == (refused ? nil : tab?.rawValue))
             #expect(result?.observed["find"] == (["found", "delayed"].contains(scenario) ? "focused" : nil))
         }
-        #expect(reads == (["key", "sim"].contains(scenario) ? 0 : 1))
-        #expect(s.executor.beforeFind == nil)
-        #expect(poster.log.count == (scenario == "sim" ? 0 : 4))
+        #expect(reads == (["key", "sim", "manual", "mismatch"].contains(scenario) ? 0 : 1))
+        #expect(s.executor.beforeShortcut == nil)
+        #expect(poster.log.count == (scenario == "sim" || refused ? 0 : scenario == "previous" ? 6 : 4))
     }
 }

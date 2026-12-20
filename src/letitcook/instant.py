@@ -168,6 +168,7 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
     find_menu: bool = False  # use only the Mac's verified Find menu item
+    tab_action: str | None = None  # next, previous or new, never an explicit key chord
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
 
     def resolve(self, table, *, typed=""):
@@ -180,8 +181,10 @@ class Intent:
         return self.kind in ("click", "scroll", "repeat")
 
     @property
-    def find_bar(self) -> bool:
-        return self.find_menu or self.browser and self.keys == ("cmd", "f")
+    def shortcut_effect(self) -> tuple[str, str] | None:
+        if self.find_menu or self.browser and self.keys == ("cmd", "f"):
+            return "find", "focused"
+        return ("tab", self.tab_action) if self.tab_action else None
 
     @property
     def review_key(self) -> str | None:
@@ -723,7 +726,9 @@ def match(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[action]), browser=action in BROWSER_ONLY)
+            keys = ("cmd", _SHORTCUT_KEYS[action])
+            tab = "new" if action == "new_tab" else None
+            return Intent("press", keys=keys, browser=action in BROWSER_ONLY, tab_action=tab)
 
     if verb == "type" and rest:
         if (body := _quoted(rest)) is None:
@@ -775,7 +780,9 @@ def match(
     if m := _PAGE_KEY.match(low):
         return Intent("scroll", pages=1.0 if m[1] == "down" else -1.0)
     if m := _TAB.match(low):
-        return Intent("press", keys=("control", "tab") if m[1] == "next" else ("control", "shift", "tab"))
+        if m[1] == "next":
+            return Intent("press", keys=("control", "tab"), tab_action="next")
+        return Intent("press", keys=("control", "shift", "tab"), tab_action="previous")
     if m := _ZOOM.match(low):
         return Intent("press", keys=("cmd", "=" if m[1] == "in" else "-"))
     if m := _CLICK.match(low):

@@ -66,8 +66,8 @@ public final class Executor {
     var interruption: () -> Interruption? = { nil }
     /// A spoken gesture already resolved the window under the point.
     var pointPID: pid_t?
-    /// A direct Find request records the actual recipient before any key goes down.
-    var beforeFind: ((pid_t) -> Void)?
+    /// Read the actual recipient just before a shortcut. A target change cancels it.
+    var beforeShortcut: ((pid_t) -> Bool)?
     var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -301,7 +301,7 @@ public final class Executor {
         // to the shared app, no system shortcut either. Text typed while cmd or
         // control is held would be shortcuts too.
         if mode != .dryRun && mode != .guide {
-            if browserOnly && !held.isEmpty { return .staleTarget }
+            if (browserOnly || beforeShortcut != nil) && !held.isEmpty { return .staleTarget }
             if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: keysStayInApp) {
                 return ExecOutcome(ok: false, error: why, via: "none")
             }
@@ -378,7 +378,7 @@ public final class Executor {
                     keyPID = pid
                     keyGuard = { [unowned self] in self.frontmostPID() == pid }
                 }
-                if browserOnly, let failure = checkBrowser(keyPID) { return failure }
+                if let failure = checkShortcut(keyPID, browserOnly) { return failure }
             }
             let keysTo = driveKeys  // Private keys bypass system panels. Releases follow the same route.
             let t = clock.now()
@@ -472,7 +472,7 @@ public final class Executor {
         }
 
         guard let pid = pointPID ?? targetPID(at: cursor, waitForLaunch: cursor == nil) else { return fail("no_target_app") }
-        if browserOnly, let failure = checkBrowser(pid) { return failure }
+        if let failure = checkShortcut(pid, browserOnly) { return failure }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -780,14 +780,15 @@ public final class Executor {
         return registeredBrowser(bundle)
     }
 
-    private func checkBrowser(_ pid: pid_t?) -> ExecOutcome? {
+    private func checkShortcut(_ pid: pid_t?, _ browserOnly: Bool) -> ExecOutcome? {
+        guard browserOnly || beforeShortcut != nil else { return nil }
         guard let pid else { return .staleTarget }
-        let browser = browserURL(pid)
-        if browser != nil { beforeFind?(pid) }
+        let allowed = !browserOnly || browserURL(pid) != nil
+        if allowed, beforeShortcut?(pid) == false { return .staleTarget }
         // The lookup can outlast a foreground change. No keys have been posted yet.
         if let reason = interruption() { return reason == .moved ? .staleTarget : .interrupted }
         guard (mode == .drive ? frontmostPID() : targetPID(at: nil)) == pid else { return .staleTarget }
-        return browser == nil ? ExecOutcome(ok: false, error: "not_browser", via: "none") : nil
+        return allowed ? nil : ExecOutcome(ok: false, error: "not_browser", via: "none")
     }
 
     static func registeredBrowser(_ bundle: URL,

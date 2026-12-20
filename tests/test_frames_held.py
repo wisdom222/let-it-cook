@@ -218,12 +218,13 @@ def test_an_instant_command_waits_for_a_frame_from_after_the_hold():
             await send(ws, "input.text.append", text="next tab")
             await asyncio.sleep(0.3)
             assert not s.job.done() and not s.acted  # nothing planned on the old frame
-            await state(ws)
+            await send(ws, "client.state", held=[], frontmost_app="Safari", keys_front=True, front_revision=1)
             await ws.send(frame(seq=18))
             await send(ws, "media.frame.meta", seq=18, display=7)
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "press control+tab"
             await ack(ws, c)
+            await until(ws, "error", code="unverified")
             await asyncio.wait_for(s.job, 2)
 
     asyncio.run(run())

@@ -529,6 +529,7 @@
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "On direct Drive input and unbound Background keys going to the foreground, the client.state revision used to choose the action. Reject if the foreground process or key recipient changed."},
         "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
         "find_menu": {"type": "boolean", "description": "For press cmd+f, require the reported window and its enabled Find menu item. Use AXPress once and never synthesize the chord."},
+        "tab_action": {"enum": ["next", "previous", "new"], "description": "For a direct tab request, check the native selection in the same window. Return observed.tab only when the transition matches."},
         "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
@@ -547,10 +548,19 @@
       "if": {"required": ["find_menu"], "properties": {"find_menu": {"const": true}}},
       "then": {"required": ["front_revision", "frame_seq", "mode"], "properties": {
         "browser_only": {"const": false}, "line": {"const": "press cmd+f"}, "mode": {"enum": ["background", "drive"]}}},
+      "dependentSchemas": {
+        "tab_action": {"oneOf": [
+          {"properties": {"tab_action": {"const": "next"}, "line": {"const": "press control+tab"}, "browser_only": {"const": false}}},
+          {"properties": {"tab_action": {"const": "previous"}, "line": {"const": "press control+shift+tab"}, "browser_only": {"const": false}}},
+          {"required": ["browser_only"], "properties": {"tab_action": {"const": "new"}, "line": {"const": "press cmd+t"}, "browser_only": {"const": true}}}
+        ]}
+      },
       "examples": [
         {"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2, "search": {"table": "t0", "field": 4, "button": 5, "current_field": 1}}},
         {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true},
-        {"cmd_id": "0005", "line": "press cmd+f", "frame_seq": 19, "mode": "background", "front_revision": 3, "find_menu": true}
+        {"cmd_id": "0005", "line": "press cmd+f", "frame_seq": 19, "mode": "background", "front_revision": 3, "find_menu": true},
+        {"cmd_id": "0006", "line": "press control+tab", "frame_seq": 20, "mode": "drive", "front_revision": 4, "tab_action": "next"},
+        {"cmd_id": "0007", "line": "press cmd+t", "mode": "background", "browser_only": true, "tab_action": "new"}
       ]
     },
     "SafetyEvent": {

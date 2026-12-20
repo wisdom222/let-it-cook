@@ -99,6 +99,9 @@ def test_envelope_enum_and_dispatch_cover_every_event_once():
 def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
+    for action, keys in (("next", "control+shift+tab"), ("previous", "control+tab"), ("new", "cmd+t")):
+        cmd = dict(cmd_id="c", tab_action=action, line="press " + keys)
+        assert errors(envelope("computer.commands", {"cmds": [cmd]}))  # wrong direction or no browser check
     assert errors({"type": "say", "data": {"text": "hi"}})  # brain frames carry id, session, ts
     assert errors(
         envelope(

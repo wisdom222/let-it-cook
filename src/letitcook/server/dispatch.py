@@ -222,7 +222,7 @@ class WireSink(Executor):
         self.clipboard_said = False
         self.instant_target = None  # app and capture layout that matched a direct request
         self.instant = None
-        self.find_focused = False
+        self.shortcut_verified = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
@@ -256,13 +256,17 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
-        if self.instant:
-            if self.instant.browser and cmd.verb == "press":
+        if self.instant and cmd.verb == "press":
+            if self.instant.browser:
                 item["browser_only"] = True
-            if self.instant.find_menu and cmd.verb == "press":
+            if self.instant.find_menu:
                 item["find_menu"] = True
-            if self.instant.point_id and cmd.verb in ("click", "double", "scroll"):
-                item["point_id"] = self.instant.point_id
+            if self.instant.tab_action:
+                if s.mode != "dry-run" and not s.keys_on_target(s.mode):
+                    return ExecResult(cmd, error="stale_target")
+                item["tab_action"] = self.instant.tab_action
+        if self.instant and self.instant.point_id and cmd.verb in ("click", "double", "scroll"):
+            item["point_id"] = self.instant.point_id
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -334,9 +338,9 @@ class WireSink(Executor):
             ):
                 error = "no acknowledgement"
             return ExecResult(cmd, error=error)
-        if self.instant and self.instant.find_bar and isinstance(observed, dict):
+        if self.instant and (effect := self.instant.shortcut_effect) and isinstance(observed, dict):
             via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
-            self.find_focused = observed.get("find") == "focused" and observed.get("via") == (
+            self.shortcut_verified = observed.get(effect[0]) == effect[1] and observed.get("via") == (
                 "ax-press" if self.instant.find_menu else via
             )
         if cmd.verb in MUTATING:
