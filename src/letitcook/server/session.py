@@ -1788,10 +1788,15 @@ class Session:
         try:
             async with asyncio.timeout(self.cfg.app_response_timeout_s):
                 await self.elements.next_table(previous)
-                await self.ring.wait_for(brain.shows_result, newest=True, metadata=True)
+                await self.ring.wait_for(brain.last_input.precedes, newest=True, metadata=True)
                 table = await self.synced_table(timeout=0.3)
                 latest = self.ring.newest()
-                if latest and latest.layout == frame.layout and self.frame_ready(frame) and brain.shows_result(latest):
+                if (
+                    latest
+                    and latest.layout == frame.layout
+                    and self.frame_ready(frame)
+                    and brain.last_input.precedes(latest)
+                ):
                     return table
         except TimeoutError:
             return None
@@ -1820,7 +1825,7 @@ class Session:
 
     async def verify_scroll(self, brain, base, cmd):
         """The Mac can acknowledge an ignored wheel event or send the pixels before the ack."""
-        seq = base.seq
+        seq, mark = base.seq, brain.last_input
 
         def candidate(f):
             nonlocal base, seq
@@ -1828,13 +1833,11 @@ class Session:
                 return True  # wake on a capture pause
             if f.seq <= seq or not f.changed or f.layout != base.layout:
                 return False
-            if not brain.shows_result(f):
+            if not mark.precedes(f, require_capture="client_ts" in f.meta):
                 # A repaint before dispatch or already in flight belongs to the baseline.
-                if f.seq <= brain._seq_at_mutation or "captured" in f.meta:
+                if f.seq <= mark.seq or "captured" in f.meta:
                     base, seq = f, f.seq
                 return False
-            if "client_ts" in f.meta and ("captured" not in f.meta or brain._last_posted_client_t is None):
-                return False  # arrival time cannot date a delayed Mac frame
             if not (rect := f.changed_rect):
                 return "changed_rect" not in f.meta
             x, y, w, h = rect
@@ -1858,7 +1861,7 @@ class Session:
                     if scroll_changed(base, hit, cmd.args["x"], cmd.args["y"]):
                         return
         latest = self.ring.newest()
-        if not latest or not brain.shows_result(latest):
+        if not latest or not mark.precedes(latest):
             raise instant.Unverified("Scroll sent. No new screen frame arrived to verify it.")
         raise instant.Unverified("Scroll sent. No movement verified here. Point at the area to scroll.")
 
@@ -2206,10 +2209,21 @@ class Session:
             if self.frames_held is not None:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
+            live = self.live
             await self.fresh()
+            await self.wait_layout()
+            if live is not self.live:
+                return ["denied: Live session changed"]
+            brain, target = self.brain(), self.instant_target()
+            completed = False
             try:
-                return await self.brain().raw(lines)
+                result = await brain.raw(lines)
+                completed = not brain._stopping()
+                return result
             finally:
+                if live and live is self.live and (not completed or brain.last_input):
+                    # A lost receipt cannot authorize a check against the preceding action.
+                    live.last_action = target, brain.last_input if completed else None
                 await self.label("Listening")
 
     async def insert_answer(self, text):

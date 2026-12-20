@@ -201,8 +201,8 @@ def test_screen_changes_during_a_recheck_are_not_feedback_for_the_later_send():
     gate.hook = update
     timing = dispatch(brain, 'type #1 "Jev"')
     assert len(sink.sent) == 2
-    assert brain._seq_at_mutation == brain.ring.seq == 2
-    assert brain._changes_at_mutation == brain.ring.changes == 2
+    assert brain.last_input.seq == brain.ring.seq == 2
+    assert brain.last_input.changes == brain.ring.changes == 2
     assert timing.extra["risk_ms"] >= 0
 
 
@@ -511,7 +511,7 @@ def test_a_skipped_click_does_not_move_the_click_time(clock, monkeypatch):
         as_coarse_clock(monkeypatch)
     brain, gate, sink, _ = build()
     first = dispatch(brain, "click 10 10")
-    changes = brain._changes_at_mutation
+    mark = brain.last_input
     assert brain._last_dispatch_t == first.dispatched_t
     # On a 15.6 ms clock both clicks often read the same time, and then the
     # checks below could not tell them apart. The click that ran is put one
@@ -522,7 +522,7 @@ def test_a_skipped_click_does_not_move_the_click_time(clock, monkeypatch):
     skipped = dispatch(brain, "click 20 20")
     assert skipped.extra["skipped"] == "interrupted" and skipped.dispatched_t > first.dispatched_t
     assert brain._last_dispatch_t == first.dispatched_t  # the click that ran, not the skipped one
-    assert brain._last_mutating_cmd.raw == "click 10 10" and brain._changes_at_mutation == changes
+    assert brain._last_mutating_cmd.raw == "click 10 10" and brain.last_input is mark
 
 
 def test_a_run_whose_only_click_was_skipped_finishes_on_a_later_done():
@@ -600,8 +600,8 @@ def test_changes_during_the_working_label_are_before_the_input(after_send):
     s.request = request
     brain.executor = WireSink(s)
     dispatch(brain, "click 10 10")
-    assert brain._seq_at_mutation == brain._changes_at_mutation == 2
-    assert brain._moved_since_mutation(None) is after_send
+    assert brain.last_input.seq == brain.last_input.changes == 2
+    assert brain._moved_since_mutation() is after_send
 
 
 @pytest.mark.parametrize("how", [None, "stop", "interrupt"])

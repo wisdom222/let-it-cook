@@ -85,7 +85,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
         frame = brain.ring.newest()
         if brain._stopping() or brain.ring.blocked(generation):
             return RunResult("stopped")
-        if index > 1 and not brain.cfg.dry_run and (not frame or not brain.shows_result(frame)):
+        if index > 1 and not brain.cfg.dry_run and (not frame or not brain.last_input.precedes(frame)):
             return RunResult("stopped", "Check the app before running again.")
         if not frame or not (table := brain.elements.for_frame(frame)):
             break
@@ -144,7 +144,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
                     return RunResult("stopped", "The field was not verified. Nothing was submitted.")
                 continue
             if not await brain.ring.wait_for(
-                brain.shows_result, brain.cfg.app_response_timeout_s, newest=True, metadata=True
+                brain.last_input.precedes, brain.cfg.app_response_timeout_s, newest=True, metadata=True
             ):
                 return RunResult("stopped", "No new screen after the last action. Check the app before running again.")
     else:

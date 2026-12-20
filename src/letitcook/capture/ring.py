@@ -6,6 +6,7 @@ import asyncio
 import math
 import threading
 from collections import deque
+from dataclasses import dataclass
 from itertools import islice
 
 from ..types import Frame
@@ -13,6 +14,19 @@ from ..types import Frame
 
 # Maximum wait for a Mac frame's capture time and changed region after its JPEG.
 META_GRACE_S = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class InputMark:
+    """Frame counters just before dispatch and the two clocks at acknowledgement."""
+
+    seq: int
+    changes: int
+    sent: float
+    posted: float | None
+
+    def precedes(self, frame: Frame, *, require_capture=False) -> bool:
+        return frame.seq > self.seq and shows_after(frame, self.sent, self.posted, require_capture=require_capture)
 
 
 class FrameRing:
@@ -102,15 +116,22 @@ class FrameRing:
         with self._lock:
             return self._frames[-1] if self._frames else None
 
-    def for_turn(self, count: int, inspected: Frame | None) -> tuple[list[Frame], bool]:
+    def for_turn(self, count: int, inspected: Frame | None, *, same_pixels=False) -> tuple[list[Frame], bool]:
         """Only the most recent continuous view. Never bridge a switch away and back."""
         if count == 1 and inspected is None:
             return self.latest(), False
         with self._lock:
+            if not self._frames:
+                return [], False
             newest = self._frames[-1]
             frames, found = [], False
             for i, f in enumerate(reversed(self._frames)):
                 if f.layout != newest.layout or f.meta.get("front") != newest.meta.get("front"):
+                    break
+                if same_pixels and (
+                    f.jpeg != newest.jpeg
+                    or (f is not inspected and "client_ts" in f.meta and not f.meta.get("meta_received"))
+                ):
                     break
                 if i < count and (not frames or frames[-1].changed or f.jpeg != frames[-1].jpeg):
                     frames.append(f)
@@ -119,6 +140,30 @@ class FrameRing:
                     break
         frames.reverse()
         return frames, found
+
+    def still_shows(self, frame: Frame) -> bool:
+        """Only identical heartbeats can carry an in-flight verdict forward."""
+        return self.current(frame) and self.for_turn(1, frame, same_pixels=True)[1]
+
+    async def wait_result(self, mark: InputMark, ready, timeout: float) -> Frame | None:
+        """Wait for changed pixels, including a response that beat the acknowledgement."""
+        base = self.get(mark.seq)
+        if not base or not self.current(base) or ("client_ts" in base.meta and mark.posted is None):
+            return None
+
+        def changed(frame):
+            if not self.current(base) or self._frames[0].seq > mark.seq:
+                return True  # stop waiting if the starting view is gone
+            if not ready(frame):
+                return False
+            # Under the ring lock. A late pre-input repaint sets a new baseline.
+            for f in reversed(self._frames):
+                if not mark.precedes(f, require_capture="client_ts" in f.meta):
+                    return frame.jpeg != f.jpeg
+            return False
+
+        hit = await self.wait_for(changed, timeout, newest=True)
+        return hit if hit and self.current(base) and self.for_turn(1, base)[1] else None
 
     def get(self, seq: int) -> Frame | None:
         with self._lock:
@@ -207,8 +252,8 @@ class FrameRing:
         )
 
 
-def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
+def shows_after(f: Frame, t: float, client_t: float | None, *, require_capture=False) -> bool:
     captured = f.meta.get("captured")
-    if client_t is not None and isinstance(captured, (int, float)) and not isinstance(captured, bool):
+    if client_t is not None and type(captured) in (int, float) and math.isfinite(captured):
         return captured > client_t
-    return f.t > t
+    return not require_capture and f.t > t

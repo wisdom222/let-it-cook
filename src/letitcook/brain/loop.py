@@ -21,7 +21,7 @@ from ..act.events import OSEvent
 from ..act.executor import Executor, ExecResult, global_shortcut
 from ..act.focus import MacFrontApp, bring_to_front
 from ..act.mapping import Mapping
-from ..capture.ring import FrameRing
+from ..capture.ring import FrameRing, InputMark
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -42,7 +42,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..decide.structured import number
+from ..decide.structured import screen_answer
 from ..elements import TEXT_ROLES
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
@@ -365,10 +365,8 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
-        self._last_posted_client_t: float | None = None  # Mac clock for the last successful action
+        self.last_input: InputMark | None = None
         self._last_mutating_cmd: Command | None = None
-        self._changes_at_mutation: int | None = None  # the ring's change count before that command
-        self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: set[asyncio.Task] | None = None  # only during a planner run
         self._response: asyncio.Task[bool] | None = None  # last input of this turn
         self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
@@ -485,15 +483,9 @@ class Brain:
         start = time.perf_counter()
         try:
             async with asyncio.timeout(8.0):
-                (a,) = await self.decider.decide([q], text=text, images=[frame])
-            if self.frame_ready and not self.frame_ready(frame):
+                a = screen_answer(q, await self.decider.decide([q], text=text, images=[frame]))
+            if a is None or self.frame_ready and not self.frame_ready(frame):
                 return None
-            if a.name != q.name or a.kind != q.kind:
-                raise ValueError
-            if q.kind == "predicate":
-                number(a.probability)
-            elif not isinstance(a.choice, str) or a.choice not in q.options:
-                raise ValueError
         except Exception as exc:
             error = type(exc).__name__
             self.print(f"decide {q.name} failed: {error}")
@@ -1291,8 +1283,7 @@ class Brain:
                 self._response.add_done_callback(self._watchers.discard)
             if res.error is None:
                 self._last_mutating_cmd = cmd
-                self._seq_at_mutation, self._changes_at_mutation = res.before_send or before
-                self._last_posted_client_t = res.posted_client_t
+                self.last_input = InputMark(*(res.before_send or before), timing.dispatched_t, res.posted_client_t)
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -2038,7 +2029,7 @@ class Brain:
         if self._response is None:
             return False
         cmd, self._last_mutating_cmd = self._last_mutating_cmd, None
-        if await self._response or cmd is None or self._moved_since_mutation(self._last_posted_client_t):
+        if await self._response or cmd is None or self._moved_since_mutation():
             return False
         if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
             hint = (
@@ -2052,7 +2043,7 @@ class Brain:
         self.feedback.append(f"No visible screen change after {cmd.as_written}. {hint}")
         return True
 
-    def _moved_since_mutation(self, client_t: float | None) -> bool:
+    def _moved_since_mutation(self) -> bool:
         """The ring counted a changed frame since the last click or Return.
         Counted, not timed: a coarse clock  can stamp the frame that
         shows the change with the input's own time, and a client's frame can
@@ -2062,18 +2053,18 @@ class Brain:
         `captured`, as in ring.shows_after), a changed frame captured before
         the input does not count, even when it arrived after the input was
         sent; one captured at the input's own time does."""
-        c0 = self._changes_at_mutation
+        mark = self.last_input
         changes = self.ring.changes
-        if c0 is None or changes <= c0:
+        if mark is None or changes <= mark.changes:
             return False
-        if client_t is None or self._seq_at_mutation is None:
+        if mark.posted is None:
             return True
-        new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > self._seq_at_mutation]
-        if len(new) < changes - c0:
+        new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > mark.seq]
+        if len(new) < changes - mark.changes:
             return True  # some fell out of the ring: their capture time is unknown
         for f in new:
             cap = f.meta.get("captured")
-            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= client_t:
+            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= mark.posted:
                 return True
         return False
 
@@ -2142,7 +2133,7 @@ class Brain:
     async def _completion(self, frame: Frame, summary: str) -> float | None:
         text = f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame)
         answer = await self._decide(dq.step_done(), frame, text)
-        return answer.probability if answer else None
+        return answer.probability if answer and self.ring.still_shows(frame) else None
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -2344,7 +2335,7 @@ class Brain:
                         f"model said done but the app held the screen until the deadline ({self._verify_held}), "
                         "so it was not checked"
                         if self._verify_held
-                        else "model said done but step_done returned no verdict"
+                        else "check the app before repeating the action"
                     )
                     break
                 if p is not None and p < self.cfg.done_threshold:

@@ -206,6 +206,7 @@ def test_in_the_app_a_skipped_stroke_gets_no_command_id_and_does_not_stop_the_ta
         lines += "box 1 1 5 5 @status keep\n"
         try:
             brain = s.brain(model=FakeProvider(script=[lines, 'done "drew it"\n']))
+            brain.decider = FakeDecider({"step_done": 0.9})
             brain.cfg.draw = True
             result = await brain.run("draw lines")
             return result, sent, brain, events

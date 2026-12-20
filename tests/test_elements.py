@@ -491,6 +491,7 @@ def test_tables_only_from_a_target_app_client():
 
 
 def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
+    monkeypatch.setenv("LET_IT_COOK_FAKE_ANSWERS", '{"step_done": 0.9}')
     planner = FakeProvider(script=['type #1 "Jev"\npress #2\ndone "searched"\n'])
     monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
 
@@ -515,6 +516,7 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
 
 
 def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
+    monkeypatch.setenv("LET_IT_COOK_FAKE_ANSWERS", '{"step_done": 0.9}')
     planner = FakeProvider(script=["press #2\n", 'done "new"'])
     monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
 

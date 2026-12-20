@@ -33,6 +33,7 @@ from ..capture.gate import encode_jpeg
 from ..capture.ring import META_GRACE_S
 from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
 from ..decide.base import Question
+from ..decide.structured import screen_answer
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -48,7 +49,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Let it Cook locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
-- check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
+- check(question): confirm a visible outcome. An act receipt only means input was sent. If evidence is missing, say so and do not repeat the action.
 - say(text): show a short message on screen (for things the user must read).
 - draw(lines): draw on the user's screen to show where, never acting, one line per item:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
@@ -261,7 +262,7 @@ class LiveAgent:
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
         self.denials = 0
-        self.last_act_t: float | None = None
+        self.last_action = None
         self.deltas = getattr(session, "owner", False) and "live.delta" in session.capabilities
         self._reset_reply()
         self.user_text = ""
@@ -545,6 +546,7 @@ class LiveAgent:
             if ev.active:
                 # The Mac flushes on speech start, before a provider confirms cancellation.
                 self._reset_reply()
+                self.last_action = None  # a late transcript alone cannot clear the previous input
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
@@ -750,7 +752,6 @@ class LiveAgent:
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
-                    self.last_act_t = self.s.clock.now()
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
@@ -786,22 +787,40 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
-        if self.last_act_t is not None:
-            # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
-        frame = self.s.ring.visible()
-        if frame is None:
-            return {"ok": False, "error": "no screen frame"}
+        s, ring = self.s, self.s.ring
+        unavailable = {"ok": False, "error": "No current evidence. Do not repeat the action."}
+        async with self.act_lock:  # wait for a pending receipt, never block input on the verifier
+            action = self.last_action
+        if action:
+            target, mark = action
+            frame = await ring.wait_result(mark, self._ready, 1.2) if mark else None
+        else:
+            await s.wait_layout()
+            frame, target = ring.visible(), s.instant_target()
+
+        def current():
+            return (
+                not (self.closed or self.user_speaking or s.stopping or self.act_lock.locked() or s.guard_tripped())
+                and (s.live is None or s.live is self)
+                and self.last_action is action
+                and s.instant_target() == target
+            )
+
+        if not frame or not self._ready(frame) or not current():
+            return unavailable
+        if "client_ts" in frame.meta and not frame.meta.get("meta_received"):
+            return unavailable
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
-        async with asyncio.timeout(8):
-            answers = await self.decider.decide([q], images=[frame])
-        if not self.s.ring.current(frame):
-            return {"ok": False, "error": "screen changed during check"}
         self.metrics.decisions += 1
-        p = answers[0].probability if answers else None
-        if p is None:
-            return {"ok": False, "error": "no answer"}
-        return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+        try:
+            async with asyncio.timeout(8):
+                answer = screen_answer(q, await self.decider.decide([q], images=[frame]))
+        except Exception:
+            return unavailable
+        if answer is None or not current() or not ring.still_shows(frame):
+            return unavailable
+        p = answer.probability
+        return {"ok": True, "answer": "yes" if p > 0.5 else "no", "probability": p}
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

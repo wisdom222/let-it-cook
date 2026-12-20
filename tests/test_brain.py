@@ -97,7 +97,7 @@ def test_target_hint_only_describes_the_original_point_on_the_first_turn(text, c
     "answer",
     [
         Answer("step_done", "predicate", probability=value)
-        for value in (True, -0.1, 1.1, float("nan"), float("inf"), "0.9")
+        for value in (True, -0.1, 0.5, 1.1, float("nan"), float("inf"), "0.9")
     ]
     + [Answer("needs_replan", "predicate", probability=1), Answer("step_done", "choice", probability=1)],
 )
@@ -110,6 +110,26 @@ def test_invalid_completion_reply_cannot_verify_the_task(answer):
     brain.decider.decide = decide
     result = asyncio.run(brain.run("check the label"))
     assert result.status == "unverified" and result.verified_p is None
+
+
+@pytest.mark.parametrize("case", ["heartbeat", "replacement", "switch back", "repaint"])
+def test_completion_only_survives_heartbeats(case):
+    brain, planner, *_ = make('done "ready"\n', dry_run=False)
+
+    async def decide(*args, images, **kwargs):
+        (frame,) = images
+        if case == "switch back":
+            brain.ring.push(Frame(frame.jpeg, 1280, 831, 1, display=DISPLAY, meta={"window_revision": 2}))
+        if case in ("replacement", "repaint"):
+            brain.ring.push(Frame(b"new", 1280, 831, 2, display=DISPLAY))
+        if case != "replacement":
+            brain.ring.push(Frame(frame.jpeg, 1280, 831, 3, display=DISPLAY))
+        return [Answer("step_done", "predicate", probability=0.99)]
+
+    brain.decider.decide = decide
+    result = asyncio.run(brain.run("check the label"))
+    assert result.status == ("done" if case == "heartbeat" else "unverified")
+    assert len(planner.calls) == 1
 
 
 def test_stop_during_target_selection_prevents_the_next_model_request():
@@ -362,7 +382,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     _screen_moves_after_each_action(brain)  # the click selected the row
     result = asyncio.run(brain.run("select the row"))
     assert result.status == "unverified" and result.verified_p is None
-    assert result.summary == "selected" and "step_done" in result.error
+    assert result.summary == "selected" and "before repeating" in result.error
     assert len(provider.calls) == 1 and len(clicks(backend)) == 1
 
 

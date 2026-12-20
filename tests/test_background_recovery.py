@@ -34,6 +34,7 @@ from letitcook.commands import GUIDE_VERBS, MUTATING, Command, grid_to_frame, pa
 
 def planner(monkeypatch, turns, seen):
     """A planner that writes turns[i] on its i-th turn and records what it was sent."""
+    monkeypatch.setenv("LET_IT_COOK_FAKE_ANSWERS", '{"step_done": 0.7}')
 
     class Planner(FakeProvider):
         async def stream(self, messages, *a, **kw):

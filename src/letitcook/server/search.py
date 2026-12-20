@@ -51,7 +51,7 @@ async def verify_search(brain, original):
     found, empty, failed, unverified = _NOTICES.get(label, _NOTICES["Search"])
     messages = _messages(field["value"])
     prior = _evidence(original, messages) | _evidence(before, messages)
-    seq = brain._seq_at_mutation
+    seq = brain.last_input.seq
     # A fresh AX table may precede the press acknowledgement or follow a loading screen.
     # A repaint, a clock tick or an old result in the same location proves nothing.
     with suppress(TimeoutError):
@@ -69,7 +69,7 @@ async def verify_search(brain, original):
                 if session.instant_target() != sink.instant_target or brain._stopping():
                     break
                 states = _evidence(table, messages)
-                if not brain.shows_result(frame) or "captured" not in frame.meta or brain._last_posted_client_t is None:
+                if not brain.last_input.precedes(frame, require_capture=True):
                     prior.update(states)
                     continue
                 if table.after_search != brain.timings[-1].extra["cmd_id"] or len(states) != 1 or states & prior:

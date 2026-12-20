@@ -306,7 +306,9 @@ def test_spoken_request_reaches_the_planner_and_the_fixture(lang, offline, whisp
         assert planner.calls[0]["messages"][1].content.startswith(f"Task: {RECORDED[f'{lang}_open_type']}")
         assert c.lines == [FIRST, 'type "hello"', 'say "I typed hello"', 'done "typed hello"']
         assert [s["text"] for s in c.of("say")] == ["I typed hello"]
-        assert c.of("error") == []
+        # A single static frame and an offline checker cannot verify what the planner claims.
+        assert c.of("task.updated")[-1]["outcome"] == "unverified"
+        assert [e["code"] for e in c.of("error")] == ["unverified"]
 
     wire(local(lang), body, monkeypatch)
     (req,) = whisper.posts()
@@ -371,7 +373,8 @@ def test_noise_starts_nothing_and_the_session_still_answers(name, offline, whisp
         mark = len(c.events)
         whisper.text = RECORDED["en_open_type"]
         await c.speak("en_open_type")
-        assert (await c.wait(finished, 10, mark))["data"]["state"] == "done"
+        assert (await c.wait(finished, 10, mark))["data"]["outcome"] == "unverified"
+        assert c.lines.count('type "hello"') == 1
 
     wire(local("en"), body, monkeypatch)
     assert len(whisper.posts()) == (1 if name == "silence" else 2)
@@ -385,9 +388,9 @@ def test_a_very_fast_speaker_does_not_crash_the_session(offline, whisper, monkey
 
     async def body(c, created, planner):
         await c.speak("en_fast")
-        assert (await c.wait(finished, 10))["data"]["state"] == "done"
+        assert (await c.wait(finished, 10))["data"]["outcome"] == "unverified"
         assert c.of("task.updated")[0]["title"] == RECORDED["en_fast"]
-        assert c.of("error") == []
+        assert [e["code"] for e in c.of("error")] == ["unverified"]
 
     wire(local("en"), body, monkeypatch)
     assert offline == []

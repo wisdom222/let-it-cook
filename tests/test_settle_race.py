@@ -11,6 +11,7 @@ No TCP, model or OS input: real WebSocket frames against a fake planner.
 """
 
 import asyncio
+import json
 import time
 from io import BytesIO
 
@@ -139,6 +140,29 @@ def test_shows_after_rules():
     assert shows_after(f(10.5), ack_t, at) and not shows_after(f(9.9), ack_t, at)  # no `captured`
     assert not shows_after(f(9.9, captured=1.6), ack_t, None)  # no `at`: the ack rule
     assert not shows_after(f(9.9, captured=True), ack_t, at)  # not a time
+    for missing in (None, False, "1.6", float("inf"), float("nan")):
+        assert not shows_after(f(10.5, missing), ack_t, at, require_capture=True)
+    assert not shows_after(f(10.5, 1.6), ack_t, None, require_capture=True)
+
+
+def test_completion_tracks_the_recipient_even_before_the_next_frame():
+    async def run(target):
+        async with client("background", target_app=target) as (_, s):
+            brain = s.brain()
+            brain.task = "check the label"
+            answer = FakeDecider({"step_done": 0.95})
+
+            async def decide(*args, **kwargs):
+                for app in ("Other", "Fixture"):
+                    await s.receive(json.dumps(dict(type="client.state", data=dict(frontmost_app=app))))
+                return await answer.decide(*args, **kwargs)
+
+            s.state["frontmost_app"] = "Fixture"
+            brain.decider.decide = decide
+            return await brain._verify_done("label changed")
+
+    assert asyncio.run(run(None)) is None
+    assert asyncio.run(run("Fixture")) == 0.95  # an unrelated app can come forward over a private target
 
 
 def test_ring_waits_by_capture_time():
@@ -212,6 +236,7 @@ def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
         async with client("background") as (_, session):
             script = ["click 10 10\nclick 20 20\n", 'note "checking"\n', 'done "read"\n']
             brain = session.brain(model=FakeProvider(script=script))
+            brain.decider = FakeDecider({"step_done": 0.9})
             brain._clock_changed(ActionTiming(1, 1, "refused before dispatch"))
             assert not brain._clock_updates
             brain.cfg.early_done_threshold = None

@@ -533,6 +533,20 @@ Each measurement is the median of eight alternating process pairs, 30 batches pe
 
 On a real Mac, ten lookups in each of FixtureApp's main window, popover and menu gave 20 expected targets and ten expected misses. Archive followed the open container and the password field was absent. This check read the app's Accessibility tree without posting input.
 
+### Checking the result of Live input
+
+Each service ran 28 [screen check](../tests/test_live.py) scenarios 20 times in Background mode on one Mac. A simulated app sent 240 × 168 JPEGs and input receipts. The verifier was scripted, including wrong question names, malformed scores and an unknown verdict. All three kept 80 supported yes and 20 supported no answers. A separate dry run produced the same decisions.
+
+| Service | Unsupported yes / no | Verifier calls | JPEG bytes to verifier | Ready result, median / p95 ms |
+|---|---:|---:|---:|---:|
+| Freefall 67d3757 | 440 / 20 | 560 | 720,720 | 1,205.43 / 1,207.38 |
+| Let it Cook d327969 | 420 / 20 | 560 | 720,720 | 1,203.83 / 1,205.83 |
+| With input and capture times | 0 / 0 | 420 | 540,540 | 0.47 / 0.82 |
+
+The timing column uses 24 separate serial trials per build, from fixture setup through the answer. Median Python CPU times were 3.73, 1.97 and 0.42 ms. Both older versions waited the full 1.2 seconds even with a result ready. Delaying the capture metadata by 20 ms gave 22.90 / 23.10 ms on the revised version. A missing result can still take 1.2 seconds. No paid tokens or network calls were involved.
+
+In 450 further trials, a tone triggered Live over a local socket. A recording event sink changed a hidden AppKit tab group. The test used the Swift client's command results, JPEGs of the control and a scripted verifier comparing them with the selected tab. It counted 150 correct selections, 30 wrong tabs and 270 unconfirmed outcomes, with one key chord per trial. Median / p95 from audio submission to a ready answer was 11.52 / 21.88 ms over 30 trials. These measurements exclude human speech, app permissions, physical input and model latency. The change added 79 runtime lines.
+
 ### Live frame pacing
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.

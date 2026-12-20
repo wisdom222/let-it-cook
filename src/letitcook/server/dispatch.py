@@ -12,7 +12,6 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
-from ..capture.ring import shows_after
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -443,13 +442,11 @@ class SessionBrain(Brain):
             hints.append("Client state (untrusted): " + json.dumps(state)[:1024])
         return hints
 
-    def shows_result(self, frame):
-        """Past the send, even if the result arrived before the acknowledgement."""
-        return (
-            self._seq_at_mutation is not None
-            and frame.seq > self._seq_at_mutation
-            and shows_after(frame, self._last_dispatch_t, self._last_posted_client_t)
-        )
+    async def _completion(self, frame, summary):
+        session = self.executor.s
+        scope = session.input_scope()
+        result = await super()._completion(frame, summary)
+        return result if scope == session.input_scope() else None
 
     def _stopping(self):
         s = self.executor.s

@@ -13,6 +13,7 @@ from PIL import Image
 
 from letitcook.capture.ring import FrameRing
 from letitcook.config import Config
+from letitcook.decide.base import Answer
 from letitcook.elements import ElementStore
 from letitcook.live import Resolver, make_backend, match_ax
 from letitcook.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
@@ -335,6 +336,137 @@ def test_live_keeps_color_changes_and_crops_the_original_mac_pixels(crops, mode)
     assert sent.meta["region"] == current.meta["region"] and "crop" not in current.meta
     with Image.open(BytesIO(current.jpeg)) as img:
         assert sent.jpeg == encode_jpeg(img.convert("RGB").crop((x, y, *size)), 75)
+
+
+@pytest.mark.parametrize(
+    "case",
+    (
+        "old delayed missing same window early valid split next change front back "
+        "late equal undated real transcript gap stopped replaced lost"
+    ).split(),
+)
+def test_live_check_needs_current_evidence_from_after_input(case):
+    async def run():
+        s, _ = local_session()
+        s.emit, s.local = AsyncMock(), False
+        s.state["frontmost_app"] = "Fixture"
+        s.live = agent = LiveAgent(s, FakeLiveBackend(), None, Mock())
+
+        def push(value, captured, revision=1):
+            b = BytesIO()
+            Image.new("RGB", (240, 160), value).save(b, "JPEG")
+            frame = s.ring.push(Frame(b.getvalue(), 240, 160, s.clock.now(), meta={"client_ts": 30}))
+            if captured:
+                frame.meta.update(captured=captured, meta_received=True, window_revision=revision)
+            return frame
+
+        async def request(*args, **kw):
+            if case == "lost":
+                return None
+            if case == "early":
+                push("white", 21)
+            if case == "replaced":
+                s.live = LiveAgent(s, FakeLiveBackend(), None, Mock())
+            return {"ok": True, "at": None if case == "missing" else 20}
+
+        async def decide(questions, *, images):
+            if case == "next":
+                await agent.tool_act(["press tab"])
+            if case == "change":
+                push("red", 22)
+            if case == "front":
+                s.state["frontmost_app"] = "Other"
+            if case == "gap":
+                s.note_frames_held("paused")
+                s.note_frames_held(None)
+                push("white", 23)
+            if case == "stopped":
+                s.stopping = True
+            if case == "back":
+                push("red", 22, 2)
+                push("white", 23)
+            if case == "valid":
+                push("white", 23)
+            return [Answer("check", "predicate", probability=0.9)]
+
+        s.request = request
+        agent.decider.decide = AsyncMock(side_effect=decide)
+        push("black", 18)
+        try:
+            assert (await agent.tool_act(["press return"]))["ok"] is (case != "lost")
+            if case == "replaced":
+                assert s.live.last_action is None
+                return
+            if case == "transcript":
+                await agent._on_event(LiveEvent("transcript_in", text="press return", final=True))
+            if case in ("late", "equal", "undated", "real"):
+                push("red" if case == "real" else "white", {"equal": 20, "undated": None}.get(case, 19))
+            if case == "split":
+                f = push("white", None)
+                work = asyncio.create_task(agent.tool_check("Saved?"))
+                await asyncio.sleep(0)
+                agent.decider.decide.assert_not_called()
+                f.meta.update(captured=21, meta_received=True, window_revision=1)
+                s.ring.notify()
+                result = await work
+            else:
+                if case not in ("old", "early", "transcript"):
+                    push(
+                        "black" if case == "same" else "white",
+                        19 if case == "delayed" else 21,
+                        2 if case == "window" else 1,
+                    )
+                result = await agent.tool_check("Saved?")
+            assert result["ok"] == (case in ("early", "valid", "split", "real"))
+            if case in (
+                "old",
+                "delayed",
+                "missing",
+                "lost",
+                "same",
+                "window",
+                "late",
+                "equal",
+                "undated",
+                "transcript",
+            ):
+                agent.decider.decide.assert_not_called()
+        finally:
+            s.stopping = False
+            s.live = None
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [Answer("check", "predicate", probability=p)]
+        for p in (True, 0.5, -1, 2, math.inf, math.nan, "0.8", None, 0.1, 0.9)
+    ]
+    + [
+        [],
+        [Answer("check", "predicate", probability=0.9)] * 2,
+        [Answer("other", "predicate", 1)],
+        [Answer("check", "choice", 1)],
+    ],
+)
+def test_live_check_does_not_turn_an_uncertain_or_malformed_verdict_into_a_fact(replies):
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, Mock())
+        try:
+            agent.decider.decide = AsyncMock(return_value=replies)
+            result = await agent.tool_check()
+            if len(replies) == 1 and replies[0].probability in (0.1, 0.9):
+                assert result["ok"] and result["answer"] == ("yes" if replies[0].probability == 0.9 else "no")
+            else:
+                assert not result["ok"] and "answer" not in result
+        finally:
+            await s.close()
+
+    asyncio.run(run())
 
 
 def test_live_retries_a_declined_crop_against_the_last_accepted_screen():
@@ -1472,7 +1604,6 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
         agent.refs = {}
         agent.act_lock = asyncio.Lock()
         agent.denials = 0
-        agent.last_act_t = None
         seen = []
 
         async def live_act(lines):
@@ -1499,7 +1630,6 @@ def test_tool_act_does_not_stop_after_typing_those_words():
         agent.refs = {}
         agent.act_lock = asyncio.Lock()
         agent.denials = 0
-        agent.last_act_t = None
         seen = []
 
         async def live_act(lines):

@@ -29,6 +29,19 @@ def number(value, maximum=1):
     return float(value)
 
 
+def screen_answer(question, replies):
+    """Only a single matching judgment can verify a screen or pick a target."""
+    (answer,) = replies
+    if answer.name != question.name or answer.kind != question.kind:
+        raise ValueError("Mismatched decision")
+    if question.kind == "predicate":
+        if number(answer.probability) == 0.5:  # also the offline decider's unknown verdict
+            return None
+    elif not isinstance(answer.choice, str) or answer.choice not in question.options:
+        raise ValueError("Unknown choice")
+    return answer
+
+
 def _field(row, key):
     """One required field of an answer row, as a ValueError when missing."""
     if not isinstance(row, dict):
