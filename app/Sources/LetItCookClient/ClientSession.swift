@@ -158,6 +158,7 @@ public final class ClientSession {
             tables.removeAll()
             submittedSearch = nil
             pendingElements = nil
+            noteFindWindow(nil)
             lastFocus = nil
             lastFocusAfter = nil
             overlay?.model.cancelPreview()
@@ -188,7 +189,7 @@ public final class ClientSession {
     public var inputUnfinished: Bool { firstText != nil || inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
-    var readFindBar: (pid_t) -> FindBar? = FindBar.init
+    var readFindBar: (pid_t, AXNode?) -> FindBar? = FindBar.init
     public private(set) var live: LiveState?
     private(set) var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
@@ -196,8 +197,9 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     private var lastFront: ProcessIdentity?
+    private var findWindow: AXNode?
     private var frontRevision: UInt32 = 0
-    var lastFocus: (role: String, title: String, context: String)?
+    var lastFocus: AXSearch.Focus?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
@@ -1229,6 +1231,11 @@ public final class ClientSession {
         config.mode == .background && config.captureMode == .screen && config.targetApp == nil
     }
 
+    private var offersFind: Bool {
+        config.ownerToken?.isEmpty == false && live == nil && liveRequest == nil && config.targetApp == nil && config.captureMode == .screen
+            && (config.mode == .background || config.mode == .drive && config.driveConsent)
+    }
+
     private func noteFront(_ pid: pid_t?) {
         let visible = config.captureMode == .app ? executor.capturedApp.flatMap { $0.pid == pid ? $0 : nil }
             : pid.flatMap(ProcessIdentity.of)
@@ -1243,10 +1250,16 @@ public final class ClientSession {
             overlay?.model.showError("Front app changed. Try again.")
         }
         generationLock.withLock { frontRevision &+= 1 }
+        findWindow = nil
         if config.targetApp == nil {
             lastFocus = nil
             lastFocusAfter = nil
         }
+    }
+
+    func noteFindWindow(_ window: AXNode?) {
+        if let old = findWindow, window.map({ CFEqual(old.element, $0.element) }) != true { invalidateFront() }
+        findWindow = window
     }
 
     func publishState(force: Bool = false) {
@@ -1278,14 +1291,17 @@ public final class ClientSession {
             let app = config.targetApp == nil ? (front?.processIdentifier == executor.ownPID ? nil : front)
                 : AXSearch.app(target: config.targetApp, bound: bound)
             let after = lastRanCmd, seq = lastFrameSeq, revision = frontRevision
+            let checkMenu = offersFind
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
+                let document = checkMenu && FindMenu.apps.contains(app?.bundleURL?.path ?? "")
+                let f = AXSearch.focus(of: app, document: document)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.readingFocus = false
                     guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound,
                           self.config.targetApp != nil || revision == self.frontRevision else { return }
-                    self.lastFocus = f
+                    self.noteFindWindow(f?.window)
+                    self.lastFocus = f?.info
                     self.lastFocusAfter = after
                 }
             }
@@ -1303,6 +1319,7 @@ public final class ClientSession {
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_front = keysFront
         s.drive_consent = config.driveConsent
+        if findWindow != nil && offersFind && canRead && lastFront != nil { s.find_menu = true }
         s.frames_held = framesHeld?.why.rawValue
         if config.mode == .drive || trackBackgroundKeys, lastFront != nil { s.front_revision = frontRevision }
         s.frames_held_since = framesHeld?.since
@@ -1684,6 +1701,12 @@ public final class ClientSession {
             finish(cmd, .staleTarget)
             return
         }
+        if cmd.find_menu == true, command != .press(keys: ["cmd", "f"]) || cmd.browser_only == true
+            || !offersFind || lastState?.find_menu != true || cmd.front_revision == nil || findWindow == nil
+            || cmd.frame_seq == nil || mapping == nil || cmd.mode == "dry-run" {
+            finish(cmd, .staleTarget)
+            return
+        }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type = command {
             insertPending = false
@@ -1768,12 +1791,13 @@ public final class ClientSession {
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
         }
-        let checkingFind = cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
+        let checkingFind = cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checkingFind
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
         let recipient = lastFront, desktop = desktop
+        let document = cmd.find_menu == true ? findWindow : nil
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
             backend.interruption = { [unowned self] in
@@ -1800,8 +1824,8 @@ public final class ClientSession {
             }
             backend.pointPID = pointPID
             var find: FindBar?
-            if checkingFind { backend.beforeBrowserKeys = { find = self.readFindBar($0) } }
-            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeBrowserKeys = nil }
+            if checkingFind { backend.beforeFind = { find = self.readFindBar($0, document) } }
+            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeFind = nil }
             let out: ExecOutcome
             if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
@@ -1809,7 +1833,8 @@ public final class ClientSession {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true, searchField: field)
             } else {
-                out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press")
+                out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
+                                      findWindow: document)
             }
             if out.ok, let find {
                 // Stop synchronizes with the input queue. Never wait for the UI on it.

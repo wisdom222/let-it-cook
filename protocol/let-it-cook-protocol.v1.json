@@ -337,7 +337,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object", "description": "Client observations for this command. For browser Find, find=focused alongside via confirms a new native Find field in the original window."}
+        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
     },
@@ -376,6 +376,7 @@
         "held": {"type": "array", "items": {"type": "string"}},
         "frontmost_app": {"type": ["string", "null"]},
         "keys_front": {"type": "boolean", "description": "In Background without an app binding, whether keyboard input goes to the foreground process. False includes an unresolved recipient. It discloses no other app name."},
+        "find_menu": {"type": "boolean", "description": "The Mac retains a supported front document window for a native Find request. No window name or menu text is sent."},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Session-local revision of the foreground process and keyboard routing. Echoed on direct input to that process so a queued action expires when it changes. No process id is sent."},
         "frontmost_bundle": {"type": ["string", "null"], "maxLength": 255, "description": "The macOS bundle id of the app frontmost_app names, under the same rule (with a target app, only the target's), and only while key lines go to that app (in Background mode keys go to the app last acted on, which may be behind). The safety gate lets Return in a text area run without asking only in a short list of document and editor apps it names. Absent: unknown."},
         "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
@@ -387,7 +388,10 @@
         "frames_held": {"type": "string", "maxLength": 200, "description": "Reason for pausing the screen. Capture interruption, display changes and lost Accessibility access are reported immediately. Uncertain masking checks have a 2 s grace period. The service requires both a cleared hold and a new frame before using the screen again."},
         "frames_held_since": {"type": "number", "description": "Session clock time the hold began."}
       },
-      "examples": [{"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}}]
+      "examples": [
+        {"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}},
+        {"held": [], "frontmost_app": "TextEdit", "pointer": {"x": 90, "y": 10}, "front_revision": 3, "keys_front": true, "find_menu": true}
+      ]
     },
     "FrameMeta": {
       "x-events": ["media.frame.meta"], "x-direction": "client-to-brain", "x-swift": "FrameMeta",
@@ -521,6 +525,7 @@
         "frame_seq": {"type": "integer", "minimum": 0},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "On direct Drive input and unbound Background keys going to the foreground, the client.state revision used to choose the action. Reject if the foreground process or key recipient changed."},
         "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
+        "find_menu": {"type": "boolean", "description": "For press cmd+f, require the reported window and its enabled Find menu item. Use AXPress once and never synthesize the chord."},
         "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
@@ -536,9 +541,13 @@
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
       },
+      "if": {"required": ["find_menu"], "properties": {"find_menu": {"const": true}}},
+      "then": {"required": ["front_revision", "frame_seq", "mode"], "properties": {
+        "browser_only": {"const": false}, "line": {"const": "press cmd+f"}, "mode": {"enum": ["background", "drive"]}}},
       "examples": [
         {"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2, "search": {"table": "t0", "field": 4, "button": 5, "current_field": 1}}},
-        {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true}
+        {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true},
+        {"cmd_id": "0005", "line": "press cmd+f", "frame_seq": 19, "mode": "background", "front_revision": 3, "find_menu": true}
       ]
     },
     "SafetyEvent": {

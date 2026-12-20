@@ -1,9 +1,5 @@
-"""Browser shortcuts (find bar, back, forward, reload, new tab) run locally
-only when a known browser is the app input goes to: the target app, else the
-app the client reports in front. Elsewhere the same keys do something else
-(cmd+r is Run in Xcode and Reply in Mail, cmd+[ outdents in code editors), so
-the phrase goes to the model as before. Undo stays global. No TCP, model or
-real input."""
+"""Browser shortcuts require a browser. A Mac document can offer its own
+Find menu and must acknowledge an AX press. No TCP, model or real input."""
 
 import asyncio
 import json
@@ -13,8 +9,11 @@ import pytest
 from test_instant import NoNetwork, ack, client, send, until
 
 from letitcook import instant
+from letitcook.server.dispatch import MissingKey
+from letitcook.server.session import HEADER
 
 BROWSER_PHRASES = ["Open the find bar.", "find", "go back", "go forward", "reload", "refresh", "new tab", "atrás"]
+DOCUMENT_FIND = ["Open the find bar.", "Please show Find", "打开查找栏", "請打開尋找列。", "Abre la barra de búsqueda."]
 NOT_BROWSERS = [
     "Xcode",
     "Mail",
@@ -91,6 +90,191 @@ def test_open_the_find_bar_is_not_opened_as_an_app(app):
     # Without the shortcut, "open the find bar" must not fall through to
     # `open "find bar"`.
     assert instant.match("open the find bar", app=app) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    DOCUMENT_FIND + ["打开查找框", "顯示尋找視窗", "请开启寻找框", "开启寻找视窗", "幫我開啟尋找列", "显示查找窗口"],
+)
+def test_document_find_only_for_an_explicit_control(text):
+    assert instant.match(text, app="TextEdit") is None
+    request = instant.match(text, app="TextEdit", find_menu=True)
+    assert request == instant.Intent("press", keys=("cmd", "f"), find_menu=True)
+    assert instant.match(text, app="Safari", find_menu=True).browser
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Find",
+        "Find on this page",
+        "Find Jev",
+        "Open the find bar and type",
+        "Find in this page",
+        "Search the page",
+        "Show Find and Replace",
+        "Don't open the find bar",
+        "Open Find Next",
+        "Open Find Nextt",
+        "Open the Find box",
+        "Open my Find options",
+        "Open Find All",
+        "Open the Find window",
+        "Open Find Previous",
+        "Open the file bar",
+        "Open the finance bar",
+        "Open the settings menu",
+        "Open the Save button",
+        "打开查找",
+        "打开查找框然后输入",
+        "开启寻找猎",
+        "帮我显示查找结果",
+        "在页面中查找",
+        "不要打开查找栏",
+        "打開尋找列並輸入",
+        "Buscar en esta página",
+        "go back",
+        "reload",
+    ],
+)
+def test_document_find_does_not_expand_browser_or_multi_step_phrases(text):
+    assert instant.match(text, app="Preview", find_menu=True) is None
+
+
+def test_document_find_preserves_an_explicit_application_and_key_chord():
+    for text, name in [
+        ("Open Finder", "Finder"),
+        ("Open the Hidden Bar app", "Hidden Bar"),
+        ("Open Find My", "Find My"),
+        ("Open the Find My app", "Find My"),
+        ("Open Find All application", "Find All"),
+        ("Open Find Next folder", "Find Next"),
+        ("Open Find Next.app", "Find Next.app"),
+    ]:
+        assert instant.match(text, app="Notes", find_menu=True) == instant.Intent("open", text=name)
+    assert instant.match("press cmd+f", app="Notes", find_menu=True) == instant.Intent("press", keys=("cmd", "f"))
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["unverified", "replay", "target", "private", "local", "old", "missing", "unknown", "elsewhere", "dry-run"],
+)
+def test_document_find_requires_user_in_verified_screen_session(monkeypatch, case):
+    net = NoNetwork(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def run():
+        async with client("dry-run" if case == "dry-run" else "background") as (_, s):
+            s.state = dict(frontmost_app="TextEdit", front_revision=3, keys_front=True, find_menu=True)
+            if case in ("old", "missing", "unknown"):
+                s.state.pop({"old": "find_menu", "missing": "front_revision", "unknown": "keys_front"}[case])
+            elif case == "unverified":
+                s.owner = False
+            elif case == "target":
+                s.target_app = "TextEdit"
+            elif case == "private":
+                s.capture_mode = "app"
+            elif case == "local":
+                s.local = True
+            elif case == "elsewhere":
+                s.state["keys_front"] = False
+            with pytest.raises(MissingKey):
+                await s.start("Open the find bar", user=case != "replay")
+            assert not s.pending and not s.acted
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_document_find_withdrawn_during_gate_is_never_dispatched(monkeypatch, mode):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode) as (ws, s):
+            label = s.label
+
+            async def withdraw(value):
+                if value == "Working":
+                    s.state.pop("find_menu", None)
+                await label(value)
+
+            monkeypatch.setattr(s, "label", withdraw)
+            await send(ws, "client.state", frontmost_app="TextEdit", front_revision=4, keys_front=True, find_menu=True)
+            await send(ws, "input.text.append", text="Open the find bar")
+            async with asyncio.timeout(2):
+                while True:
+                    event = json.loads(await ws.recv())
+                    assert event["type"] != "computer.commands"
+                    if event["type"] == "error":
+                        assert event["data"]["code"] == "instant"
+                        break
+            await s.job
+            assert not s.acted
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("text", DOCUMENT_FIND)
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(
+    "result",
+    ["ok", "stale_target", "no_find_menu", "action_unverified", "timeout", "hid-events", "missing", "unconfirmed"],
+)
+def test_document_find_stays_on_the_original_mac_window(monkeypatch, mode, text, result):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, stt="fake:" + text) as (ws, s):
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_app="Preview",
+                front_revision=19,
+                frontmost_bundle="com.apple.Preview",
+                keys_front=True,
+                find_menu=True,
+            )
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 24000)
+            await send(ws, "input.audio.end")
+            events = []
+            async with asyncio.timeout(2):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    events.append(kind)
+                    if kind == "computer.commands":
+                        (c,) = data["cmds"]
+                        assert c["line"] == "press cmd+f" and c.get("find_menu") is True and "browser_only" not in c
+                        assert c["front_revision"] == 19
+                        if result in ("ok", "hid-events", "unconfirmed"):
+                            observed = {"via": "hid-events" if result == "hid-events" else "ax-press"}
+                            if result != "unconfirmed":
+                                observed["find"] = "focused"
+                            await ack(ws, c, observed=observed)
+                        elif result == "missing":
+                            await ack(ws, c)
+                        elif result == "timeout":
+                            s.pending[c["cmd_id"]].set_result(None)
+                        else:
+                            await ack(ws, c, ok=False, error=result)
+                    if kind == "error":
+                        assert result != "ok" and "computer.commands" in events, (data, events, s.owner)
+                    if kind == "task.updated" and data["state"] in ("stopped", "done"):
+                        assert data["state"] == ("done" if result == "ok" else "stopped")
+                        if result in ("action_unverified", "timeout", "hid-events", "missing", "unconfirmed"):
+                            assert data["outcome"] == "unverified" and "Find" in data["notes"][-1]
+                        elif result != "ok":
+                            assert data["outcome"] == "stopped"
+                        break
+            await s.job
+            assert events.count("computer.safety.started") == events.count("computer.commands") == 1
+            assert len(s.acted) == (result in ("ok", "hid-events", "missing", "unconfirmed")) and not s.pending
+
+    asyncio.run(run())
+    assert not net.calls
 
 
 @pytest.mark.parametrize("front", ["Xcode", "Mail", "Visual Studio Code"])

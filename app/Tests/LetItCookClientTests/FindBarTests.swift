@@ -52,7 +52,8 @@ extension FlightDispatchTests {
         var reads = 0
         var entered = false
         let resume = DispatchSemaphore(value: 0)
-        s.readFindBar = { pid in
+        s.readFindBar = { pid, document in
+            #expect(document == nil)
             #expect(pid == owner.pid && poster.log.isEmpty)
             reads += 1
             if scenario == "missing" { return nil }
@@ -97,7 +98,7 @@ extension FlightDispatchTests {
             #expect(result?.observed["find"] == (["found", "delayed"].contains(scenario) ? "focused" : nil))
         }
         #expect(reads == (["key", "sim"].contains(scenario) ? 0 : 1))
-        #expect(s.executor.beforeBrowserKeys == nil)
+        #expect(s.executor.beforeFind == nil)
         #expect(poster.log.count == (scenario == "sim" ? 0 : 4))
     }
 }

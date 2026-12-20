@@ -176,29 +176,45 @@ public enum AXSearch {
     /// nearest named ancestor) and the dialog around it. Never a value.
     /// Call it off the main thread: an app that hangs answers late.
     public static func focus(of a: NSRunningApplication?) -> (role: String, title: String, context: String)? {
+        focus(of: a, document: false)?.info
+    }
+
+    typealias Focus = (role: String, title: String, context: String)
+
+    static func focus(of a: NSRunningApplication?, document: Bool) -> (info: Focus, window: AXNode?)? {
         guard let a else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
-        guard let f = root.focused, let fields = f.read(AXNode.labels + ["AXPlaceholderValue", kAXHelpAttribute]),
+        let labels = AXNode.labels + [kAXParentAttribute] + (document ? FindBar.visibility : [])
+        guard let f = root.focused, let fields = f.read(labels + ["AXPlaceholderValue", kAXHelpAttribute]),
               let (raw, subrole) = AXNode.kind(fields) else { return nil }
         let role = isSecure(role: raw, subrole: subrole) ? "AXSecureTextField" : reportedRole(role: raw, subrole: subrole)
         func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
         var title = ElementContext.name(title: text(kAXTitleAttribute), label: text(kAXDescriptionAttribute),
                                         placeholder: text("AXPlaceholderValue"), help: text(kAXHelpAttribute))
         var context = ""
-        var p = f.parent
+        var inspect = document && FindBar.permits(fields)
+        var window: AXNode?
+        var p = try? f.link(fields[kAXParentAttribute])
         for _ in 0..<12 {
-            guard let n = p, let fields = n.read(AXNode.labels), let (parentRole, subrole) = AXNode.kind(fields),
+            guard let n = p, let fields = n.read(inspect ? labels + FindBar.windowKeys : labels),
+                  let (parentRole, subrole) = AXNode.kind(fields),
                   parentRole != "AXApplication" else { break }
             let own = AXNode.text(fields[kAXTitleAttribute])?.nilIfEmpty ?? AXNode.text(fields[kAXDescriptionAttribute]) ?? ""
+            // Reuse this walk. The menu action rechecks both the window and focus before acting.
+            if inspect {
+                inspect = FindBar.permits(fields)
+                if inspect, FindBar.standardWindow(fields) { window = n }
+                if parentRole == kAXWindowRole { inspect = false }
+            }
             if title.isEmpty, parentRole != "AXWindow" { title = String(own.prefix(ElementContext.nameLimit)) }
             if context.isEmpty, ElementContext.isDialog(role: parentRole, subrole: subrole, title: own) {
                 context = dialogText(n, title: own)
             }
             if !title.isEmpty && !context.isEmpty { break }
-            p = n.parent
+            p = try? n.link(fields[kAXParentAttribute])
         }
-        return (role, title, context)
+        return ((role, title, context), window)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

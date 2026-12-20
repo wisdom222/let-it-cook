@@ -67,7 +67,7 @@ public final class Executor {
     /// A spoken gesture already resolved the window under the point.
     var pointPID: pid_t?
     /// A direct Find request records the actual recipient before any key goes down.
-    var beforeBrowserKeys: ((pid_t) -> Void)?
+    var beforeFind: ((pid_t) -> Void)?
     var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -279,10 +279,19 @@ public final class Executor {
     var injected = InjectedInput.shared
 
     public func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool = false) -> ExecOutcome {
+        execute(cmd, mapping: mapping, browserOnly: browserOnly, findWindow: nil)
+    }
+
+    func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool, findWindow: AXNode?) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
         selectedAll = nil
+        if let findWindow {
+            guard cmd == .press(keys: ["cmd", "f"]), !browserOnly, held.isEmpty,
+                  mode == .drive || mode == .background, targetApp == nil, boundTarget == nil else { return .staleTarget }
+            return openFind(in: findWindow)
+        }
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
             return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")
@@ -774,7 +783,7 @@ public final class Executor {
     private func checkBrowser(_ pid: pid_t?) -> ExecOutcome? {
         guard let pid else { return .staleTarget }
         let browser = browserURL(pid)
-        if browser != nil { beforeBrowserKeys?(pid) }
+        if browser != nil { beforeFind?(pid) }
         // The lookup can outlast a foreground change. No keys have been posted yet.
         if let reason = interruption() { return reason == .moved ? .staleTarget : .interrupted }
         guard (mode == .drive ? frontmostPID() : targetPID(at: nil)) == pid else { return .staleTarget }

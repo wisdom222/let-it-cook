@@ -34,30 +34,40 @@ struct FindBar {
         return !["AXUnknown", "AXWebArea", "AXMenuItem", "AXMenuBarItem"].contains(role)
             && !ElementContext.isSecure(role: role, subrole: subrole)
             && ElementContext.layer(role: role, subrole: subrole) == nil
-            && ["AXProtectedContent", "AXHidden"].allSatisfy { fields[$0] == nil || fields[$0] as? Bool == false }
+            && visibility.allSatisfy { fields[$0] == nil || fields[$0] as? Bool == false }
     }
 
-    private static func confirms(_ field: AXNode, in window: AXNode) -> Bool {
-        let safe = AXNode.roleKeys + ["AXProtectedContent", "AXHidden"]
+    static let visibility = ["AXProtectedContent", "AXHidden"]
+    static let windowKeys = [kAXModalAttribute, kAXMinimizedAttribute]
+
+    static func standardWindow(_ fields: AXNode.Attributes) -> Bool {
+        fields[kAXRoleAttribute] as? String == kAXWindowRole && fields[kAXSubroleAttribute] as? String == kAXStandardWindowSubrole
+            && windowKeys.allSatisfy { fields[$0] as? Bool == false }
+    }
+
+    static func contains(_ field: AXNode, in window: AXNode, requireFind: Bool, stopped: () -> Bool = { false }) -> Bool {
+        let safe = AXNode.roleKeys + visibility
         let path = safe + [kAXParentAttribute]
         let bounds = [kAXPositionAttribute, kAXSizeAttribute]
-        guard AXUIElementSetMessagingTimeout(field.element, 0.04) == .success,
-              let kind = field.read(safe), permits(kind),
-              let data = field.read(path + bounds + [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
-                                                    kAXEnabledAttribute, kAXFocusedAttribute, kAXWindowAttribute]),
-              matches(data), let owner = try? field.link(data[kAXWindowAttribute]), CFEqual(owner.element, window.element),
-              let box = AXNode.rect(data[kAXPositionAttribute], data[kAXSizeAttribute]), !box.isEmpty else { return false }
+        guard !stopped(), field.limitFindWait(),
+              let data = field.read(path + [kAXWindowAttribute] + (requireFind ? bounds : [])), permits(data),
+              let owner = try? field.link(data[kAXWindowAttribute]), CFEqual(owner.element, window.element) else { return false }
+        let box = AXNode.rect(data[kAXPositionAttribute], data[kAXSizeAttribute])
+        if requireFind {
+            guard box?.isEmpty == false,
+                  let label = field.read(safe + [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
+                                                 kAXEnabledAttribute, kAXFocusedAttribute]), matches(label) else { return false }
+        }
         var next = try? field.link(data[kAXParentAttribute])
         for _ in 0..<12 {
-            guard let node = next, AXUIElementSetMessagingTimeout(node.element, 0.04) == .success else { return false }
+            guard !stopped(), let node = next, node.limitFindWait() else { return false }
             let atWindow = CFEqual(node.element, window.element)
-            let extra = atWindow ? bounds + [kAXModalAttribute, kAXMinimizedAttribute] : []
+            let extra = atWindow ? windowKeys + (requireFind ? bounds : []) : []
             guard let fields = node.read(path + extra), permits(fields) else { return false }
             if atWindow || fields[kAXRoleAttribute] as? String == kAXWindowRole {
-                return atWindow && fields[kAXRoleAttribute] as? String == kAXWindowRole
-                    && fields[kAXSubroleAttribute] as? String == kAXStandardWindowSubrole
-                    && fields[kAXModalAttribute] as? Bool == false && fields[kAXMinimizedAttribute] as? Bool == false
-                    && AXNode.rect(fields[kAXPositionAttribute], fields[kAXSizeAttribute])?.contains(box) == true
+                guard atWindow, standardWindow(fields) else { return false }
+                guard let box else { return !requireFind }
+                return AXNode.rect(fields[kAXPositionAttribute], fields[kAXSizeAttribute])?.contains(box) == true
             }
             next = try? node.link(fields[kAXParentAttribute])
         }
@@ -65,23 +75,29 @@ struct FindBar {
     }
 }
 
+extension AXNode {
+    func limitFindWait() -> Bool { AXUIElementSetMessagingTimeout(element, 0.04) == .success }
+}
+
 extension FindBar {
-    init?(_ pid: pid_t) {
+    static func focus(in root: AXNode) -> (AXNode, AXNode)? {
+        guard let data = root.read([kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
+              let window = try? root.link(data[kAXFocusedWindowAttribute]),
+              let field = try? root.link(data[kAXFocusedUIElementAttribute]) else { return nil }
+        return (window, field)
+    }
+
+    init?(_ pid: pid_t, window expected: AXNode?) {
         guard pid > 0, pid != getpid(), AXPermission.trusted, !IsSecureEventInputEnabled(),
               let app = ProcessIdentity.of(pid) else { return nil }
         let root = AXNode.application(pid: pid)
-        func focus() -> (AXNode, AXNode)? {
-            guard let data = root.read([kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
-                  let window = try? root.link(data[kAXFocusedWindowAttribute]),
-                  let field = try? root.link(data[kAXFocusedUIElementAttribute]) else { return nil }
-            return (window, field)
-        }
-        guard AXUIElementSetMessagingTimeout(root.element, 0.04) == .success, let (window, before) = focus() else { return nil }
+        guard root.limitFindWait(), let (window, before) = Self.focus(in: root),
+              expected.map({ CFEqual(window.element, $0.element) }) != false else { return nil }
         self.init(app: app) {
-            guard !IsSecureEventInputEnabled(), let (active, field) = focus(),
+            guard !IsSecureEventInputEnabled(), let (active, field) = Self.focus(in: root),
                   CFEqual(active.element, window.element) else { return false }
             if CFEqual(field.element, before.element) { return nil }
-            guard Self.confirms(field, in: window), let (last, current) = focus() else { return false }
+            guard Self.contains(field, in: window, requireFind: true), let (last, current) = Self.focus(in: root) else { return false }
             return CFEqual(last.element, window.element) && CFEqual(current.element, field.element)
         }
     }

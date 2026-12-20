@@ -476,6 +476,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_bundle: String? = nil
     /// Without a target in Background, do key lines go to the app in front?
     public var keys_front: Bool? = nil
+    /// A supported document window is available for a native Find action.
+    public var find_menu: Bool? = nil
     /// Session-local foreground revision, never a process identifier.
     public var front_revision: UInt32? = nil
     public var pointer: Point
@@ -628,6 +630,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var front_revision: UInt32?
     /// Require a registered web handler for a browser shortcut.
     public var browser_only: Bool?
+    /// Require a verified Find menu item. Never synthesize the shortcut.
+    public var find_menu: Bool?
     /// The push-to-talk event whose window the Mac must still see at this point.
     public var point_id: String?
     public var element: ElementRef?

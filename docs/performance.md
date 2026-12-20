@@ -237,6 +237,22 @@ The same 14 English cases ran 96 times per Python service with simulated Mac rep
 
 Separately, a local Swift client and Python service replayed 1,296 requests in Background and Drive. An offscreen AppKit Find field supplied its role, subrole, placeholder and enabled state. The browser, focus, window tree and key delivery were simulated. All 72 valid transitions and 32 explicit chords completed, 1,160 uncertain actions stayed unverified and 32 non-browser recipients received no input. An unchanged view took about 380 ms including polling. Real browsers, unsupported languages and speech remain outside this test.
 
+### Finding text in a Mac document
+
+Each service processed 128 Background requests per condition in four languages or scripts. The harness reported a front TextEdit window. It mapped the planner’s single ⌘F command and the direct AX action to the same hidden AppKit menu item. Every run opened the native Find bar and moved the window’s first responder. Window identity, AX focus and the two 128 × 96 frames were simulated. Only the direct route ran the Swift menu checks. The planner and checker returned fixed answers. No network, real typing or model tokens were involved.
+
+| Service | No added delay, p50 / p95 ms | 100 ms planner first token, p50 / p95 ms | Planner / checker images per request | Median Python CPU ms, no delay | Peak Python MiB, no delay |
+|---|---:|---:|---:|---:|---:|
+| Freefall 67d3757 | 6.65 / 7.71 | 123.69 / 128.07 | 2 / 1 | 1.03 | 46.0 |
+| [Let it Cook 0e8fcca](https://github.com/wisdom222/let-it-cook/commit/0e8fcca) | 6.50 / 6.96 | 123.94 / 127.47 | 1 / 1 | 0.93 | 45.9 |
+| Native menu | 8.72 / 9.44 | 8.49 / 8.89 | 0 / 0 | 0.73 | 46.0 |
+
+The checks cost about 2 ms against an instant scripted answer. The gain depends on the avoided planner wait. Each service received 2,558 JPEG bytes per request. Model inputs used 4,010, 2,558 and zero image bytes respectively. The runtime grew by 183 lines.
+
+Across 2,608 local socket requests in Background and Drive, 152 valid transitions completed, 1,296 stopped before input and 1,160 remained unverified. Those included 144 simulated timeouts after the menu opened. No action was repeated. A separate mock with 18 ms reads on a deep path returned in 18–27 ms after a stop scheduled at 5 ms, down from 210–243 ms in the first menu prototype.
+
+With warm SenseVoice Small, 34 of 40 English and 66 of 152 Mandarin synthetic requests reached the menu. Tingting and Meijia accounted for 58 of 76, Flo and Eddy for 8 of 76. Release to completion on hits took 37 / 75 ms in English and 41 / 57 ms in Mandarin (median / p95). None of 312 distractors triggered direct input. Unmatched requests stopped at the missing planner key. This measures local recognition and routing. Live applications, human voices and planner fallback remain untested here.
+
 ### Checking a scroll on the Mac
 
 A local AppKit experiment rendered a scroll view offscreen, sampled each frame with the Mac client's `FrameGate`, and supplied the JPEG and metadata to a session with a simulated command acknowledgement. Two sets of 44 and 120 transitions informed the checks. On the second set, an early version recognized 58 of 60 scrolls and accepted 10 unrelated side-panel updates. The revised check considers both the changed region and how many thumbnail rows changed near the requested position.

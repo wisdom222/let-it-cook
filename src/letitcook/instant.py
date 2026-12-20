@@ -10,7 +10,7 @@
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
-                                  all but undo only in a known browser (is_browser)
+                                  except undo, require a browser or the Mac's Find menu
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -93,11 +93,9 @@ _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
 _SHORTCUT_PHRASES = {
-    "find": (
-        r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
-        r"|search\s+(?:on\s+)?(?:this|the)\s+page"
-        r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
-    ),
+    "find_bar": r"(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda",
+    "find": r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|search\s+(?:on\s+)?(?:this|the)\s+page"
+    r"|buscar\s+en\s+(?:la|esta)\s+p[aá]gina",
     "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
     "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
     "reload": (
@@ -110,9 +108,8 @@ _SHORTCUT_PHRASES = {
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
 # Reply in Mail, cmd+[ outdents in code editors, cmd+t opens the Fonts panel
-# in Mail, cmd+f finds in the source, not on a page. They run locally only
-# when the app input goes to is a known browser; anywhere else (or when the
-# brain does not know the app) the phrase goes to the model. Undo is global.
+# in Mail, cmd+f finds in the source. Only the Mac can offer a document
+# Find menu in place of the browser shortcut. Undo is global.
 _SHORTCUT_KEYS = {"back": "[", "forward": "]", "find": "f", "reload": "r", "new_tab": "t", "undo": "z"}
 BROWSER_ONLY = frozenset(_SHORTCUT_KEYS) - {"undo"}
 # Exact names and release channels. A browser helper or installer is a
@@ -170,6 +167,7 @@ class Intent:
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
+    find_menu: bool = False  # use only the Mac's verified Find menu item
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
 
     def resolve(self, table, *, typed=""):
@@ -183,7 +181,7 @@ class Intent:
 
     @property
     def find_bar(self) -> bool:
-        return self.browser and self.keys == ("cmd", "f")
+        return self.find_menu or self.browser and self.keys == ("cmd", "f")
 
     @property
     def review_key(self) -> str | None:
@@ -233,7 +231,7 @@ _CHINESE = {
         "zoom in": "放大",
         "zoom out": "缩小 縮小",
         "undo": "撤销 撤銷",
-        "find": "在页面中查找 打开查找栏 在頁面中查找 打開查找欄 在網頁中尋找",
+        "find": "在页面中查找 在頁面中查找 在網頁中尋找",
         "go back": "返回上一页 返回上一頁",
         "go forward": "前进一页 前進一頁",
         "reload": "刷新页面 刷新頁面 重新整理頁面",
@@ -267,6 +265,9 @@ _SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
 _APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_CLICK = r"(?:点击|點擊|按一下)"
+_ZH_FIND = re.compile(
+    r"(?:帮我|幫我)?(?:打开|打開|开启|開啟|显示|顯示)(?:查找|寻找|尋找)(?:栏|欄|列|框|窗口|视窗|視窗|对话框|對話框|功能)"
+)
 
 
 def _request(text):
@@ -440,7 +441,8 @@ def _action_phrase(s: str) -> bool:
         or _BUTTON.fullmatch(s)
         or _FIELD.fullmatch(s)
         or re.fullmatch(r"type \w+", s, re.I)
-        or match(s, activate=True)
+        or (re.fullmatch(r"open(?:\s+\w+){1,4}", s, re.I) and not _TASKY.search(s))
+        or match(s, activate=True, find_menu=True)
     )
 
 
@@ -628,14 +630,15 @@ def match(
     now: float | None = None,
     app: str | None = None,
     activate: bool = False,
+    find_menu: bool = False,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
     `app` is the app input goes to (the target app, else the frontmost app
-    the client reports; None: unknown). Find, back, forward, reload and new
-    tab match only when it is a known browser (BROWSER_ONLY).
+    the client reports; None: unknown). Page navigation requires a browser.
+    A Mac document window can separately offer its native Find command.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -661,7 +664,9 @@ def match(
             return Intent("scroll", dy=sign * NOTCH_PX * (1 if m[3] else DEFAULT_NOTCHES))
         if m := _ZH_CLICK_HERE.fullmatch(phrase):
             return _CLICKS[m.lastgroup]
-        if not (request := _CHINESE.get(phrase)):
+        if _ZH_FIND.fullmatch(phrase):
+            request = "open the find bar"
+        elif not (request := _CHINESE.get(phrase)):
             return None
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
@@ -705,11 +710,16 @@ def match(
         # only this copy: the text that gets typed must stay as it was sent.
         m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
         if m and m.lastgroup:
-            if "ı" in low or "ſ" in low or (m.lastgroup in BROWSER_ONLY and not is_browser(app)):
+            if "ı" in low or "ſ" in low:
+                return None
+            action = "find" if m.lastgroup == "find_bar" else m.lastgroup
+            if action in BROWSER_ONLY and not is_browser(app):
+                if find_menu and m.lastgroup == "find_bar":
+                    return Intent("press", keys=("cmd", "f"), find_menu=True)
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[m.lastgroup]), browser=m.lastgroup in BROWSER_ONLY)
+            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[action]), browser=action in BROWSER_ONLY)
 
     if verb == "type" and rest:
         if (body := _quoted(rest)) is None:
@@ -721,9 +731,15 @@ def match(
         return _typed(body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = _APP_SUFFIX.sub("", name).strip()
-        name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        # A control name can also be an app or folder. An explicit suffix disambiguates it.
+        parts = rest.lower().split()
+        if parts[0] == "the" and parts[-1] in {"bar", "menu", "window", "dialog", "field", "button"}:
+            return None
+        raw = re.sub(r"^(the|my)\s+", "", rest, flags=re.I)
+        name = re.sub(r"\sfolder$", "", _APP_SUFFIX.sub("", raw).rstrip(), flags=re.I).rstrip()
+        if name == raw and re.match(r"find\b", name, re.I) and not name.lower().endswith(".app"):
+            if name.lower().split() != ["find", "my"]:
+                return None
         if (
             not name
             or len(name) > MAX_OPEN_CHARS

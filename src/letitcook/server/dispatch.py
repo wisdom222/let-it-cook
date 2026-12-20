@@ -259,6 +259,8 @@ class WireSink(Executor):
         if self.instant:
             if self.instant.browser and cmd.verb == "press":
                 item["browser_only"] = True
+            if self.instant.find_menu and cmd.verb == "press":
+                item["find_menu"] = True
             if self.instant.point_id and cmd.verb in ("click", "double", "scroll"):
                 item["point_id"] = self.instant.point_id
         if cmd.verb == "copy":
@@ -314,6 +316,8 @@ class WireSink(Executor):
             revision = s.state.get("front_revision")
             if revision is not None and (s.mode == "drive" or (not s.target_app and cmd.verb in ("press", "type"))):
                 item["front_revision"] = revision
+        if item.get("find_menu") and (s.state.get("find_menu") is not True or "front_revision" not in item):
+            return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
@@ -332,7 +336,9 @@ class WireSink(Executor):
             return ExecResult(cmd, error=error)
         if self.instant and self.instant.find_bar and isinstance(observed, dict):
             via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
-            self.find_focused = observed.get("find") == "focused" and observed.get("via") == via
+            self.find_focused = observed.get("find") == "focused" and observed.get("via") == (
+                "ax-press" if self.instant.find_menu else via
+            )
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             # A bound field can contain a private search. Keep just its timing and action.

@@ -961,7 +961,7 @@ class Session:
                 revision = d.get("front_revision")
                 if revision is not None and (type(revision) is not int or not 0 <= revision <= 0xFFFFFFFF):
                     raise ValueError("invalid foreground revision")
-                if "keys_front" in d and not isinstance(d["keys_front"], bool):
+                if any(k in d and not isinstance(d[k], bool) for k in ("keys_front", "find_menu")):
                     raise ValueError("invalid key recipient")
                 if d.get("keys_front") is False and not self.target_app:
                     d.pop("frontmost_bundle", None)
@@ -1471,15 +1471,25 @@ class Session:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             scroll = last[1] if user and last and mode == self.mode and last[0] == self.instant_target() else None
-            activate = (
-                user
-                and self.owner
-                and mode == "drive"
-                and self.capture_mode == "screen"
-                and not self.target_app
-                and "open.active" in self.capabilities
+            screen = user and self.owner and self.capture_mode == "screen" and not self.target_app
+            menu = (
+                screen
+                and not self.local
+                and self.live is None
+                and isinstance(front, str)
+                and self.state.get("find_menu") is True
+                and self.state.get("front_revision") is not None
+                and self.keys_on_target(mode)
+                and (mode == "drive" or mode == "background" and self.state.get("keys_front") is True)
             )
-            intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app, activate=activate)
+            intent = instant.match(
+                text,
+                last_scroll=scroll,
+                now=self.clock.now(),
+                app=app,
+                find_menu=menu,
+                activate=screen and mode == "drive" and "open.active" in self.capabilities,
+            )
             if intent and intent.browser and not self.keys_on_target(mode):
                 await self.emit("error", code="instant", message="Keys are elsewhere. Share the browser and try again.")
                 return
@@ -1742,6 +1752,7 @@ class Session:
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "not_browser": "switch to a browser and try again",
+        "no_find_menu": "check that Find is enabled in the front document",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
@@ -1960,7 +1971,10 @@ class Session:
                 if failed:
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], "check the app" if t.title == SEARCH_TITLE else why)
-                message = delivery_warning(b) or f"“{t.title[:80]}” did not run: {why}"[:300]
+                warning = delivery_warning(b)
+                if warning and intent.find_bar:
+                    raise instant.Unverified("Find may have opened. Check the app before trying again.")
+                message = warning or f"“{t.title[:80]}” did not run: {why}"[:300]
                 await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
