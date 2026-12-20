@@ -73,8 +73,8 @@ def test_local_control_cannot_reuse_a_frame_across_a_capture_error(monkeypatch, 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])
-def test_capture_loss(monkeypatch, tmp_path, capsys, when):
+@pytest.mark.parametrize("when", ["startup", "between turns", "during turn", "input monitor"])
+def test_capture_or_input_monitor_loss(monkeypatch, tmp_path, capsys, when):
     display = DisplayGeometry(1, 0, 0, 64, 48)
     provider = FakeProvider()
     turns = []
@@ -89,6 +89,14 @@ def test_capture_loss(monkeypatch, tmp_path, capsys, when):
                 held.set()
 
     recorder = Recorder()
+    monitors = []
+
+    def listen(monitor):
+        monitor._ready.set()
+        monitors.append(monitor)
+        return monitor
+
+    monkeypatch.setattr("letitcook.act.interrupt.UserInputMonitor.start", listen)
 
     def grab(*_):
         nonlocal attempts, failures
@@ -96,6 +104,9 @@ def test_capture_loss(monkeypatch, tmp_path, capsys, when):
         if when == "startup" and attempts == 1:
             raise OSError("starting")
         if held.is_set():
+            if when == "input monitor":
+                monitors[0]._unavailable()
+                return Image.new("RGB", (64, 48))
             failures += 1
             if failures > 1:
                 retried.set()
@@ -122,15 +133,16 @@ def test_capture_loss(monkeypatch, tmp_path, capsys, when):
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=grab))
     cfg = Config(provider="fake:demo", decider="local", fps=100, runs_dir=str(tmp_path), data_dir=str(tmp_path))
     monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
-    rc = cli.main(["run", "--text", "test", "--no-tap"])
+    rc = cli.main(["run", "--text", "test"])
     output = capsys.readouterr().out
     assert turns == [1]
     if when == "startup":
         assert rc == 0 and "result: done" in output
         assert any(e.kind == "mouse_down" for e in recorder.posted)
     else:
-        assert rc == 1 and "screen capture failed" in output
-        assert failures == 1
+        reason = "input monitor disconnected" if when == "input monitor" else "screen capture failed"
+        assert rc == 1 and reason in output
+        assert failures == (0 if when == "input monitor" else 1)
         assert [(e.kind, e.key) for e in recorder.posted] == [("key_down", "shift"), ("key_up", "shift")]
         log = read_run(next(tmp_path.glob("*.jsonl")))
         assert [e["status"] for e in log if e["type"] == "run_done"] == ["stopped"]

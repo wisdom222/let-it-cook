@@ -1,9 +1,62 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
 @Suite struct PlanningTakeoverTests {
+    @MainActor @Test func aFailedRecoveryDisposesThePortAndCannotReenableIt() throws {
+        // An ordinary Mach port, never a real input tap.
+        let created = CFMachPortCreate(nil, { _, _, _, _ in }, nil, nil)
+        let port = try #require(created)
+        let source = try #require(CFMachPortCreateRunLoopSource(nil, port, 0))
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        let t = UserInputTap(clock: SessionClock())
+        t.tap = port
+        #expect(t.enable { _ in true })
+        #expect(!t.enable { _ in false })
+        #expect(!CFMachPortIsValid(port) && t.error != nil)
+        #expect(!CFRunLoopContainsSource(CFRunLoopGetMain(), source, .commonModes))
+        #expect(!t.enable { _ in Issue.record("late reactivation"); return true })
+        #expect(UserInputTap.mask & (1 << CGEventType.otherMouseDragged.rawValue) != 0)
+    }
+
+    @MainActor @Test func driveLosingTakeoverReleasesInputAndClosesTheWholeSession() async {
+        var config = SessionConfig()
+        config.mode = .drive
+        config.driveConsent = true
+        config.captureEnabled = false
+        let poster = RecordingPoster()
+        let s = verifiedSession(config: config, poster: poster)
+        var ended = [String]()
+        s.events.stopMicrophone = { ended.append("mic") }
+        s.events.disconnected = { ended.append($0) }
+        #expect(s.executor.execute(.hold(key: "shift"), mapping: nil).ok)
+        s.handle(Envelope(type: EventType.commands, ts: 0,
+                          data: ["cmds": [["cmd_id": "in-flight", "line": "wait 500", "mode": "drive"],
+                                          ["cmd_id": "pending", "line": "press a", "mode": "drive"]]]))
+        #expect(s.inFlight != nil && s.queue.count == 1)
+        s.inputUnavailable()
+        s.resumeInput()
+        #expect(s.stopped && !s.brainVerified && ended.isEmpty)
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 1, data: ["session": "late"]))
+        await drainCallbacks()
+        #expect(s.stopped && !s.busy && !s.inputUnfinished && !s.brainVerified)
+        #expect(ended == ["mic", ClientSession.inputRequired])
+        #expect(poster.log.map(\.0.kind) == [.keyDown, .keyUp])
+    }
+
+    @MainActor @Test func optionalTapLossDoesNotDisconnectGuide() async {
+        var config = SessionConfig()
+        config.mode = .guide
+        let s = verifiedSession(config: config, poster: RecordingPoster())
+        var messages = [String]()
+        s.events.log = { messages.append($0) }
+        s.inputUnavailable()
+        await drainCallbacks()
+        #expect(!s.stopped && s.brainVerified && messages.count == 1)
+    }
+
     @MainActor @Test func stopPendingPlanningBeforeTheFirstCommand() {
         var cfg = SessionConfig()
         cfg.mode = .drive

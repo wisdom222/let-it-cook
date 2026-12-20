@@ -686,17 +686,21 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
-    call_soon = asyncio.get_running_loop().call_soon_threadsafe
+    loop = asyncio.get_running_loop()
 
-    def capture_lost() -> None:
+    def stop_input(reason: str | None = None) -> None:
         # Block new input immediately. Release held input on the planner
         # thread even if the model never sends another token.
-        killswitch.trigger("screen capture failed")
-        call_soon(executor.release_all)
+        if reason:
+            killswitch.trigger(reason)
+        loop.call_soon_threadsafe(executor.release_all)
+        loop.call_soon_threadsafe(out, f"KILL SWITCH: {killswitch.reason}, stopping")
 
     ring = FrameRing(cfg.ring_size)
     try:
-        capturer = Capturer.configured(cfg, clock, ring, args.capture_backend, capture_lost)
+        capturer = Capturer.configured(
+            cfg, clock, ring, args.capture_backend, lambda: stop_input("screen capture failed")
+        )
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         return 2
@@ -742,12 +746,10 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
-        loop = asyncio.get_running_loop()
-        on_user_input = watch_user_input(brain, executor, loop)
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_user_input=watch_user_input(brain, executor, loop) if live else None,
+            on_kill=stop_input,
         ).start()
         cleanup.callback(monitor.stop)
         brain.user_idle = monitor.idle_for
@@ -961,6 +963,9 @@ def cmd_run(args) -> int:
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
     if args.live:
+        if args.no_tap:
+            print("refusing --live without the input monitor. Remove --no-tap to allow Esc twice to stop input.")
+            return 2
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
@@ -1185,7 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="disable the input monitor")
+    r.add_argument("--no-tap", action="store_true", help="disable the input monitor in dry-run")
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )

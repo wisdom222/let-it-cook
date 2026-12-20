@@ -2,7 +2,7 @@
 
 A listen-only CGEvent tap observes input without blocking events. Our own
 injected events carry OUR_TAG and are ignored. On macOS the tap needs Input
-Monitoring permission; without it the tap cannot be created and we warn instead.
+Monitoring permission. Live input requires a working tap throughout the run.
 """
 
 from __future__ import annotations
@@ -34,10 +34,11 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._stopped = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
-        if tagged:
+        if tagged or self._stopped.is_set():
             return
         now = time.monotonic() if now is None else now
         if kind == "key_down" and keycode == ESC_KEYCODE:
@@ -56,13 +57,28 @@ class UserInputMonitor:
             return float("inf")
         return time.monotonic() - self.last_user_input
 
+    def _unavailable(self) -> None:
+        if self._stopped.is_set():
+            return
+        self.error = self.error or "input monitor disconnected"
+        self.stop()
+        if self._ready.is_set():
+            self.killswitch.trigger(self.error)
+            if self.on_kill:
+                self.on_kill()
+
     def _run(self) -> None:
         try:
             import Quartz as Q
-        except Exception as exc:
-            self.error = f"pyobjc Quartz unavailable: {exc}"
+
+            self._listen(Q)
+        except Exception:
+            self.error = self.error or "input monitor unavailable"
+        finally:
+            self._unavailable()
             self._ready.set()
-            return
+
+    def _listen(self, Q):
         kinds = {
             Q.kCGEventKeyDown: "key_down",
             Q.kCGEventLeftMouseDown: "mouse_down",
@@ -71,27 +87,30 @@ class UserInputMonitor:
             Q.kCGEventScrollWheel: "scroll",
             Q.kCGEventMouseMoved: "mouse_move",
             Q.kCGEventLeftMouseDragged: "mouse_drag",
+            Q.kCGEventRightMouseDragged: "mouse_drag",
+            Q.kCGEventOtherMouseDragged: "mouse_drag",
         }
-        mask = 0
-        for t in kinds:
-            mask |= Q.CGEventMaskBit(t)
-        holder: dict = {}
+        mask = sum(Q.CGEventMaskBit(t) for t in kinds)
+
+        def enable():
+            Q.CGEventTapEnable(tap, True)
+            return Q.CGEventTapIsEnabled(tap)
 
         def callback(proxy, etype, event, refcon):
-            if etype in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
-                if holder.get("tap") is not None:
-                    Q.CGEventTapEnable(holder["tap"], True)
+            if self._stopped.is_set():
                 return event
-            kind = kinds.get(etype)
-            if kind:
-                tagged = Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == OUR_TAG
-                keycode = (
-                    Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) if kind == "key_down" else None
-                )
-                try:
-                    self.handle(kind, keycode, tagged)
-                except Exception:
-                    pass
+            try:
+                if etype in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+                    if not enable():
+                        self._unavailable()
+                elif kind := kinds.get(etype):
+                    tagged = Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == OUR_TAG
+                    code = (
+                        Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) if kind == "key_down" else None
+                    )
+                    self.handle(kind, code, tagged)
+            except Exception:
+                self._unavailable()
             return event
 
         tap = Q.CGEventTapCreate(
@@ -99,26 +118,48 @@ class UserInputMonitor:
         )
         if tap is None:
             self.error = "could not create event tap (grant Input Monitoring to your terminal app)"
-            self._ready.set()
             return
-        holder["tap"] = tap
-        src = Q.CFMachPortCreateRunLoopSource(None, tap, 0)
-        self._loop = Q.CFRunLoopGetCurrent()
-        Q.CFRunLoopAddSource(self._loop, src, Q.kCFRunLoopCommonModes)
-        Q.CGEventTapEnable(tap, True)
-        self._ready.set()
-        Q.CFRunLoopRun()
+        try:
+            if self._stopped.is_set():
+                return
+            src = Q.CFMachPortCreateRunLoopSource(None, tap, 0)
+            self._loop = Q.CFRunLoopGetCurrent()
+            Q.CFRunLoopAddSource(self._loop, src, Q.kCFRunLoopCommonModes)
+            if not enable():
+                self.error = "could not enable the input monitor"
+                return
+
+            # A stop just before CFRunLoopRun would otherwise be lost.
+            def started():
+                if self._stopped.is_set():
+                    Q.CFRunLoopStop(self._loop)
+                else:
+                    self._ready.set()
+
+            Q.CFRunLoopPerformBlock(self._loop, Q.kCFRunLoopDefaultMode, started)
+            Q.CFRunLoopRun()
+        finally:
+            self._loop = None
+            Q.CFMachPortInvalidate(tap)
+            tap = None
 
     def start(self) -> "UserInputMonitor":
-        self._thread = threading.Thread(target=self._run, name="letitcook-input-tap", daemon=True)
-        self._thread.start()
+        if self._stopped.is_set():
+            self.error = self.error or "input monitor stopped"
+            return self
+        if not self._thread:
+            self._thread = threading.Thread(target=self._run, name="letitcook-input-tap", daemon=True)
+            self._thread.start()
         if not self._ready.wait(2.0):
             self.error = "input monitor startup timed out"
+            self.stop()
+        elif self._stopped.is_set():
+            self.error = self.error or "input monitor stopped"
         return self
 
     def stop(self) -> None:
-        if self._loop is not None:
+        self._stopped.set()
+        if (loop := self._loop) is not None:
             import Quartz as Q
 
-            Q.CFRunLoopStop(self._loop)
-            self._loop = None
+            Q.CFRunLoopStop(loop)

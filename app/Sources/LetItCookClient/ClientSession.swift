@@ -326,6 +326,23 @@ public final class ClientSession {
 
     // MARK: - Lifecycle
 
+    public static let inputRequired = "Drive requires Input Monitoring"
+
+    func inputUnavailable() {
+        guard config.mode == .drive else {
+            events.log("input tap unavailable; user takeover detection is off")
+            return
+        }
+        // Invalidate the worker immediately. Never wait for it inside a tap callback.
+        generation = UUID()
+        revokeConnection()
+        DispatchQueue.main.async { [self] in
+            close()
+            events.stopMicrophone()
+            events.disconnected(Self.inputRequired)
+        }
+    }
+
     public func start() {
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
@@ -349,14 +366,12 @@ public final class ClientSession {
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
             }
-            if !t.start() {
-                if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
-                    return
-                }
-                events.log("input tap unavailable; user takeover detection is off")
-            }
             tap = t
+            t.onUnavailable = { [weak self] in self?.inputUnavailable() }
+            if !t.start() {
+                inputUnavailable()
+                if stopped { return }
+            }
         } else {
             events.log("input tap off for this session")
         }
@@ -373,16 +388,20 @@ public final class ClientSession {
         installCrashRelease()
     }
 
-    public func close() {
+    private func revokeConnection() {
         stopped = true
         brainVerified = false
-        liveRequest = nil
-        live = nil
-        stopSpeaking()
         connection.onEvent = nil
         connection.onMedia = nil
         connection.onOpen = nil
         connection.onClose = nil
+    }
+
+    public func close() {
+        revokeConnection()
+        liveRequest = nil
+        live = nil
+        stopSpeaking()
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
@@ -604,6 +623,7 @@ public final class ClientSession {
     private var resumedAt: Double = -.infinity
 
     public func resumeInput() {
+        guard brainVerified else { return }
         if stopped { resumedAt = clock.now() }
         stopped = false
         tap?.resetKillSwitch()

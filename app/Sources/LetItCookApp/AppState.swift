@@ -1105,7 +1105,10 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.failPending(why)
             self.abortMicrophone()
-            if lost { self.recover(after: why) }
+            if why == ClientSession.inputRequired {
+                self.reconnectAttempt = 0
+                self.overlay.model.showError(why)
+            } else if lost { self.recover(after: why) }
         }
         s.events.liveState = { l in
             guard let self = current() else { return }

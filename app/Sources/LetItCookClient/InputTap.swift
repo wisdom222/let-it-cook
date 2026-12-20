@@ -10,19 +10,19 @@ public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
     /// Every Esc the user presses (not ours): stops speech and clears ink.
     public var onEscape: (() -> Void)?
+    var onUnavailable: (() -> Void)?
     /// Whether the session is planning or running a command the user can interrupt.
     public var agentBusy: () -> Bool = { false }
     public private(set) var arbiter = InputArbiter()
     public private(set) var error: String?
     let clock: SessionClock
     var tap: CFMachPort?
-    var source: CFRunLoopSource?
 
     public init(clock: SessionClock) { self.clock = clock }
 
     public static let mask: CGEventMask = {
         let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                    .leftMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+                                    .leftMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
     }()
 
@@ -72,16 +72,32 @@ public final class UserInputTap {
 
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
 
+    func enable(using activate: (CFMachPort) -> Bool = {
+        CGEvent.tapEnable(tap: $0, enable: true)
+        return CGEvent.tapIsEnabled(tap: $0)
+    }) -> Bool {
+        guard let tap else { return false }
+        guard CFMachPortIsValid(tap), activate(tap) else {
+            error = "input monitoring unavailable"
+            stop()
+            return false
+        }
+        return true
+    }
+
     /// Install on the main run loop. Needs Accessibility or Input Monitoring;
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
     public func start() -> Bool {
+        if tap != nil { return enable() }
+        error = nil
         let ref = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let me = Unmanaged<UserInputTap>.fromOpaque(refcon).takeUnretainedValue()
+            guard me.tap != nil else { return Unmanaged.passUnretained(event) }
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) }
+                if !me.enable() { me.onUnavailable?() }
             } else if let o = UserInputTap.observe(type, event, time: me.clock.now()) {
                 me.handle(o)
             }
@@ -94,16 +110,20 @@ public final class UserInputTap {
             return false
         }
         tap = t
-        source = CFMachPortCreateRunLoopSource(nil, t, 0)
+        guard let source = CFMachPortCreateRunLoopSource(nil, t, 0) else {
+            error = "cannot schedule input monitoring"
+            stop()
+            return false
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: t, enable: true)
-        return true
+        return enable()
     }
 
     public func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        guard let t = tap else { return }
         tap = nil
-        source = nil
+        CFMachPortInvalidate(t)  // Also removes all of its run loop sources.
     }
+
+    deinit { stop() }
 }

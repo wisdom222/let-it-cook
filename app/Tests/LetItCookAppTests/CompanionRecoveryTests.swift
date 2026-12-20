@@ -75,13 +75,15 @@ struct CompanionRecoveryTests {
         #expect(state.answerIsProblem && state.answer?.contains("connected to the brain again") == true)
     }
 
-    @Test func aSessionRefusedBeforeItOpenedDoesNotLoop() {
+    @Test(arguments: [false, true])
+    func inputPermissionLossDoesNotRetry(_ connected: Bool) {
         let (state, starts, _) = app()
         let s = session(state)
-        state.status = .connecting  // never connected
+        state.status = connected ? .connected : .connecting
         s.events.disconnected("Drive requires Input Monitoring")
         #expect(starts() == 0 && state.reconnectAttempt == 0)
         #expect(state.status == .unreachable("Drive requires Input Monitoring"))
+        #expect(state.overlay.model.labelText == "Drive requires Input Monitoring")
     }
 
     @Test func aSessionClosedOnPurposeDoesNotRecover() {

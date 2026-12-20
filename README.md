@@ -32,6 +32,8 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
+**Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.
+
 Try “Scroll down half a page”, “Click the Search button”, “向下翻一页” or “点击这里”. For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。” A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.
