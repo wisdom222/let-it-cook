@@ -896,6 +896,7 @@ def test_a_line_typed_after_the_fallback_brought_the_target_back(monkeypatch):
 
 def fake_mac(monkeypatch, bundle_out, open_rc=0):
     calls = []
+    monkeypatch.setattr("letitcook.capture.displays.desktop_active", lambda: True)
 
     def run(args, **kw):
         calls.append(args)

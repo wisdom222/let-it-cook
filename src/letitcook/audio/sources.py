@@ -100,6 +100,8 @@ async def wav_chunks(
 
 async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
     """Live microphone via sounddevice (pip install 'letitcook[voice]')."""
+    from ..capture.displays import require_desktop
+
     try:
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
@@ -111,6 +113,9 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
         loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
 
     blocksize = rate * chunk_ms // 1000
+    require_desktop()
     with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
         while True:
-            yield await q.get(), rate
+            chunk = await q.get()
+            require_desktop()
+            yield chunk, rate

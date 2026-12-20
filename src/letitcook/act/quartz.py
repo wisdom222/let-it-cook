@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+from ..capture.displays import require_desktop
 from .events import OSEvent
 
 OUR_TAG = 0x05C7D1FE  # "letitcook" marker in kCGEventSourceUserData
@@ -31,10 +32,12 @@ class QuartzBackend:
     def _tag(self, ev) -> None:
         self.Q.CGEventSetIntegerValueField(ev, self.Q.kCGEventSourceUserData, OUR_TAG)
 
-    def _post(self, ev, flags: int) -> None:
+    def _post(self, ev, flags: int, *, release: bool = False) -> None:
         Q = self.Q
         Q.CGEventSetFlags(ev, flags)
         self._tag(ev)
+        if not release:
+            require_desktop()
         Q.CGEventPost(Q.kCGHIDEventTap, ev)
 
     def _cursor(self) -> tuple[float, float]:
@@ -118,16 +121,18 @@ class QuartzBackend:
                 etype = drag_t if self.buttons_down else Q.kCGEventMouseMoved
             elif e.kind == "mouse_down":
                 etype = down_t
-                self.buttons_down.add(e.button)
             elif e.kind == "mouse_up":
                 etype = up_t
-                self.buttons_down.discard(e.button)
             else:
                 etype = drag_t
             ev = Q.CGEventCreateMouseEvent(self.source, etype, (x, y), btn)
             if e.kind in {"mouse_down", "mouse_up"}:
                 Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
-            self._post(ev, e.flags)
+            self._post(ev, e.flags, release=e.kind == "mouse_up")
+            if e.kind == "mouse_down":
+                self.buttons_down.add(e.button)
+            elif e.kind == "mouse_up":
+                self.buttons_down.discard(e.button)
             return
         if e.kind in {"key_down", "key_up"}:
             down = e.kind == "key_down"
@@ -137,7 +142,7 @@ class QuartzBackend:
                 self.character_stroke(e.key) if len(e.key) == 1 else (e.keycode, 0)
             )
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
-            self._post(ev, e.flags | extra)
+            self._post(ev, e.flags | extra, release=not down)
             if down:
                 self.down_strokes[e.key] = code, extra
             else:
@@ -148,7 +153,7 @@ class QuartzBackend:
             for down in (True, False):
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
                 Q.CGEventKeyboardSetUnicodeString(ev, units, e.text)
-                self._post(ev, e.flags)
+                self._post(ev, e.flags, release=not down)
             time.sleep(0.004)
             return
         if e.kind == "scroll":

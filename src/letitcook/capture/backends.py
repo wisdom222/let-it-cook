@@ -13,6 +13,7 @@ import time
 from PIL import Image
 
 from ..types import DisplayGeometry
+from .displays import require_desktop
 from .gate import fit_size
 
 
@@ -93,6 +94,7 @@ class SCKBackend:
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
         import ScreenCaptureKit as SCK
 
+        require_desktop()
         filt = self._get_filter(display)
         w, h = fit_size(int(display.width_pt * display.scale), int(display.height_pt * display.scale), max_edge)
         cfg = SCK.SCStreamConfiguration.alloc().init()
@@ -100,9 +102,11 @@ class SCKBackend:
         cfg.setHeight_(h)
         cfg.setShowsCursor_(self.shows_cursor)
         cfg.setScalesToFit_(True)
+        require_desktop()  # enumerating windows can take seconds
         image, error = _wait(
             lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
         )
+        require_desktop()
         if image is None:
             raise CaptureError(f"capture failed: {error}")
         return _cgimage_to_pil(image)

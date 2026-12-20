@@ -2,14 +2,38 @@
 
 from __future__ import annotations
 
-
 from ..types import DisplayGeometry
+
+
+class DesktopUnavailable(ValueError):
+    def __init__(self):
+        super().__init__("Mac inactive. Run the command again when you return.")
 
 
 def _quartz():
     import Quartz  # noqa: N813
 
     return Quartz
+
+
+def desktop_active() -> bool:
+    """Only the logged-in console session. WindowServer omits the lock flag when unlocked."""
+    try:
+        q = _quartz()
+        info = q.CGSessionCopyCurrentDictionary()
+        return (
+            info is not None
+            and info.get(q.kCGSessionOnConsoleKey) is True
+            and info.get(q.kCGSessionLoginDoneKey) is True
+            and info.get("CGSSessionScreenIsLocked", False) is False
+        )
+    except Exception:
+        return False
+
+
+def require_desktop() -> None:
+    if not desktop_active():
+        raise DesktopUnavailable()
 
 
 def list_displays() -> list[DisplayGeometry]:
@@ -55,6 +79,7 @@ def display_at(x: float, y: float, displays: list[DisplayGeometry] | None = None
 
 def pick_display(index: int = 0) -> DisplayGeometry:
     """index 0 = display under the cursor; 1..N = sorted list (main first)."""
+    require_desktop()
     displays = list_displays()
     if not displays:
         raise RuntimeError("no active display: the screen is asleep or locked, wake it and retry")

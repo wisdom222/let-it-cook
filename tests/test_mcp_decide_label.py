@@ -7,11 +7,18 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from letitcook.config import Config
 from letitcook.server.session import Session
 from letitcook.types import Frame
 
 QUESTION = {"name": "q", "kind": "predicate", "instructions": "Is a dialog open?"}
+
+
+@pytest.fixture(autouse=True)
+def active_desktop(monkeypatch):
+    monkeypatch.setattr("letitcook.capture.displays.desktop_active", lambda: True)
 
 
 def session(cfg):

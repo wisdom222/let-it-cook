@@ -23,6 +23,8 @@ import subprocess
 import time
 from typing import Callable
 
+from ..capture.displays import require_desktop
+
 LSAPPINFO = "/usr/bin/lsappinfo"
 OPEN = "/usr/bin/open"
 # NSApplicationActivateIgnoringOtherApps
@@ -56,6 +58,7 @@ class MacFrontApp:
             from AppKit import NSRunningApplication
 
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            require_desktop()
             return bool(app is not None and not stopping() and app.activateWithOptions_(ACTIVATE_IGNORING_OTHER_APPS))
         except Exception:
             return False
@@ -87,6 +90,7 @@ class MacFrontApp:
         if bundle is None or stopping():
             return False
         try:
+            require_desktop()
             done = subprocess.run([OPEN, "-b", bundle], capture_output=True, text=True, timeout=5, check=False)
         except Exception:
             return False

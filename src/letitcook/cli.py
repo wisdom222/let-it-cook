@@ -648,7 +648,7 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
     from .capture.capturer import Capturer
-    from .capture.displays import cursor_position
+    from .capture.displays import cursor_position, desktop_active
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
@@ -687,14 +687,31 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     loop = asyncio.get_running_loop()
+    running = voice_task = watch = None
+
+    def halt():
+        executor.release_all()
+        # Neither a silent mic nor a stalled model may yield another chunk.
+        for task in (voice_task, running):
+            if task and not task.cancelling():
+                task.cancel()
+        out(f"KILL SWITCH: {killswitch.reason}, stopping")
 
     def stop_input(reason: str | None = None) -> None:
         # Block new input immediately. Release held input on the planner
         # thread even if the model never sends another token.
         if reason:
             killswitch.trigger(reason)
-        loop.call_soon_threadsafe(executor.release_all)
-        loop.call_soon_threadsafe(out, f"KILL SWITCH: {killswitch.reason}, stopping")
+        loop.call_soon_threadsafe(halt)
+
+    def check_desktop():
+        nonlocal watch
+        if killswitch.stopped:
+            return
+        if desktop_active():
+            watch = loop.call_later(0.1, check_desktop)
+        else:
+            stop_input("Mac inactive")
 
     ring = FrameRing(cfg.ring_size)
     try:
@@ -765,15 +782,18 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
             )
 
     cleanup.callback(capturer.stop)
-    capturer.start()
     task_text = args.text
-    voice_task = None
     try:
+        check_desktop()
+        if killswitch.stopped:
+            return 1
+        capturer.start()
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
-                task_text = await _voice_start(args, cfg, decider, brain, out)
+                running = asyncio.create_task(_voice_start(args, cfg, decider, brain, out))
+                task_text = await running
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
@@ -792,6 +812,8 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
                 out("no utterance addressed to the agent; nothing to do")
                 return 1
             voice_task = brain._voice_task  # type: ignore[attr-defined]
+            if killswitch.stopped:
+                return 1
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
@@ -800,7 +822,13 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        running = asyncio.create_task(brain.run(task_text))
+        result = await running
+    except asyncio.CancelledError:
+        if not killswitch.stopped or asyncio.current_task().cancelling():
+            raise
+        tele.event("run_done", status="stopped", summary=killswitch.reason)
+        return 1
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -809,9 +837,12 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
+        if watch:
+            watch.cancel()
         executor.release_all()
         if voice_task:
-            voice_task.cancel()
+            if not voice_task.cancelling():
+                voice_task.cancel()
             await asyncio.gather(voice_task, return_exceptions=True)
 
     if result.status == "unverified":
@@ -1073,22 +1104,22 @@ def cmd_bench(args) -> int:
     from .capture.gate import encode_jpeg
 
     cfg = _config_from_args(args)
+    grabs, encs, sizes = [], [], []
     try:
         display = pick_display(cfg.display)
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        for _ in range(args.n):
+            t0 = time.perf_counter()
+            img = backend.grab(display, cfg.max_edge)
+            t1 = time.perf_counter()
+            jpeg = encode_jpeg(img, cfg.jpeg_quality)
+            t2 = time.perf_counter()
+            grabs.append((t1 - t0) * 1000)
+            encs.append((t2 - t1) * 1000)
+            sizes.append(len(jpeg))
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
-    grabs, encs, sizes = [], [], []
-    for _ in range(args.n):
-        t0 = time.perf_counter()
-        img = backend.grab(display, cfg.max_edge)
-        t1 = time.perf_counter()
-        jpeg = encode_jpeg(img, cfg.jpeg_quality)
-        t2 = time.perf_counter()
-        grabs.append((t1 - t0) * 1000)
-        encs.append((t2 - t1) * 1000)
-        sizes.append(len(jpeg))
     med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
     print(
         f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "

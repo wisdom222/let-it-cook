@@ -17,6 +17,61 @@ from letitcook.telemetry import read_run
 from letitcook.types import DisplayGeometry
 
 
+@pytest.fixture(autouse=True)
+def synthetic_login(monkeypatch):
+    monkeypatch.setattr(displays, "desktop_active", lambda: True)
+
+
+@pytest.mark.parametrize("source", ["voice", "planner"])
+@pytest.mark.parametrize("stop", ["desktop", "escape", "capture"])
+def test_cli_stop_cancels_silent_microphone_and_stalled_planner(tmp_path, monkeypatch, capsys, source, stop):
+    from letitcook import audio
+    from letitcook.act.interrupt import ESC_KEYCODE, UserInputMonitor
+
+    running, closed, first = threading.Event(), threading.Event(), threading.Event()
+    monitor = []
+
+    def grab(*_):
+        if first.is_set() and running.is_set() and stop == "capture":
+            raise OSError("display lost")
+        first.set()
+        return Image.new("RGB", (64, 48))
+
+    async def stalled(*args, **kw):
+        running.set()
+        if stop == "escape":
+            for _ in range(2):
+                monitor[0].handle("key_down", ESC_KEYCODE, False)
+        try:
+            await asyncio.Future()
+        finally:
+            closed.set()
+        yield
+
+    monkeypatch.setattr(displays, "desktop_active", lambda: not (running.is_set() and stop == "desktop"))
+    monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 48))
+    monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="synthetic", grab=grab))
+    monkeypatch.setattr(UserInputMonitor, "start", lambda self: monitor.append(self) or self)
+    monkeypatch.setattr(audio, "mic_chunks", stalled)
+    monkeypatch.setattr(FakeProvider, "stream", stalled)
+    cfg = Config(
+        provider="fake:demo", decider="local", stt="fake:word", fps=50, runs_dir=str(tmp_path), data_dir=str(tmp_path)
+    )
+    args = cli.build_parser().parse_args(["run", *(["--voice"] if source == "voice" else ["--text", "fixture"])])
+
+    async def run():
+        return await asyncio.wait_for(cli._run_async(args, cfg), 1.5)
+
+    assert asyncio.run(run()) == 1
+    assert running.is_set() and closed.is_set()
+    assert "KILL SWITCH" in capsys.readouterr().out
+    assert monitor[0]._stopped.is_set()
+    assert not any(t.name == "letitcook-capture" for t in threading.enumerate())
+    log = read_run(next(tmp_path.glob("*.jsonl")))
+    assert [e["status"] for e in log if e["type"] == "run_done"] == ["stopped"]
+
+
 def test_startup_failure_does_not_leave_a_display_worker_or_log_open(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
@@ -67,6 +122,46 @@ def test_local_control_cannot_reuse_a_frame_across_a_capture_error(monkeypatch, 
             current = await asyncio.wait_for(pending, 1)
             assert current["seq"] > seen["seq"] and current["jpeg"] == seen["jpeg"]
             assert len(s.ring.latest(8)) == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("detected", ["capture", "request"])
+def test_mac_lock_expires_local_capture_until_a_new_request(monkeypatch, tmp_path, detected):
+    from letitcook.server.session import Session
+
+    locked = threading.Event()
+    monkeypatch.setattr(displays, "desktop_active", lambda: not locked.is_set())
+    monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 48))
+
+    def grab(*_):
+        displays.require_desktop()
+        return Image.new("RGB", (64, 48))
+
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="synthetic", grab=grab))
+
+    async def run():
+        s = Session(
+            Config(provider="fake", decider="local", data_dir=str(tmp_path), fps=60 if detected == "capture" else 0.1)
+        )
+        try:
+            seen = await s.call("observe")
+            s.job = asyncio.create_task(asyncio.sleep(60))
+            locked.set()
+            if detected == "request":
+                with pytest.raises(ValueError, match="Mac inactive"):
+                    await s.call("observe")
+            async with asyncio.timeout(1):
+                while s.capture or not s.job.done():
+                    await asyncio.sleep(0.005)
+            assert s.job.cancelled() and s.ring.visible() is None
+            locked.clear()
+            await asyncio.sleep(0.05)
+            assert s.capture is None and s.ring.visible() is None
+            current = await asyncio.wait_for(s.call("observe"), 1)
+            assert current["seq"] > seen["seq"] and current["jpeg"] == seen["jpeg"]
         finally:
             await s.close()
 

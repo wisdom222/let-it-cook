@@ -2109,13 +2109,32 @@ class Session:
                     await self.warming
             await self.stop(False)
 
+    def _leave_local_desktop(self, capture):
+        if capture is not self.capture or not capture:
+            return
+        self.capture = None
+        self.break_continuity()
+        if self.job:
+            self.job.cancel()
+        capture.stop()
+        self.ring.set_held(True)
+
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
-        if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+        if self.local and op in ("observe", "run_task", "act", "decide"):
             from ..capture.capturer import Capturer
+            from ..capture.displays import DesktopUnavailable, desktop_active
 
-            self.capture = Capturer.configured(self.cfg, self.clock, self.ring).start()
+            # The last image can still be cached between capture ticks.
+            if not desktop_active():
+                self._leave_local_desktop(self.capture)
+                raise DesktopUnavailable()
+            if not self.capture:
+                loop = asyncio.get_running_loop()
+                capture = Capturer.configured(self.cfg, self.clock, self.ring)
+                capture.on_desktop_lost = lambda: loop.call_soon_threadsafe(self._leave_local_desktop, capture)
+                self.capture = capture.start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
         if op in ("act", "observe", "decide") and self.frames_held is not None:

@@ -17,6 +17,8 @@ Selection questions and source lookup have their own paths. A selection requires
 
 The input queue checks for a stop between drag steps, key presses and text chunks, and again before an Accessibility edit, press or app launch. A change of display or crop also interrupts a running action tied to a point or control. Cleanup releases keys and returns a drag to its starting point before lifting the button. An action already handed to macOS can still take effect. Check the target app before repeating an interrupted action.
 
+The app disconnects on session changes and before sleep. It also watches for lock and screen saver notifications. The lock flag and distributed notifications can vary across macOS versions. The standalone Python CLI polls the console session while waiting for speech or planning and checks it again at the devices. A lock or user switch cancels the run. In the local MCP fallback, losing the desktop invalidates the cached image. A new request needs a fresh frame after you return.
+
 Background opens leave the user's window in front. The input queue waits for the app that macOS returned to finish launching. If the workspace supplies no instance, it checks the requested bundle path. An unresolved launch cannot redirect text to a previously used window. The planner gets confirmation of a background app launch without the client's display name. Three consecutive turns blocked in full by the mode end the task.
 
 Releasing the talk shortcut binds the request to the current capture and input mode. A change during transcription or input review invalidates the request. Single letters, digits and End share the search confirmation flow. Canceling ends the request before creating a task. Approval still goes through the safety checks.

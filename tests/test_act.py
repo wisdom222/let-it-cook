@@ -63,7 +63,7 @@ def test_layout_key_up_uses_original_code():
     backend.down_strokes = {}
     backend.Q = SimpleNamespace(CGEventCreateKeyboardEvent=lambda source, code, down: (code, down))
     sent = []
-    backend._post = lambda event, flags: sent.append((event, flags))
+    backend._post = lambda event, flags, **_: sent.append((event, flags))
     backend.character_stroke = lambda key: (12, 0x20000)
     down, up = plan("press a")
     backend.post(down)
@@ -140,7 +140,7 @@ def test_layout_shifted_and_option_punctuation():
         CGEventCreateKeyboardEvent=lambda source, code, down: (code, down),
     )
     sent = []
-    backend._post = lambda event, flags: sent.append((event, flags))
+    backend._post = lambda event, flags, **_: sent.append((event, flags))
     backend._probe_char = lambda code, flags: iso_map.get((code, flags), "")
 
     assert backend.character_stroke("+") == (30, 0)

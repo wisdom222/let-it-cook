@@ -516,6 +516,7 @@ def _fake_capture(monkeypatch):
     display = DisplayGeometry(1, 0, 0, 320, 200, 1.0)
     monkeypatch.setattr("letitcook.capture.backends.make_backend", lambda *a, **k: Backend())
     monkeypatch.setattr("letitcook.capture.displays.pick_display", lambda *a, **k: display)
+    monkeypatch.setattr("letitcook.capture.displays.desktop_active", lambda: True)
     monkeypatch.setattr("letitcook.capture.displays.cursor_position", lambda: (10.0, 10.0))
 
 

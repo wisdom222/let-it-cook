@@ -10,6 +10,7 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
+from .displays import DesktopUnavailable
 from .gate import ChangeGate, encode_jpeg
 from .ring import FrameRing
 
@@ -42,8 +43,9 @@ class Capturer:
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
         self.on_capture_lost = on_capture_lost
+        self.on_desktop_lost = on_capture_lost
         self._stop = threading.Event()
-        self._recovering = False
+        self._recovering = self.ring.held
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
         self.last_error: str | None = None
@@ -70,6 +72,8 @@ class Capturer:
         t = self.clock.now()
         t0 = time.monotonic()
         img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        if self._stop.is_set():
+            return None
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
@@ -82,6 +86,8 @@ class Capturer:
                 newest.meta["verified_t"] = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
+        if self._stop.is_set():
+            return None
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
         self.stats["kept"] += 1
         frame = Frame(
@@ -111,8 +117,15 @@ class Capturer:
             except Exception as exc:
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
+                if self._stop.is_set():
+                    break
+                if isinstance(exc, DesktopUnavailable):
+                    self.ring.set_held(True)
+                    if lost := self.on_desktop_lost:
+                        lost()
+                    break
                 # Before the first frame there is no stale observation to act on.
-                if not self._stop.is_set() and self.ring.newest() is not None:
+                if self.ring.newest() is not None:
                     if self.on_capture_lost:
                         self.on_capture_lost()
                         break
@@ -130,6 +143,7 @@ class Capturer:
 
     def stop(self) -> None:
         self._stop.set()
+        self.on_desktop_lost = None
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None

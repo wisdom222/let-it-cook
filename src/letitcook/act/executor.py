@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..capture.displays import DesktopUnavailable
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
@@ -106,7 +107,12 @@ class Executor:
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
-            self.backend.post(ev)
+            try:
+                self.backend.post(ev)
+            except DesktopUnavailable as exc:
+                res.error = str(exc)
+                self.killswitch.trigger(res.error)
+                break
             posted = index
             if self.live and ev.kind == "unicode":
                 # Backends pace each chunk synchronously. Let queued stops run
