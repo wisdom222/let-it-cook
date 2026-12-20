@@ -199,7 +199,10 @@ import LetItCookCore
         defer { s.close() }
         let connection = s.connection
         // Run the delegate in isolation. The task is never started.
-        connection.urlSession(.shared, webSocketTask: URLSession.shared.webSocketTask(with: connection.url), didOpenWithProtocol: nil)
+        let socket = URLSession.shared.webSocketTask(with: connection.url)
+        connection.task = socket
+        connection.urlSession(.shared, webSocketTask: socket, didOpenWithProtocol: nil)
+        await drainCallbacks()
         var events = [String]()
         connection.sentTap = { events.append($0.type) }
         func frame(_ seq: UInt32, captured: Double? = nil) -> CapturedFrame {

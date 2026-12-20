@@ -231,6 +231,10 @@ In a separate test a simulated Live provider took 300 ms to connect. A real Unix
 
 ### Connection reuse
 
+The Mac WebSocket client at 3f996d6 held onto all 96 connection objects after 48 client closes and 48 server closes. A local echo service and weak Swift references measured this after releasing each client and draining the run loop. Finishing each URLSession with its socket reduced that count to zero. All 96 messages came back in both runs. A separate check repeated a connection before its handshake finished. Each of 32 replacements received one reply. Another 32 failed handshakes left no live clients.
+
+A local HTTP server returned synthetic PCM, a cookie and redirects. The Mac cloud speech client received all 20 test streams on a single connection. The server saw no returned cookies and no follow-up requests from 20 redirected speech calls or 20 redirected key checks. These checks use synthetic data and do not measure provider response times.
+
 A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 consecutive calls per adapter. Three pairs of runs alternated the order of commit 70ee242 and the pooled version. Both had proxy bypass set for 127.0.0.1. Peers used 32 distinct connections in each earlier run and one per adapter in each revised run. These are the medians of the three warm p50 values, omitting the first two requests in each run.
 
 | Client | Earlier ms | Revised ms |
@@ -350,6 +354,18 @@ We also repeated the spoken “maple” search described above in the small Fixt
 The [upstream fixture](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/clients/brain/gate/tests/fixtures/gate_cases.json) yielded 37,274 distinct strings across texts, probes and fuzz cases. Two checks were compared using the same Mac deny patterns in both implementations. First examine alternate spellings for a deny, then check remaining strings for an encoded letter or digit that calls for confirmation. Both versions denied 11,566 and flagged another 129. The older normalization at 9f629e4 denied 10,813. No fixture command was executed.
 
 Across seven pairs in alternating order, scanning the whole corpus took a median 1,715 ms with the Python routines at 4ddb9ab and 557 ms with Let it Cook. Ordinary text skips the extra scanner. Each quote interpretation branches again only when a NUL may truncate a word. These results cover two local checks. They cannot establish safety for arbitrary shell input. The regression suite includes unfinished quotes, nested scopes, ordinary punctuation and a growth check at the 2,000-character input limit.
+
+The [Freefall 0.3 fixture](https://github.com/walidboulanouar/freefall/blob/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a/clients/brain/gate/tests/fixtures/gate_cases.json) supplied 48,705 text, probe and fuzz rows and 4,294 macOS actions. At 875e177 the normalized text, deny flags, action rules and risk decisions agreed with that fixture, including the exceptions when confirmations are off. The comparison reads JSON and never runs its commands. Across 14,742 additional combinations of held keys and actions, the earlier and revised Mac shortcut checks returned the same results.
+
+Four pairs of runs alternated 70d2423 and 875e177. Each cell is the median of four run medians, with seven batches per run. These microseconds measure a local `SafetyGate.rule_check` call for a typed string.
+
+| Text | Before, µs | After, µs |
+|---|---:|---:|
+| 18 English characters | 4.03 | 1.48 |
+| 8 Chinese characters | 2.29 | 1.11 |
+| 1,730 characters in numbered Chinese lines | 408.91 | 124.84 |
+| 2,000 distinct Chinese characters, Command held | 2,391.85 | 616.95 |
+| 1,981 characters ending in Q, Command held | 2,449.64 | 178.50 |
 
 ### Resolving a named Mac control
 

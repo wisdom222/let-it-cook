@@ -89,6 +89,20 @@ import Testing
         #expect(!b.running)
     }
 
+    @MainActor @Test func closingDuringHandshakeReleasesTheConnection() async throws {
+        let port = freePort(), listener = foreignListener(port: port)
+        defer { close(listener) }
+        weak var released: BrainConnection?
+        autoreleasepool {
+            let connection = BrainConnection(url: URL(string: "ws://127.0.0.1:\(port)")!)
+            released = connection
+            connection.connect()
+            connection.close()
+        }
+        for _ in 0..<100 where released != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(released == nil)
+    }
+
     @Test func brainThatExitsIsExplained() {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/usr/bin/false")

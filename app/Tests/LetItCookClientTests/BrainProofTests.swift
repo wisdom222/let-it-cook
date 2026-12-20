@@ -3,12 +3,62 @@ import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
+func drainCallbacks() async {
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+}
+
 /// The app and the brain it starts prove the owner token to each other
 /// without sending it. A program that answers on the brain's port without
 /// the token gets no frame, no state and no input from the app.
 @Suite struct BrainProofTests {
     static let token = "test-owner-token-" + String(repeating: "0", count: 32)
     final class Box<T> { var value: T; init(_ v: T) { value = v } }
+
+    @MainActor @Test func oldSocketCannotOpenOrCloseItsReplacement() async {
+        let c = BrainConnection(url: URL(string: "ws://127.0.0.1:1")!)
+        let old = URLSession.shared.webSocketTask(with: c.url)
+        let current = URLSession.shared.webSocketTask(with: c.url)
+        c.task = current // neither task runs
+        var opened = 0, closed = [String]()
+        c.onOpen = { opened += 1 }
+        c.onClose = { closed.append($0) }
+        c.urlSession(.shared, webSocketTask: old, didOpenWithProtocol: nil)
+        c.urlSession(.shared, webSocketTask: old, didCloseWith: .goingAway, reason: nil)
+        c.urlSession(.shared, webSocketTask: current, didOpenWithProtocol: nil)
+        await drainCallbacks()
+        #expect(c.isOpen && c.task === current && opened == 1 && closed.isEmpty)
+        for _ in 0..<2 {
+            c.urlSession(.shared, webSocketTask: current, didCloseWith: .normalClosure, reason: Data("private".utf8))
+        }
+        await drainCallbacks()
+        #expect(!c.isOpen && c.task == nil && closed.count == 1)
+        #expect(!closed.joined().contains("private"))
+    }
+
+    @MainActor @Test func redirectCannotCarrySessionDetailsToAnotherService() async {
+        let c = BrainConnection(url: URL(string: "ws://127.0.0.1:1")!)
+        let socket = URLSession.shared.webSocketTask(with: c.url)
+        c.task = socket
+        let response = HTTPURLResponse(url: c.url, statusCode: 302, httpVersion: nil, headerFields: nil)!
+        let request = URLRequest(url: URL(string: "ws://other.invalid/")!)
+        var refused = false, why = ""
+        c.onClose = { why = $0 }
+        c.urlSession(.shared, task: socket, willPerformHTTPRedirection: response, newRequest: request) { refused = $0 == nil }
+        await drainCallbacks()
+        #expect(refused && c.task == nil && !c.isOpen && why.contains("redirected"))
+    }
+
+    @MainActor @Test func explicitCloseDiscardsAnAlreadyQueuedOpen() async {
+        let c = BrainConnection(url: URL(string: "ws://127.0.0.1:1")!)
+        let socket = URLSession.shared.webSocketTask(with: c.url)
+        c.task = socket
+        var opened = false
+        c.onOpen = { opened = true }
+        c.urlSession(.shared, webSocketTask: socket, didOpenWithProtocol: nil)
+        c.close()
+        await drainCallbacks()
+        #expect(!opened && !c.isOpen && c.task == nil)
+    }
 
     /// The same vectors as the brain (tests/test_owner_token.py, owner_proof).
     @Test func proofsMatchTheBrains() {

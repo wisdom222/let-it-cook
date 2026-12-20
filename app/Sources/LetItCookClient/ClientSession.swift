@@ -376,6 +376,7 @@ public final class ClientSession {
         live = nil
         stopSpeaking()
         connection.onEvent = nil
+        connection.onMedia = nil
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)

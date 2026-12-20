@@ -3,6 +3,21 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct WebLookupTests {
+    @Test func serviceSessionsKeepRequestsOnTheApprovedRoute() throws {
+        let session = ServiceSession.make()
+        defer { session.invalidateAndCancel() }
+        let config = session.configuration
+        #expect(config.httpCookieStorage == nil && config.urlCache == nil && config.urlCredentialStorage == nil)
+        let delegate = try #require(session.delegate as? ServiceSession)
+        let origin = URL(string: "https://service.invalid/")!
+        let response = HTTPURLResponse(url: origin, statusCode: 307, httpVersion: nil, headerFields: nil)!
+        let request = URLRequest(url: URL(string: "https://other.invalid/")!)
+        var refused = false
+        delegate.urlSession(session, task: session.dataTask(with: origin), willPerformHTTPRedirection: response,
+                            newRequest: request) { refused = $0 == nil }
+        #expect(refused)
+    }
+
     @Test func separateHostsAndNoImplicitKey() throws {
         let q = try #require(WebLookup(.wikipedia, query: "Swift & 中文"))
         let r = try q.request(key: "placeholder")

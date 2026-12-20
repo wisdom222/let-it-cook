@@ -293,11 +293,11 @@ extension OnboardingView {
         }
     }
 
-    /// The key check's network: an ephemeral session (no cookies, no cache).
+    /// The status code is enough. Stop before buffering a provider's model list.
     static func send(_ request: URLRequest) async -> Int? {
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.finishTasksAndInvalidate() }
-        guard let (_, response) = try? await session.data(for: request) else { return nil }
+        let session = ServiceSession.make()
+        defer { session.invalidateAndCancel() }
+        guard let (_, response) = try? await session.bytes(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
     }
 }

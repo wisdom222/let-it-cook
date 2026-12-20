@@ -40,12 +40,7 @@ public struct WebLookup: Equatable, Sendable {
     }
 
     public func run(key: String? = nil) async throws -> AttributedString {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 35
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        let session = ServiceSession.make()
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request(key: key))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.expectedContentLength <= 262144
@@ -114,12 +109,5 @@ public struct WebLookup: Equatable, Sendable {
         }
         guard !result.characters.isEmpty else { throw URLError(.cannotParseResponse) }
         return result
-    }
-}
-
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }

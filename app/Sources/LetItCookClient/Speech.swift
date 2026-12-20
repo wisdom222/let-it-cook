@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LetItCookCore
 
 /// Spoken replies: every `say` line is spoken as it arrives.
 ///
@@ -315,12 +316,15 @@ public final class OpenAISpeech: SpeechEngine {
         return (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "error"
     }
 
+    // Keep a warm connection for successive lines without sharing app cookies or caches.
+    private static let service = ServiceSession.make(timeout: 300)
+
     /// URLSession streaming: yields the body in pieces as they arrive.
     public static func urlSessionFetch(_ request: URLRequest) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await service.bytes(for: request)
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                         throw FetchError.status(http.statusCode)
                     }
