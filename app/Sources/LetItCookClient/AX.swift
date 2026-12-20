@@ -105,7 +105,11 @@ public struct AXNode: CustomStringConvertible {
     func node(_ name: String) -> AXNode? { try? related(name) }
 
     func related(_ name: String) throws -> AXNode? {
-        guard let v = attr(name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        try link(attr(name))
+    }
+
+    func link(_ value: CFTypeRef?) throws -> AXNode? {
+        guard let v = value, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return try owned(AXNode(v as! AXUIElement))
     }
 

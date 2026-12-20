@@ -222,6 +222,7 @@ class WireSink(Executor):
         self.clipboard_said = False
         self.instant_target = None  # app and capture layout that matched a direct request
         self.instant = None
+        self.find_focused = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
@@ -329,6 +330,9 @@ class WireSink(Executor):
             ):
                 error = "no acknowledgement"
             return ExecResult(cmd, error=error)
+        if self.instant and self.instant.find_bar and isinstance(observed, dict):
+            via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
+            self.find_focused = observed.get("find") == "focused" and observed.get("via") == via
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             # A bound field can contain a private search. Keep just its timing and action.

@@ -377,6 +377,7 @@ import Testing
         e.targetAlive = { _ in true }
         let out = e.execute(.scroll(x: 64, y: 48, dx: 0, dy: 360), mapping: mapping)
         #expect(out.ok && out.observed["pid"] == String(pid_t.max))
+        #expect(out.observedJSON == .object(["via": .string("pid-events")]))
         e.boundTarget = nil
         #expect(e.targetPID(at: nil) == recipient)
         if opened {

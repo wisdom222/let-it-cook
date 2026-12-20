@@ -134,7 +134,8 @@ def test_browser_phrase_asks_the_mac_to_verify_the_recipient(monkeypatch, text, 
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == instant.plan(instant.match(text, app="Safari"), 128, 96)[0]
             assert c.get("browser_only") is True
-            await ack(ws, c, ok=registered, error=None if registered else "not_browser")
+            focus = {"via": "pid-events", "find": "focused"} if registered and c["line"] == "press cmd+f" else None
+            await ack(ws, c, ok=registered, error=None if registered else "not_browser", observed=focus)
             if not registered:
                 assert "browser" in (await until(ws, "error", code="instant"))["message"]
             await until(ws, "task.updated", state="done" if registered else "stopped")

@@ -41,7 +41,7 @@ public struct ExecOutcome: Sendable {
 
     public var observedJSON: JSONValue {
         var o: [String: JSONValue] = ["via": .string(via)]
-        for (k, v) in observed { o[k] = .string(v) }
+        for (k, v) in observed where k != "pid" { o[k] = .string(v) }
         return .object(o)
     }
 }
@@ -66,6 +66,8 @@ public final class Executor {
     var interruption: () -> Interruption? = { nil }
     /// A spoken gesture already resolved the window under the point.
     var pointPID: pid_t?
+    /// A direct Find request records the actual recipient before any key goes down.
+    var beforeBrowserKeys: ((pid_t) -> Void)?
     var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -772,6 +774,7 @@ public final class Executor {
     private func checkBrowser(_ pid: pid_t?) -> ExecOutcome? {
         guard let pid else { return .staleTarget }
         let browser = browserURL(pid)
+        if browser != nil { beforeBrowserKeys?(pid) }
         // The lookup can outlast a foreground change. No keys have been posted yet.
         if let reason = interruption() { return reason == .moved ? .staleTarget : .interrupted }
         guard (mode == .drive ? frontmostPID() : targetPID(at: nil)) == pid else { return .staleTarget }

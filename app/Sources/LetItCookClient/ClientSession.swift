@@ -188,6 +188,7 @@ public final class ClientSession {
     public var inputUnfinished: Bool { firstText != nil || inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
+    var readFindBar: (pid_t) -> FindBar? = FindBar.init
     public private(set) var live: LiveState?
     private(set) var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
@@ -1767,7 +1768,8 @@ public final class ClientSession {
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
         }
-        let revision = geometry, positioned = entry != nil || target != nil || bound != nil
+        let checkingFind = cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
+        let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checkingFind
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
@@ -1797,7 +1799,9 @@ public final class ClientSession {
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
             backend.pointPID = pointPID
-            defer { backend.interruption = { nil }; backend.pointPID = nil }
+            var find: FindBar?
+            if checkingFind { backend.beforeBrowserKeys = { find = self.readFindBar($0) } }
+            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeBrowserKeys = nil }
             let out: ExecOutcome
             if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
@@ -1806,6 +1810,25 @@ public final class ClientSession {
                                              axOnly: cmd.ax_only == true, searchField: field)
             } else {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press")
+            }
+            if out.ok, let find {
+                // Stop synchronizes with the input queue. Never wait for the UI on it.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let focused = find.wait {
+                        self.generation == ticket && desktop?.available() != false && backend.targetAlive(find.app)
+                    }
+                    DispatchQueue.main.async {
+                        guard self.generation == ticket else { return }
+                        var result = out
+                        let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
+                        if focused, self.geometry == revision, pid == find.app.pid, backend.targetAlive(find.app),
+                           expected == nil || expected == self.frontRevision {
+                            result.observed["find"] = "focused"
+                        }
+                        self.finish(cmd, result)
+                    }
+                }
+                return
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }

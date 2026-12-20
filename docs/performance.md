@@ -225,6 +225,18 @@ A local socket connected the service to the Mac client with simulated foreground
 
 A browser check used the same setup with real Launch Services queries for six installed apps and synthetic process assignments. In each mode, 168 browser requests reached Safari or Chrome in the recorder. All 336 requests assigned to Mail, Xcode, TextEdit or Calculator stopped before input, as did 168 changes during lookup. All 288 explicit key requests and global shortcuts retained their usual behavior. Registration for both web schemes alone cannot prove what a shortcut will do in the current window.
 
+### Checking the browser Find bar
+
+The same 14 English cases ran 96 times per Python service with simulated Mac replies. They included a delayed confirmation, an explicit key request, stale or unrelated focus and switching away and back. Each request sent one chord. Each service processed 5,457,600 bytes of synthetic JPEGs with no planner calls.
+
+| Service | Unsupported completions / 1,056 | Expected completions / 288 | Immediate replies p50 / p95 ms | Median CPU ms | Peak process MiB |
+|---|---:|---:|---:|---:|---:|
+| Freefall 67d3757 | 1,056 | 288 | 0.36 / 0.52 | 0.32 | 46.9 |
+| [Let it Cook 270e897](https://github.com/wisdom222/let-it-cook/commit/270e897) | 1,056 | 288 | 0.36 / 0.55 | 0.31 | 47.3 |
+| With a focus check | 0 | 288 | 0.39 / 0.54 | 0.35 | 47.3 |
+
+Separately, a local Swift client and Python service replayed 1,296 requests in Background and Drive. An offscreen AppKit Find field supplied its role, subrole, placeholder and enabled state. The browser, focus, window tree and key delivery were simulated. All 72 valid transitions and 32 explicit chords completed, 1,160 uncertain actions stayed unverified and 32 non-browser recipients received no input. An unchanged view took about 380 ms including polling. Real browsers, unsupported languages and speech remain outside this test.
+
 ### Checking a scroll on the Mac
 
 A local AppKit experiment rendered a scroll view offscreen, sampled each frame with the Mac client's `FrameGate`, and supplied the JPEG and metadata to a session with a simulated command acknowledgement. Two sets of 44 and 120 transitions informed the checks. On the second set, an early version recognized 58 of 60 scrolls and accepted 10 unrelated side-panel updates. The revised check considers both the changed region and how many thumbnail rows changed near the requested position.

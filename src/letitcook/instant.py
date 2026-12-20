@@ -182,6 +182,10 @@ class Intent:
         return self.kind in ("click", "scroll", "repeat")
 
     @property
+    def find_bar(self) -> bool:
+        return self.browser and self.keys == ("cmd", "f")
+
+    @property
     def review_key(self) -> str | None:
         """Speech can confuse End, N and Send, or a longer number with a digit."""
         if len(self.keys) == 1:

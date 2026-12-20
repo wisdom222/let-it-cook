@@ -514,10 +514,12 @@ async def client(mode="dry-run", *, capabilities=(), **cfg):
             yield ws, s
 
 
-async def ack(ws, c, ok=True, error=None):
+async def ack(ws, c, ok=True, error=None, observed=None):
     r = dict(cmd_id=c["cmd_id"], at=1, ok=ok)
     if error:
         r["error"] = error
+    if observed is not None:
+        r["observed"] = observed
     await send(ws, "computer.command.results", results=[r])
 
 

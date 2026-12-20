@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from test_instant import NoNetwork, ack, client, send, until
+from test_instant import NoNetwork, ack, client, scroll_frame, send, until
 
 from letitcook import instant
 from letitcook.commands import parse_line
@@ -115,12 +115,70 @@ def test_spoken_find_runs_with_no_model_and_through_the_gate(monkeypatch):
             assert finished["outcome"] == "allow"
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "press cmd+f" and c["mode"] == "background"
-            await ack(ws, c)
+            await ack(ws, c, observed={"via": "pid-events", "find": "focused"})
             assert (await until(ws, "task.updated", state="done"))["title"] == "Open the find bar."
             await asyncio.wait_for(s.job, 1)
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(
+    "case", ["verified", "private", "bare", "wrong", "stale", "simulated", "route", "other", "returned", "key", "stop"]
+)
+def test_find_requires_new_native_focus_not_just_an_accepted_key(monkeypatch, mode, case):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode) as (ws, s):
+
+            async def state(app, revision, **fields):
+                await send(
+                    ws, "client.state", held=[], frontmost_app=app, keys_front=True, front_revision=revision, **fields
+                )
+
+            if case == "private":
+                s.target_app, s.capture_mode = "Safari", "app"
+            await state(None if case == "private" and mode == "background" else "Safari", 4)
+            await send(ws, "input.text.append", text="press cmd+f" if case == "key" else "打开查找栏")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press cmd+f" and bool(c.get("browser_only")) == (case != "key")
+            observed = {
+                "via": "pid-events" if mode == "background" or case == "private" else "hid-events",
+                "find": "focused",
+            }
+            if case == "stop":
+                await send(ws, "computer.input.nack", scope="escape", cmd_ids=[c["cmd_id"]], released=[])
+            if case in ("returned", "other"):
+                await state("Mail", 5)
+                if case == "returned":
+                    await state("Safari", 6)
+            if case in ("bare", "key", "stale"):
+                await state("Safari", 4, ax_focus=dict(role="AXTextField", title="Find", after_cmd=c["cmd_id"]))
+                await scroll_frame(ws)
+                await ack(ws, dict(cmd_id="old"), observed=observed)
+                observed = None
+            if case == "wrong":
+                observed["find"] = True
+            if case == "simulated":
+                observed["via"] = "dry-run"
+            if case == "route":
+                observed["via"] = "hid-events" if mode == "background" else "pid-events"
+            await ack(ws, c, observed=observed)
+            if case == "stale":
+                await ack(ws, c, observed={"via": "pid-events", "find": "focused"})
+            if case in ("verified", "key", "private"):
+                assert (await until(ws, "task.updated", state="done"))["outcome"] == "completed"
+            else:
+                if case != "stop":
+                    assert "Find" in (await until(ws, "error", code="unverified"))["message"]
+                assert (await until(ws, "task.updated", state="stopped"))["outcome"] == (
+                    "stopped" if case == "stop" else "unverified"
+                )
+            assert len(s.acted) == (case != "stop") and not s.pending and not net.calls
+
+    asyncio.run(run())
 
 
 def test_a_denied_shortcut_posts_nothing(monkeypatch):
