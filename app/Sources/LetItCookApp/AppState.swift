@@ -338,14 +338,10 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
-                status = .off
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
-            }
+            guard mode != oldValue else { return }
+            withdrawPending()
+            // Live must reconnect immediately or the open mic would stream to nothing.
+            if live { connect() } else { disconnect() }
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
@@ -416,7 +412,19 @@ final class AppState: ObservableObject {
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
 
-    @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    @Published var autoStartBrain: Bool {
+        didSet {
+            defaults.set(autoStartBrain, forKey: "autoStartBrain")
+            guard oldValue != autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return }
+            // Changing the owner is not permission to use an existing listener.
+            withdrawPending()
+            wantsLive = false
+            needsDisclosure = false
+            abortMicrophone()
+            disconnect()
+            brain.stop(wait: false)
+        }
+    }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
     /// Off by default: until it is on, or the user clicks "Check for Updates...",
     /// Let it Cook makes no update request. It only tells; it never downloads by itself.
@@ -637,8 +645,9 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? LetItCook.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let selected = BrainLaunch.provider(named: d.string(forKey: "provider") ?? "OpenAI")
+        provider = selected.name
+        model = selected.modelID(d.string(forKey: "model"))
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -808,6 +817,7 @@ final class AppState: ObservableObject {
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed else { return }
+        withdrawPending()
         discardMemoryCard()
         if session != nil { connect() }
     }
@@ -878,15 +888,22 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
 
-    /// Start the local brain if needed (and allowed), then open the session.
-    func connect() {
-        reconnectWork?.cancel()  // a connect now replaces a scheduled retry
+    private func disconnect(retrying: Bool = false) {
+        reconnectWork?.cancel()
         reconnectWork = nil
-        let attempt = UUID()
-        connectionAttempt = attempt
+        if !retrying { reconnectAttempt = 0 }
+        connectionAttempt = UUID()
         session?.close()
         session = nil
-        voiceSession = nil  // the next brain says for itself
+        voiceSession = nil
+        brainNote = nil
+        status = .off
+    }
+
+    /// Start the local brain if needed (and allowed), then open the session.
+    func connect() {
+        disconnect(retrying: true)
+        let attempt = connectionAttempt
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             pauseForReview()
@@ -951,9 +968,12 @@ final class AppState: ObservableObject {
         showDisclosure()
     }
 
+    var hasBrainConnection: Bool { session != nil || status == .connecting || brain.running }
+
     /// Disconnect immediately, including an in-flight launch with the previous settings.
     func brainSettingsChanged() {
-        guard session != nil || status == .connecting || brain.running else { return }
+        withdrawPending()
+        guard hasBrainConnection else { return }
         brain.stop(wait: false)  // serialized with the next ensure, only for our own child
         connect()
     }
@@ -961,21 +981,12 @@ final class AppState: ObservableObject {
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
-    /// Onboarding's model cards. On Run onboarding again while connected, the
-    /// running brain and session switch to the new model at once, so frames
-    /// never keep going to the old company while the menu bar names the new
-    /// one; on a first run nothing is connected yet and nothing else happens.
-    /// ChatGPT plan restarts through `setUseChatGPTPlan`.
-    func chooseModel(_ name: String) {
-        if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
-        guard provider != name else { return }
-        if name == "Demo" {
-            useDemoModel()
-        } else {
-            provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+    /// A request queued for one target or mode cannot authorize a different one.
+    private func withdrawPending() {
+        if draft.isEmpty, demo != .running, let last = pendingText.last, !last.replay {
+            draft = last.text
         }
-        applyBrainSettings()
+        failPending("Settings changed. Check the new session and try again.")
     }
 
     func failPending(_ why: String) {
@@ -1058,10 +1069,7 @@ final class AppState: ObservableObject {
             self.voiceSession = created
             if self.disclosureAccepted { return true }
             self.session = nil
-            if self.draft.isEmpty, self.demo != .running, let last = self.pendingText.last, !last.replay {
-                self.draft = last.text
-            }
-            self.failPending("Review the new services, then try again.")
+            self.withdrawPending()
             self.pauseForReview()
             return false
         }
@@ -1189,12 +1197,6 @@ final class AppState: ObservableObject {
 
     var demoSaid = ""
     var demoTaskID: String?
-
-    /// Onboarding's "Use the Demo model": the scripted model, no key, no network.
-    func useDemoModel() {
-        provider = "Demo"
-        model = BrainLaunch.provider(named: "Demo").defaultModel
-    }
 
     /// A safe first run: a dry-run session (nothing is posted to any app) with
     /// the picked model, or the scripted Demo model when no key is set.

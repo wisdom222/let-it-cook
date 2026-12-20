@@ -37,6 +37,32 @@ struct Diagnostics {
     }
 }
 
+/// A partial edit must never replace the active endpoint or change its sharing notice.
+struct BrainDraft {
+    var address, model: String?
+    var pending: Bool { address != nil || model != nil }
+    var error: String? {
+        if let address, BrainLaunch.sessionURL(address) == nil { return "Enter a ws:// or wss:// service address." }
+        if model?.rangeOfCharacter(from: .controlCharacters) != nil { return "Use a single-line model ID." }
+        return nil
+    }
+
+    @discardableResult
+    mutating func apply(_ state: AppState, injected: String? = BuddyModel.liveInjectedReason()) -> Bool {
+        guard pending else { return true }
+        guard error == nil, injected == nil else { return false }
+        let url = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? state.brainURL
+        let id = BrainLaunch.provider(named: state.provider).modelID(model ?? state.model)
+        self = BrainDraft()
+        if url != state.brainURL || id != state.model {
+            state.brainURL = url
+            state.model = id
+            state.applyBrainSettings()
+        }
+        return true
+    }
+}
+
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
@@ -60,6 +86,7 @@ struct SettingsView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var perms = PermissionsModel()
     @StateObject var appNotes = AppNotesModel()
+    @ViewState var brainDraft = BrainDraft()
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
@@ -193,9 +220,12 @@ struct SettingsView: View {
             LabeledContent("Brain") {
                 HStack(spacing: 8) {
                     statusDot
-                    TextField("", text: $state.brainURL).privacySensitive().font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                        .onSubmit { state.brainSettingsChanged() }
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
+                    TextField("Service address", text: Binding(get: { brainDraft.address ?? state.brainURL }, set: { brainDraft.address = $0 }))
+                        .privacySensitive().font(T.mono).textFieldStyle(.roundedBorder).frame(minWidth: 110, maxWidth: 230)
+                        .onSubmit { brainDraft.apply(state) }
+                    if !brainDraft.pending, state.status != .connected, state.status != .connecting {
+                        Button(state.status == .off ? "Connect" : "Retry") { state.connect() }
+                    }
                 }
             }
             if let note = state.brainNote {
@@ -204,25 +234,34 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("Let it Cook starts its own local service. If the default port is busy, macOS assigns a free port for this session.")
+                    Text("Let it Cook starts its own local service and uses a free port if needed. Changing this closes the local session.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            .disabled(brainDraft.pending)
             LabeledContent("Provider and model") {
                 HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    Picker("Provider", selection: Binding(get: { state.provider }, set: { state.chooseModel($0) })) {
+                        ForEach(BrainLaunch.providers, id: \.name) { p in
+                            Text(p.name).tag(p.name).disabled(p.name == ChatGPTPlan.providerName && !state.canUseChatGPTPlan)
+                        }
+                    }.labelsHidden().frame(width: 110).disabled(brainDraft.pending)
+                    TextField("Model ID", text: Binding(get: { brainDraft.model ?? state.model }, set: { brainDraft.model = $0 }))
+                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130).disabled(state.provider == "Demo")
+                        .onSubmit { brainDraft.apply(state) }
                 }
             }
-            ChatGPTPlanRow(state: state)
+            if brainDraft.pending {
+                HStack {
+                    if let error = brainDraft.error { Text(error).foregroundStyle(P.cutaway) }
+                    Spacer()
+                    Button("Cancel") { brainDraft = BrainDraft() }
+                    Button("Apply") { brainDraft.apply(state) }.disabled(brainDraft.error != nil)
+                }
+            }
+            ChatGPTPlanRow(state: state).disabled(brainDraft.pending)
         }
+        .onChange(of: state.provider) { brainDraft = BrainDraft() }
     }
 
     var statusDot: some View {
@@ -246,6 +285,9 @@ struct SettingsView: View {
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
                 }
+                if let name = ModelChoice.providerAfterSavingKey(current: state.provider, account: keyAccount) {
+                    Text("Saving this key switches from Demo to \(name).").font(T.callout).foregroundStyle(P.ink2)
+                }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
                         Button("Replace") { keyDraft.beginReplacement() }
@@ -264,6 +306,7 @@ struct SettingsView: View {
                 Text("Keys stay in your login Keychain. Let it Cook hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            .disabled(brainDraft.pending)
         }
     }
 

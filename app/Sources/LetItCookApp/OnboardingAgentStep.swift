@@ -12,10 +12,10 @@ enum KeyCheckPhase: Equatable {
 /// ChatGPT"), then Configure manually (a key into the login Keychain,
 /// checked before it is saved, or Ollama on this Mac), then the Demo model.
 extension OnboardingView {
-    static let manualProviders: [(value: String, title: String)] = [
-        ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
-    ]
+    static let manualProviders: [(value: String, title: String)] = BrainLaunch.providers.compactMap {
+        if $0.name == "Local" { return ($0.name, "Ollama") }
+        return $0.keyAccount == nil ? nil : ($0.name, $0.name)
+    }
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
     var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
@@ -42,9 +42,7 @@ extension OnboardingView {
     }
 
     func pick(_ name: String) {
-        let before = state.provider
-        state.chooseModel(name)  // restarts a running brain (Run onboarding again)
-        if state.provider != before {
+        if state.chooseModel(name) {
             keyDraft = KeychainDraft()
             keyCheck = .idle
         }
@@ -258,9 +256,11 @@ extension OnboardingView {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
                 } else {
-                    TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
+                    TextField("Model", text: Binding(get: { brainDraft.model ?? state.model }, set: { brainDraft.model = $0 }))
+                        .font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)
-                        .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
+                        .onSubmit { brainDraft.apply(state) }
+                    if let error = brainDraft.error { Text(error).foregroundStyle(P.cutaway) }
                 }
             }
             .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")

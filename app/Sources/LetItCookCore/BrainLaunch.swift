@@ -14,6 +14,11 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        public func modelID(_ value: String?) -> String {
+            let id = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return scripted || id.isEmpty ? defaultModel : id
+        }
     }
 
     /// The mode a session really gets. The Demo model is always a dry run (its
@@ -25,6 +30,8 @@ public enum BrainLaunch {
         return requested
     }
 
+    private static let demo = Provider(name: "Demo", vendor: "fake", keyAccount: nil,
+                                       defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network")
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: openrouter.ai/keys"),
@@ -40,8 +47,7 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-        Provider(name: "Demo", vendor: "fake", keyAccount: nil,
-                 defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+        demo,
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -171,14 +177,14 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        // Never route an unknown saved provider to a different paid service.
+        providers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? demo
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
     public static func spec(provider name: String, model: String) -> String {
         let p = provider(named: name)
-        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
+        return "\(p.vendor):\(p.modelID(model))"
     }
 
     /// An absolute WebSocket endpoint from the app's Brain settings.

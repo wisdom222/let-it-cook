@@ -18,7 +18,7 @@ make open
 The build puts `Let it Cook.app` in `app/build/`, creates a Python environment in `.venv/` and records its location in `~/Library/Application Support/Let it Cook/brain.json`. Keep the checkout in place. A developer build uses an ad-hoc signature. Rebuilding can reset macOS permissions.
 
 1. Pick **Demo** for a scripted dry run without a model account. Review what the app will share before connecting. macOS controls access to the screen, Accessibility and the microphone separately.
-2. For real tasks, choose a model in **Settings → Models**. Options include a local Ollama vision model, a signed-in Codex CLI and API providers. API use can cost money. The app stores keys in macOS Keychain.
+2. For real tasks, choose a model in **Settings → Models**. Options include a local Ollama vision model, a signed-in Codex CLI and API providers. API use can cost money. The app stores keys in macOS Keychain. Press **Apply** or Return to commit a service address or model ID. A blank ID uses that provider’s default. An unrecognized saved provider opens in Demo.
 3. For speech, choose a transcription service or download a model in **Settings → Voice**. For Mandarin, try SenseVoice Small and select Chinese. Local transcription keeps push-to-talk audio on the Mac. A remote planner can still receive the transcript and screen context.
 4. In **Settings → Privacy**, choose **Private mode** to share just one app. The default capture setting covers the display. Use a test window for your first task.
 

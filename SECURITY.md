@@ -47,6 +47,8 @@ If macOS cannot answer the system-wide Accessibility focus query, full-screen ca
 
 Private mode checks the process ID and start time of the shared app. When capture stops or switches instances, the client drops its control table, pending input and old frame references. After a relaunch it waits for a fresh frame before resuming input. A stop cannot retract an operation already handed to macOS.
 
+Changing models, service addresses, input modes or sharing targets withdraws unsent requests from the connection queue. The last typed request can return to an empty command box for review. Replays and practice tasks are discarded.
+
 Numbered text commands address the original control. The Mac checks focus again before falling back to keys. After attempting an Accessibility write, press or confirmation, the client stops on an uncertain result. Check the app before repeating the command. A slow app can still apply an edit after the wait ends. For readable text fields the client checks the whole result locally and leaves the field contents out of the write acknowledgement. Screen frames, accessibility tables and command text remain subject to the sharing settings above.
 
 ## Reporting

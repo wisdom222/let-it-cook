@@ -21,6 +21,7 @@ struct OnboardingView: View {
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
+    @ViewState var brainDraft = BrainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []
@@ -80,6 +81,7 @@ struct OnboardingView: View {
             state.testVoice?.stop()
         }
         .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        .onChange(of: state.provider) { brainDraft = BrainDraft() }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
@@ -112,6 +114,7 @@ struct OnboardingView: View {
     }
 
     func primary() {
+        if flow.step == .agent, !brainDraft.apply(state) { return }
         if flow.step == .share { state.acceptDisclosure() }
         move { $0.next(facts) }
     }

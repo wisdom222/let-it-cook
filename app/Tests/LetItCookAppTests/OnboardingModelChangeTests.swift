@@ -4,6 +4,148 @@ import LetItCookCore
 import Testing
 @testable import LetItCookApp
 
+@MainActor @Test func savedProvidersUseTheirOwnDefaultsAndKeepCustomModels() throws {
+    let suite = "io.github.wisdom222.let-it-cook.models.\(UUID())"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    #expect(AppState(store: store).provider == "OpenAI")
+    for p in BrainLaunch.providers {
+        store.set(p.name.lowercased(), forKey: "provider")
+        store.removeObject(forKey: "model")
+        let state = AppState(store: store)
+        #expect(state.provider == p.name && state.model == p.defaultModel)
+        store.set("  ", forKey: "model")
+        #expect(AppState(store: store).model == p.defaultModel)
+        if !p.scripted {
+            store.set("my/custom:1", forKey: "model")
+            #expect(AppState(store: store).model == "my/custom:1")
+        }
+    }
+    store.set("retired-service", forKey: "provider")
+    store.set("retired-model", forKey: "model")
+    let fallback = AppState(store: store)
+    #expect(fallback.providerSpec == "fake:demo" && fallback.effectiveMode == .dryRun)
+    #expect(store.string(forKey: "provider") == "retired-service")
+}
+
+@MainActor @Test func modelChoicesRequireSignInAndApplyExactlyOnce() {
+    let state = onboardingState()
+    state.model = "my-model"
+    var count = 0
+    state.applyBrainSettings = { count += 1 }
+    state.chooseModel("Unavailable")
+    #expect(state.provider == "OpenAI" && count == 0)
+    for signIn in [ChatGPTPlan.SignIn.unchecked, .apiKey, .signedOut, .missing, .unknown] {
+        state.chatgptSignIn = signIn
+        state.chooseModel(ChatGPTPlan.providerName)
+        state.setUseChatGPTPlan(true)
+        #expect(!state.useChatGPTPlan && state.model == "my-model" && count == 0)
+    }
+    state.chatgptSignIn = .chatgpt
+    state.checkingAgents = [.codex]
+    state.setUseChatGPTPlan(true)
+    #expect(!state.useChatGPTPlan && count == 0)
+    state.checkingAgents = []
+    state.chooseModel(ChatGPTPlan.providerName)
+    state.setUseChatGPTPlan(true)
+    #expect(state.useChatGPTPlan && count == 1)
+    state.setUseChatGPTPlan(false)
+    #expect(state.provider == "OpenAI" && state.model == "my-model" && count == 2)
+    state.chooseModel("Demo")
+    state.keySaved(account: "GEMINI_API_KEY")
+    #expect(state.provider == "Gemini" && state.model == BrainLaunch.provider(named: "Gemini").defaultModel && count == 4)
+    state.keySaved(account: "ANTHROPIC_API_KEY")
+    #expect(state.provider == "Gemini" && count == 5)
+}
+
+@MainActor @Test func acceptingTheModelOfferStartsOnlyOneConnection() {
+    let state = onboardingState()
+    state.provider = "Demo"
+    state.consent.accept(["OpenAI"])
+    var starts = 0
+    state.ensureBrain = { _, _ in starts += 1 }
+    state.connect()
+    #expect(starts == 1)
+    #expect(state.acceptModelOffer())
+    #expect(state.useChatGPTPlan && state.status == .connecting && starts == 2)
+}
+
+@MainActor @Test func brainEditsStayLocalUntilAppliedTogether() {
+    let state = onboardingState()
+    let address = state.brainURL, model = state.model
+    var applies = 0
+    state.applyBrainSettings = { applies += 1 }
+    var edit = BrainDraft(address: "wss://", model: "custom")
+    edit.apply(state, injected: nil)
+    #expect(edit.error != nil)
+    edit.address = "wss://service.example/v1/session"
+    edit.model = "invalid\nname"
+    edit.apply(state, injected: nil)
+    #expect(edit.error != nil)
+    #expect(edit.pending && applies == 0 && state.brainURL == address && state.model == model)
+    edit.model = " custom "
+    edit.apply(state, injected: "simulated input")
+    #expect(edit.pending && applies == 0 && state.model == model)
+    edit.apply(state, injected: nil)
+    #expect(state.brainURL == "wss://service.example/v1/session" && state.model == "custom")
+    #expect(!edit.pending && !state.disclosureAccepted && applies == 1)
+    edit.model = state.model
+    edit.apply(state, injected: nil)
+    #expect(!edit.pending && applies == 1)
+    edit.model = ""
+    edit.apply(state, injected: nil)
+    #expect(state.model == BrainLaunch.provider(named: state.provider).defaultModel && applies == 2)
+}
+
+@MainActor @Test func applyingANewRecipientClosesTheOldSessionBeforeReview() {
+    let state = onboardingState()
+    var cfg = SessionConfig()
+    cfg.captureEnabled = false
+    cfg.inputTap = false
+    let old = ClientSession(config: cfg)
+    state.session = old
+    state.status = .connected
+    var prompts = 0
+    state.showDisclosure = { prompts += 1 }
+    var edit = BrainDraft(address: "wss://service.example/v1/session")
+    edit.apply(state, injected: nil)
+    #expect(state.session == nil && state.status == .off)
+    #expect(prompts == 1 && state.needsDisclosure && state.shownRecipients.contains("the service at service.example"))
+}
+
+@MainActor @Test func changingTheTargetNeverTurnsAQueuedDemoIntoRealInput() {
+    let state = onboardingState()
+    state.provider = "Demo"
+    state.ensureBrain = { _, _ in }
+    state.connect()
+    state.pendingText = ["queued while testing"]
+    state.chooseModel("OpenAI")
+    #expect(state.pendingText.isEmpty && state.draft == "queued while testing")
+    state.pendingText = ["older message"]
+    state.captureMode = .app
+    #expect(state.pendingText.isEmpty && state.draft == "queued while testing")
+    state.draft = ""
+    state.pendingText = [PendingText(text: "replay", replay: true)]
+    state.privateApp = "Fixture"
+    #expect(state.pendingText.isEmpty && state.draft.isEmpty)
+    state.pendingText = ["only a guide request"]
+    state.mode = .guide
+    #expect(state.pendingText.isEmpty && state.draft == "only a guide request")
+}
+
+@MainActor @Test func switchingToAnExternalServiceCancelsTheOldLaunch() throws {
+    let state = onboardingState()
+    var reply: ((BrainProcess.Outcome) -> Void)?
+    state.ensureBrain = { _, done in reply = done }
+    state.connect()
+    let finish = try #require(reply)
+    state.pendingText = ["private task"]
+    state.autoStartBrain = false
+    finish(.failed("outdated failure"))
+    #expect(state.status == .off && state.brainNote == nil && state.session == nil)
+    #expect(state.pendingText.isEmpty && state.draft == "private task")
+}
+
 /// Regression: during Run onboarding again, picking Fully local or Demo
 /// changed the setting but not the running brain, so frames kept going to the
 /// old cloud company while the menu bar said they stayed on this Mac.

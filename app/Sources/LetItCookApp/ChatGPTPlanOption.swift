@@ -7,29 +7,36 @@ import SwiftUI
 /// on only while the provider is ChatGPT plan, which the user picks.
 extension AppState {
     var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
+    var canUseChatGPTPlan: Bool { chatgptSignIn.usable && !checkingAgents.contains(.codex) }
+
+    /// Settings, onboarding and offers use the same check and replace a live session once.
+    @discardableResult
+    func chooseModel(_ name: String) -> Bool {
+        let next = BrainLaunch.provider(named: name)
+        guard next.name == name, provider != name else { return false }
+        if name == ChatGPTPlan.providerName {
+            guard canUseChatGPTPlan else { return false }
+            defaults.set(provider, forKey: "providerBeforeChatGPT")
+            defaults.set(model, forKey: "modelBeforeChatGPT")
+        }
+        let restore = useChatGPTPlan && name == defaults.string(forKey: "providerBeforeChatGPT")
+        provider = name
+        model = next.modelID(restore ? defaults.string(forKey: "modelBeforeChatGPT") : nil)
+        applyBrainSettings()
+        return true
+    }
 
     func setUseChatGPTPlan(_ on: Bool) {
         guard on != useChatGPTPlan else { return }
-        if on {
-            defaults.set(provider, forKey: "providerBeforeChatGPT")
-            defaults.set(model, forKey: "modelBeforeChatGPT")
-            provider = ChatGPTPlan.providerName
-            model = BrainLaunch.provider(named: provider).defaultModel
-        } else {
-            // Never back to the Demo model: the user already chose a real one.
-            let before = defaults.string(forKey: "providerBeforeChatGPT")
-            provider = ModelChoice.providerAfterChatGPTOff(previous: before)
-            model = (provider == before ? defaults.string(forKey: "modelBeforeChatGPT") : nil)
-                ?? BrainLaunch.provider(named: provider).defaultModel
-        }
-        brainSettingsChanged()
+        chooseModel(on ? ChatGPTPlan.providerName :
+            ModelChoice.providerAfterChatGPTOff(previous: defaults.string(forKey: "providerBeforeChatGPT")))
     }
 
     /// What the popover offers while the selected model cannot do real work
     /// (the Demo model, or a provider with no key): the ChatGPT plan when the
     /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        ModelChoice.offer(provider: provider, chatgpt: canUseChatGPTPlan ? .chatgpt : .unchecked, keySaved: keyIsSaved)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -37,15 +44,9 @@ extension AppState {
     /// disclosure again before any frame goes to it (connect() waits for it).
     @discardableResult
     func acceptModelOffer() -> Bool {
-        guard let name = modelOffer?.provider else { return false }
-        if name == ChatGPTPlan.providerName {
-            setUseChatGPTPlan(true)
-        } else {
-            provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
-            brainSettingsChanged()
-        }
-        if session == nil { connect() }
+        let idle = !hasBrainConnection
+        guard let name = modelOffer?.provider, chooseModel(name) else { return false }
+        if idle { connect() }
         return true
     }
 
@@ -54,10 +55,10 @@ extension AppState {
     func keySaved(account: String) {
         AppState.keyPresence.clear()
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
-            provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            chooseModel(name)
+        } else {
+            applyBrainSettings()
         }
-        brainSettingsChanged()
     }
 
     func checkChatGPTPlan() { checkAgentAccounts(onlyCodex: true) }
@@ -103,7 +104,7 @@ struct ChatGPTPlanRow: View {
             Toggle(isOn: Binding(get: { state.useChatGPTPlan }, set: { state.setUseChatGPTPlan($0) })) {
                 Text("Use my ChatGPT plan")
             }
-            .disabled(!state.useChatGPTPlan && !state.chatgptSignIn.usable)
+            .disabled(!state.useChatGPTPlan && !state.canUseChatGPTPlan)
             .accessibilityHint(ChatGPTPlan.explainer)
             Text(ChatGPTPlan.explainer).font(T.callout).foregroundStyle(P.ink2)
                 .fixedSize(horizontal: false, vertical: true)
