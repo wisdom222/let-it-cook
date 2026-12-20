@@ -26,19 +26,44 @@ struct AppWindow: Equatable {
         return found
     }
 
-    static func visible(pid: pid_t? = nil, in rows: NSArray? = nil, requireVisibleFlag: Bool = false) -> some Sequence<AppWindow> {
+    static func visible(pid: pid_t? = nil, in rows: NSArray? = nil, requireVisibleFlag: Bool = false,
+                        panels: Bool = false) -> some Sequence<AppWindow> {
         // Bridge only the rows we visit. A point lookup stops on the first match.
         let list = rows ?? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as NSArray? ?? []
         return list.lazy.compactMap { item -> AppWindow? in
             guard let row = item as? NSDictionary, let owner = row[kCGWindowOwnerPID] as? pid_t,
                   owner > 0, pid == nil || pid == owner, row[kCGWindowIsOnscreen] as? Bool ?? !requireVisibleFlag,
-                  row[kCGWindowLayer] as? Int == 0, (row[kCGWindowAlpha] as? Double ?? 1) > 0,
+                  panels || row[kCGWindowLayer] as? Int == 0, (row[kCGWindowAlpha] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber] as? CGWindowID, id != kCGNullWindowID,
                   let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),
                   r.size.width > 0, r.size.height > 0, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
             else { return nil }
             return AppWindow(id: id, pid: owner, frame: r)
         }
+    }
+
+    /// Stay inside the pointed window. A panel above it can narrow the patch or block it.
+    func readRegion(at p: (x: Int, y: Int), mapping m: Mapping, stack: [AppWindow]) -> [Int]? {
+        guard let index = stack.firstIndex(of: self) else { return nil }
+        let d = m.display, sx = Double(m.shotW) / d.widthPt, sy = Double(m.shotH) / d.heightPt
+        let rx = min(96, m.shotW / 4), ry = min(64, m.shotH / 4)
+        var crop = frame.intersection(d.bounds)
+        let center = m.toGlobal(Double(p.x), Double(p.y))
+        for w in stack[..<index] where crop.intersects(w.frame) {
+            let b = w.frame
+            if b.maxX <= center.x { crop = crop.divided(atDistance: b.maxX - crop.minX, from: .minXEdge).remainder }
+            else if b.minX > center.x { crop = crop.divided(atDistance: crop.maxX - b.minX, from: .maxXEdge).remainder }
+            else if b.maxY <= center.y { crop = crop.divided(atDistance: b.maxY - crop.minY, from: .minYEdge).remainder }
+            else if b.minY > center.y { crop = crop.divided(atDistance: crop.maxY - b.minY, from: .maxYEdge).remainder }
+            else { return nil }
+        }
+        guard !crop.isEmpty else { return nil }
+        let x = max(0, p.x - rx, Int(ceil((crop.minX - d.x) * sx)))
+        let y = max(0, p.y - ry, Int(ceil((crop.minY - d.y) * sy)))
+        let right = min(m.shotW, p.x + rx, Int(floor((crop.maxX - d.x) * sx)))
+        let bottom = min(m.shotH, p.y + ry, Int(floor((crop.maxY - d.y) * sy)))
+        guard x <= p.x, p.x < right, y <= p.y, p.y < bottom, right - x >= 8, bottom - y >= 8 else { return nil }
+        return [x, y, right - x, bottom - y]
     }
 }
 

@@ -771,8 +771,9 @@ def test_selection_uses_no_images_commands_or_preamble(codex):
     assert [item["type"] for item in calls["turn/start"]["input"]] == ["text"]
 
 
+@pytest.mark.parametrize("images", [(), (FRAME,)])
 @pytest.mark.parametrize("direct_call", [False, True])
-def test_plain_text_turn_denies_even_the_normal_command_tool(direct_call):
+def test_plain_text_turn_denies_even_the_normal_command_tool(direct_call, images):
     async def turn(t):
         call = {"tool": chatgpt.TOOL_NAME, "arguments": {"lines": ["press cmd+t"]}}
         event = (
@@ -785,10 +786,14 @@ def test_plain_text_turn_denies_even_the_normal_command_tool(direct_call):
 
     async def consume(p):
         with pytest.raises(ProviderError, match="does not allow"):
-            async for _ in p.stream_text(MSGS):
+            async for _ in p.stream_text(MSGS, images=images):
                 pytest.fail("command leaked into a plain-text turn")
 
     _, t = run_memory(turn, consume)
+    params = {m.get("method"): m.get("params") for m in t.sent}
+    assert params["thread/start"]["dynamicTools"] == []
+    assert params["thread/start"]["baseInstructions"] == "SYSTEM PROMPT"
+    assert [p["type"] for p in params["turn/start"]["input"]] == ["image"] * len(images) + ["text"]
     if direct_call:
         assert any(m.get("id") == 77 and "error" in m for m in t.sent)
 

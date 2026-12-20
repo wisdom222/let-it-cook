@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "point.window", "point.read"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -73,7 +73,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "memory.lookup", "memory.review", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "speech.local", "speech.result"
+          "live.state", "live.transcript", "live.activity", "ax.query", "speech.local", "speech.result", "point.check", "point.result"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -88,6 +88,8 @@
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "speech.local"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SpeechLocal"}}}},
         {"if": {"properties": {"type": {"const": "speech.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SpeechResult"}}}},
+        {"if": {"properties": {"type": {"const": "point.check"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/PointCheck"}}}},
+        {"if": {"properties": {"type": {"const": "point.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/PointResult"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -129,6 +131,26 @@
       "type": "object", "additionalProperties": false,
       "properties": {"pointer": {"$ref": "#/$defs/ClientState/properties/pointer"}},
       "examples": [{}, {"pointer": {"x": -12.5, "y": 171}}]
+    },
+    "PointCheck": {
+      "x-events": ["point.check"], "x-direction": "brain-to-client", "x-swift": "PointCheck",
+      "description": "Verified Mac only. Check the original spoken point against its release frame before sharing a crop or giving an answer. The final check consumes the point.",
+      "type": "object", "additionalProperties": false, "required": ["query_id", "point_id", "frame_seq", "final"],
+      "properties": {
+        "query_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "point_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "frame_seq": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "final": {"type": "boolean"}
+      },
+      "examples": [{"query_id": "p1", "point_id": "evt_1", "frame_seq": 5, "final": false}]
+    },
+    "PointResult": {
+      "x-events": ["point.result"], "x-direction": "client-to-brain", "x-swift": "PointResult",
+      "description": "Matching pixel and allowed [x,y,width,height] in frame pixels. Omit both on failure. No image or native identifiers.",
+      "type": "object", "additionalProperties": false, "required": ["query_id"],
+      "properties": {"query_id": {"type": "string", "minLength": 1, "maxLength": 128}, "pixel": {"$ref": "#/$defs/Size"}, "region": {"$ref": "#/$defs/Rect"}},
+      "dependentRequired": {"pixel": ["region"], "region": ["pixel"]},
+      "examples": [{"query_id": "p1", "pixel": [52, 81], "region": [8, 17, 140, 128]}, {"query_id": "p2"}]
     },
     "SpeechLocal": {
       "x-events": ["speech.local"], "x-direction": "brain-to-client", "x-swift": "SpeechLocal",

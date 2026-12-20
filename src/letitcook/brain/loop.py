@@ -43,6 +43,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.structured import number
+from ..elements import TEXT_ROLES
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import error_text
@@ -99,10 +100,6 @@ ADOPT_NEVER = frozenset(
 )
 RETARGET_POLL_S = 0.05
 ALL_REFUSED = "Stopped because every action in the last three turns was refused"
-
-# Roles that keep keyboard focus once clicked or pressed (Return there
-# submits the field's form or does nothing; it presses no button).
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
 
 def keeps_app(

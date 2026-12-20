@@ -341,9 +341,9 @@ class GeminiComputerUseProvider(GeminiProvider):
     def thinking_level(self):
         return (self.thinking or {}).get("thinkingLevel")
 
-    def stream_text(self, messages, *, max_tokens=800, **_):
+    def stream_text(self, messages, **kwargs):
         # Keep the exact model, endpoint and account. No computerUse declarations or command conversion.
-        return GeminiProvider(self.model, self._key, self.base_url).stream(messages, max_tokens=max_tokens)
+        return GeminiProvider(self.model, self._key, self.base_url).stream(messages, **kwargs)
 
     def payload(self, messages, images, max_tokens, *, tools=()):
         return build_payload(

@@ -481,11 +481,15 @@ def test_computer_use_error_does_not_leak_key():
         asyncio.run(_run())
 
 
-def test_selection_keeps_the_provider_and_omits_computer_use(monkeypatch):
+@pytest.mark.parametrize("images", [(), (FRAME_1280,)])
+def test_read_only_answers_keep_the_provider_and_omit_computer_use(monkeypatch, images):
     async def events(url, *, headers, payload, **_):
         assert url == "https://local.invalid/models/selected-model:streamGenerateContent?alt=sse"
         assert headers["x-goog-api-key"] == "stub"
-        assert "tools" not in payload and "inlineData" not in str(payload)
+        assert "tools" not in payload
+        assert [p["inline_data"]["data"] for p in payload["contents"][0]["parts"] if "inline_data" in p] == [
+            f.b64() for f in images
+        ]
         yield {
             "candidates": [
                 {
@@ -503,7 +507,9 @@ def test_selection_keeps_the_provider_and_omits_computer_use(monkeypatch):
 
     async def run():
         provider = GeminiComputerUseProvider("selected-model", "stub", "https://local.invalid")
-        assert [s async for s in provider.stream_text([Message("user", "explain")])] == ["A short answer"]
+        assert [s async for s in provider.stream_text([Message("user", "explain")], images=images)] == [
+            "A short answer"
+        ]
 
     asyncio.run(run())
 

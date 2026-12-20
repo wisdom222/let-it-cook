@@ -287,6 +287,20 @@ On a Mac with one active display, the same FixtureApp window moved 80 points hor
 
 Separate tests simulated switching between 1× and 2× displays, including identical output dimensions, a failed update, a move back, and late pixels and password scans. Physical multi-display behavior still needs a second monitor.
 
+### Asking about a point
+
+Each build ran 1,440 spoken Guide requests on the same Mac with a 1,280 × 800 synthetic JPEG, 148 or 149 Accessibility rows and a scripted recognizer. The timer ran from speech release through the task outcome, including simulated Mac checks and a loopback OpenAI-compatible service. Each of five groups had 288 requests.
+
+| Build | Model calls | Full frames / control tables | HTTP body bytes | Name p50 / p95 ms | Crop needed p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|
+| [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) | 1,440 | 1,440 / 1,440 | 367,454,784 | 3.28 / 7.00 | 3.30 / 7.01 |
+| [Let it Cook 7c985a7](https://github.com/wisdom222/let-it-cook/commit/7c985a7) | 1,440 | 1,440 / 1,440 | 367,665,024 | 3.04 / 3.64 | 3.05 / 3.57 |
+| Verified point | 288 | 0 / 0 | 3,276,912 | 0.43 / 0.53 | 3.80 / 4.41 |
+
+All 576 names and help messages came from the Mac. All 576 lost or replaced points stopped. Earlier builds answered those too. Cropping cost extra local time. Median CPU time for the crop group was 3.08 / 2.84 / 3.64 ms, peak process memory across groups was 92.8 / 73.4 / 72.2 MiB and median crop-group text tokens were 3,951 / 3,992 / 62 (`o200k_base`, excluding images and wrappers).
+
+A separate Swift and Python socket test with simulated windows and speech gave 72 local and 144 cropped answers, 648 stops and zero inputs. In 144 stops the crop was already shared before the target changed. No remote answer quality was measured. In a scale experiment, Mac Vision read 304 of 456 synthetic English and Chinese labels at native size, 349 at 1.5×, 344 at 2× and 332 with a 640-pixel long edge. We supplied the language, ignored spaces and letter case and used these samples to choose a 288-pixel limit. Very small text remained unreliable. The app adds no OCR pass.
+
 ### Answering without a screen
 
 On the same Mac, each Guide session had a synthetic 1,280 × 800 JPEG and 150 Accessibility labels. A loopback HTTP server recorded the actual requests to an OpenAI-compatible model and returned a scripted “OK”. We repeated 12 self-contained questions and six screen questions 48 times per service. Each took one request and generated no input. All 288 screen questions per build retained their image and controls.

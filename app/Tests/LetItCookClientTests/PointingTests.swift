@@ -127,6 +127,87 @@ import Testing
         #expect(replies == [false] && m.confirm == nil)
     }
 
+    @Test(arguments: ["ok", "preview", "moved", "window", "overlay", "tiny", "display", "stopped", "canceled", "replaced",
+                      "old", "wrongSession", "wrongPoint", "wrongFrame", "external", "lateChange", "back", "lateBack"])
+    func readOnlyPointStaysBoundToOneUtterance(_ test: String) throws {
+        var config = SessionConfig()
+        config.captureEnabled = false
+        config.inputTap = false
+        if test != "external" { config.ownerToken = "test" }
+        let s = ClientSession(config: config)
+        defer { s.close() }
+        s.expectedBrainProof = "synthetic"
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "local", "owner_proof": "synthetic"]))
+        #expect(s.brainVerified && s.capabilities.contains("point.read") == (test != "external"))
+        var events: [Envelope] = []
+        s.connection.sentTap = { events.append($0) }
+        s.latest = map
+        s.lastFrameSeq = 3
+        s.windowRevision = 1
+        s.history.record(seq: 3, ts: s.clock.now() - (test == "old" ? 5 : 0), changedRect: [])
+        var window = AppWindow(id: 7, pid: getpid(), frame: screen)
+        s.windowAt = { _ in window }
+        var windows = [window]
+        s.pointWindows = { windows }
+        s.beginPointing(at: point)
+        if test == "back" { s.windowRevision = 2; s.windowRevision = 3 }
+        s.endAudio()
+        let id = try #require(events.last?.id)
+        func check(final: Bool, attempt: String = "") -> JSONValue? {
+            events.removeAll()
+            s.handle(Envelope(type: "point.check", session: test == "wrongSession" ? "other" : "local", ts: 1,
+                              data: ["point_id": .string(test == "wrongPoint" ? "old" : id), "query_id": .string("test" + attempt),
+                                     "frame_seq": test == "wrongFrame" ? 2 : 3, "final": .bool(final)]))
+            guard let e = events.first(where: { $0.type == "point.result" }) else { return nil }
+            #expect(e.data["query_id"] == .string("test" + attempt))
+            #expect(e.data["window"] == nil && e.data["pid"] == nil)
+            return e.data["region"]
+        }
+        if ["preview", "lateChange"].contains(test) {
+            #expect(check(final: false) != nil)
+        }
+        switch test {
+        case "moved": window = AppWindow(id: 7, pid: getpid(), frame: screen.offsetBy(dx: 1, dy: 0))
+        case "window", "lateChange": window = AppWindow(id: 8, pid: getpid(), frame: screen)
+        case "overlay": windows.insert(AppWindow(id: 14, pid: 88, frame: screen), at: 0)
+        case "tiny": windows[0] = AppWindow(id: 7, pid: getpid(), frame: CGRect(origin: point, size: CGSize(width: 2, height: 3)))
+        case "display": s.latest?.display.id = 9
+        case "stopped": s.halt(nack: .userInput)
+        case "canceled": s.cancelAudio()
+        case "replaced": s.beginPointing(at: point)
+        case "lateBack": s.windowRevision = 2; s.windowRevision = 3
+        default: break
+        }
+        if ["moved", "window", "lateChange"].contains(test) { windows = [window] }
+        let region = check(final: true, attempt: "final")
+        if ["ok", "preview"].contains(test) {
+            let p = try #require(map.toShot(point.x, point.y))
+            #expect(region == .array([.number(Double(p.x - 96)), .number(Double(p.y - 64)), 192, 128]))
+            #expect(check(final: true, attempt: "repeat") == nil)
+        } else {
+            #expect(region == nil)
+        }
+        #expect(s.executor.postedCount == 0)
+    }
+
+    @Test func aPointCropRoundsInwardAndExcludesPanelsOnEverySide() throws {
+        let d = DisplayGeometry(id: 2, x: -720, y: -200, widthPt: 320, heightPt: 200, scale: 2)
+        let m = Mapping(shotW: 640, shotH: 400, display: d)
+        let base = AppWindow(id: 5, pid: 10, frame: d.bounds)
+        let center = CGPoint(x: -560, y: -100)
+        let panels = [
+            CGRect(x: -720, y: -200, width: 140.25, height: 200),
+            CGRect(x: -539.75, y: -200, width: 125, height: 200),
+            CGRect(x: -720, y: -200, width: 320, height: 80.25),
+            CGRect(x: -720, y: -79.75, width: 320, height: 80),
+        ].enumerated().map { AppWindow(id: UInt32($0.offset + 10), pid: 20, frame: $0.element) }
+        let p = try #require(m.toShot(center.x, center.y))
+        #expect(base.readRegion(at: p, mapping: m, stack: panels + [base]) == [281, 161, 79, 79])
+        #expect(base.readRegion(at: p, mapping: m, stack: [base] + panels) == [224, 136, 192, 128])
+        #expect(base.readRegion(at: (639,399), mapping: m, stack: [base]) == [543, 335, 97, 65])
+        #expect(base.readRegion(at: (0,0), mapping: m, stack: [base]) == [0, 0, 96, 64])
+    }
+
     @Test func pinnedPointSurvivesPointerMovementButNotAWindowOrDisplayChange() throws {
         var cfg = SessionConfig()
         cfg.captureMode = .screen

@@ -312,6 +312,28 @@ def plain_question(text: str) -> bool:
     )
 
 
+def point_question(text: str) -> str | None:
+    """A single identification or explanation. Never infer an action from a point."""
+    s = re.sub(r"^[问問][，,]? *", "", _request(text).casefold().rstrip("。.!！?？"))
+    if ("label" in s or "标签" in s or "標籤" in s) and label_request(text) == Intent("read"):
+        return "label"
+    en = r"(?:this|that)(?: (?:button|icon|control|symbol))?"
+    zh = r"(?:[这這那][个個]?(?:按[钮鈕]|[图圖][标標示]|控件|符[号號])?)"
+    if re.fullmatch(
+        rf"what(?: is|['’]s) (?:{en}(?: called)?|under the (?:cursor|pointer))|what am i pointing at"
+        rf"|{zh}(?:是|叫)什[么麼](?:名字)?|光[标標]指[着著]什[么麼]",
+        s,
+    ):
+        return "name"
+    if re.fullmatch(
+        rf"what does {en} (?:do|mean)|what(?: is|['’]s) {en} for|explain {en}"
+        rf"|{zh}(?:有什[么麼]用|是?(?:用[来來])?(?:做什[么麼]|[干幹]嘛)的?|是什[么麼]意思)|解[释釋](?:一下)?{zh}",
+        s,
+    ):
+        return "help"
+    return None
+
+
 def label_request(text: str) -> Intent | None:
     """Exact read-only requests. An empty label requires an explicit point."""
     s = _request(text).rstrip("。.!！?？")
@@ -355,7 +377,7 @@ def _label_matches(el, names):
 
 def read_value(label, table, point=None):
     """Read one current static AX value. Neither the name nor value is a command."""
-    if not table or table.truncated or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
+    if not table or not table.unobstructed:
         return None
 
     if label:
@@ -368,10 +390,12 @@ def read_value(label, table, point=None):
     hit = next(hits, None)
     if not hit or next(hits, None) is not None or not visible_control(hit, table):
         return None
-    value = hit.get("value", "")
-    if 0 < len(value) <= 160 and plain_line(value) and fast_name_ok(value) and retainable(value):
+    return readable_text(hit.get("value"))
+
+
+def readable_text(value):
+    if value and len(value) <= 160 and plain_line(value) and fast_name_ok(value) and retainable(value):
         return value
-    return None
 
 
 _FIELD = re.compile(

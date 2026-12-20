@@ -29,7 +29,7 @@ import Testing
         LiveStart.self, AXElementInfo.self, AXResult.self, AXElements.self, MemoryLookup.self, MemoryReview.self,
         SessionCreated.self, LabelUpdated.self, CommandsEvent.self, WireCommand.self, SafetyEvent.self,
         ConfirmRequest.self, InkDraw.self, SayEvent.self, TaskUpdated.self, ClockReport.self, ErrorEvent.self,
-        LiveState.self, LiveTranscript.self, LiveActivity.self, AXQuery.self, SpeechLocal.self,
+        LiveState.self, LiveTranscript.self, LiveActivity.self, AXQuery.self, SpeechLocal.self, PointCheck.self, PointResult.self,
     ]
     static let decoders = Dictionary(uniqueKeysWithValues: types.map { (String(describing: $0), $0) })
 

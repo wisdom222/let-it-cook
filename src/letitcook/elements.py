@@ -38,7 +38,12 @@ TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor",
 # client lists those elements first; the prompt marks them, so the model
 # targets what is on top instead of a control behind it with the same name.
 LAYERS = ("menu", "popover", "sheet", "dialog")
-ACTIONABLE = {
+# Keep single-line fields explicit. Return in a text area or document can submit a message.
+AX_SINGLE_LINE = {"AXTextField", "AXSearchField", "AXComboBox"}
+AX_TEXT_ROLES = AX_SINGLE_LINE | {"AXTextArea"}
+SINGLE_LINE_ROLES = AX_SINGLE_LINE | {"field", "combobox"}
+TEXT_ROLES = SINGLE_LINE_ROLES | {"AXTextArea"}
+BUTTON_ROLES = {
     "AXButton",
     "AXCheckBox",
     "AXRadioButton",
@@ -46,18 +51,13 @@ ACTIONABLE = {
     "AXMenuButton",
     "AXPopUpButton",
     "AXLink",
-    "AXDisclosureTriangle",
     "AXTab",
-    "AXTextField",
-    "AXTextArea",
-    "AXSearchField",
-    "AXComboBox",
-    "AXCell",
-    "AXRow",
-    "AXSlider",
-    "AXIncrementor",
-    "AXColorWell",
 }
+ACTIONABLE = (
+    AX_TEXT_ROLES
+    | BUTTON_ROLES
+    | {"AXDisclosureTriangle", "AXCell", "AXRow", "AXSlider", "AXIncrementor", "AXColorWell"}
+)
 
 
 def _printable_chars(text: str) -> Iterator[str]:
@@ -107,6 +107,10 @@ class ElementTable:
 
     def __len__(self) -> int:
         return len(self.elements)
+
+    @property
+    def unobstructed(self) -> bool:
+        return not self.truncated and not any(e.get("layer") or e.get("dialog") for e in self.elements.values())
 
     def covering(self, x: int, y: int, *, any_hit: bool = False) -> list[tuple[int, dict]]:
         """Unranked controls under the point. Only membership tests can stop early."""

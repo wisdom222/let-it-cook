@@ -672,7 +672,7 @@ def split_lines(raw: Any) -> list[str]:
 
 
 def build_input(
-    messages: Sequence[Message], images: Sequence[Frame], *, text_only: bool = False
+    messages: Sequence[Message], images: Sequence[Frame], *, answer_only: bool = False
 ) -> tuple[str, list[dict]]:
     """(instructions, turn input). Images go inline as data URLs, never to disk."""
     system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
@@ -681,15 +681,13 @@ def build_input(
         text = convo[0].content
     else:
         text = "\n\n".join(f"[{m.role}]\n{m.content}" for m in convo)
-    if text_only:
-        if not text or images:
-            raise ProviderError("text-only turns need text and no images")
-        return system, [{"type": "text", "text": text, "text_elements": []}]
+    if answer_only and (not text or len(images) > 1):
+        raise ProviderError("an answer needs a question and at most one image")
     items: list[dict] = [{"type": "image", "url": f.data_url()} for f in images]
     items.append(
         {"type": "text", "text": text or "Look at the screen and choose the next commands.", "text_elements": []}
     )
-    return TOOL_PREAMBLE + system, items
+    return (system if answer_only else TOOL_PREAMBLE + system), items
 
 
 class ChatGPTProvider:
@@ -740,15 +738,15 @@ class ChatGPTProvider:
         await self._client()
 
     def stream_text(self, messages, **kwargs):
-        return self.stream(messages, text_only=True, **kwargs)
+        return self.stream(messages, answer_only=True, **kwargs)
 
-    def _thread_params(self, instructions: str, *, text_only: bool) -> dict:
+    def _thread_params(self, instructions: str, *, answer_only: bool) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [] if text_only else [TOOL_SPEC],
+            "dynamicTools": [] if answer_only else [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "letitcook",
         }
@@ -765,12 +763,12 @@ class ChatGPTProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
-        text_only: bool = False,
+        answer_only: bool = False,
     ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
-        instructions, items = build_input(messages, images, text_only=text_only)
+        instructions, items = build_input(messages, images, answer_only=answer_only)
         client = await self._client()
-        started = await client.request("thread/start", self._thread_params(instructions, text_only=text_only))
+        started = await client.request("thread/start", self._thread_params(instructions, answer_only=answer_only))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
@@ -812,7 +810,7 @@ class ChatGPTProvider:
                 call = params.get("callId")
                 if "id" in msg:  # a request from Codex
                     if (
-                        not text_only
+                        not answer_only
                         and method == "item/tool/call"
                         and params.get("tool") == TOOL_NAME
                         and not params.get("namespace")
@@ -849,7 +847,7 @@ class ChatGPTProvider:
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
-                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and (text_only or tool != TOOL_NAME)):
+                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and (answer_only or tool != TOOL_NAME)):
                         raise ProviderError(
                             f"Codex started a {kind} step, which Let it Cook does not allow; the step was stopped"
                         )

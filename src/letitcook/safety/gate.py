@@ -69,6 +69,7 @@ from ..commands import (
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
+from ..elements import SINGLE_LINE_ROLES, TEXT_ROLES
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
 from .terminal import read_answer
@@ -324,10 +325,7 @@ SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown
 # Return in any of these text inputs can send a
 # message, submit a form or post: a chat composer is a text area like any
 # other (dev #353).
-TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"}
-# Single-line inputs, where a search or address field's Return only searches
-# or opens the address. A text area or document is never one of these.
-SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"}
+TEXT_INPUT_ROLES = TEXT_ROLES | {"document"}
 # Browser address bars, by their exact identifier or exact accessible name,
 # never by a word in a label ("Email address" and "Search notes" are form
 # fields): Safari's and Firefox's identifiers, the Chromium browsers' name,

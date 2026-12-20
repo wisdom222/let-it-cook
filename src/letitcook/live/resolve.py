@@ -21,21 +21,11 @@ from typing import Any, Awaitable, Callable
 
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, element_name, parse_line
-from ..elements import ElementStore, ElementTable
+from ..elements import AX_TEXT_ROLES as TEXT_ROLES
+from ..elements import BUTTON_ROLES, ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
-BUTTON_ROLES = {
-    "AXButton",
-    "AXMenuButton",
-    "AXPopUpButton",
-    "AXLink",
-    "AXCheckBox",
-    "AXRadioButton",
-    "AXTab",
-    "AXMenuItem",
-}
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,

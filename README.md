@@ -54,6 +54,8 @@ For a spoken two-step search like “Type Maple into the search field, then pres
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.
 
+For “What is this?” or “这个按钮有什么用？”, point before holding the talk shortcut. With the built-in service, a single Private window can supply the control’s name or help text locally. If needed, the answer model gets the question and a close-up around the point, which may include nearby text. A lost point requires a new gesture. These exact questions are read-only. Other wording or a transcription error may still invoke the screen planner.
+
 For a question about general knowledge, try “Without looking at my screen, explain tides” or “不看屏幕，解释一下潮汐”. The built-in service sends only the question and a short instruction to the configured answer model. It can also recognize some self-contained questions automatically. Other wording or a transcription error may still lead to screen sharing. This shortcut leaves local capture, History and any active Live stream unchanged.
 
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.

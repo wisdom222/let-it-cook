@@ -299,6 +299,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = LetItCook.capabilities
         c.append("point.window")
+        if config.ownerToken?.isEmpty == false { c.append("point.read") }
         if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
            config.captureMode == .screen, config.targetApp == nil {
             c.append("open.active")
@@ -775,10 +776,18 @@ public final class ClientSession {
     // A toolbar request can scroll the center. A lost shortcut point never can.
     private typealias Pin = (point: CGPoint, mapping: Mapping, window: AppWindow, owner: ProcessIdentity)
     private var pin: Pin?
+    var windowRevision: Int? {
+        didSet {
+            if windowRevision != oldValue, pin != nil || submitted?.pin != nil { clearPendingInput() }
+        }
+    }
     private var centerScroll = false
-    private typealias SubmittedPoint = (id: String, pin: Pin?, until: ContinuousClock.Instant)
+    private typealias SubmittedPoint = (id: String, pin: Pin?, until: ContinuousClock.Instant, seq: UInt32, reading: Bool)
     private var submitted: SubmittedPoint?
     var windowAt: (CGPoint) -> AppWindow? = { AppWindow.at($0) }
+    lazy var pointWindows: () -> [AppWindow] = { [includeSelf = config.capture.includeOwnWindows] in
+        AppWindow.visible(panels: true).filter { includeSelf || $0.pid != getpid() }
+    }
 
     public func beginPointing(at p: CGPoint = Displays.pointer) {
         clearPendingInput()
@@ -826,13 +835,38 @@ public final class ClientSession {
         }
         let accepted = centerScroll || !data.isEmpty, saved = pin
         clearPendingInput()
-        if accepted { generationLock.withLock { submitted = (id, saved, .now + .seconds(30)) } }
+        if accepted {
+            let seq = history.latest.flatMap { (0...1.5).contains(clock.now() - $0.ts) ? $0.seq : nil } ?? 0
+            generationLock.withLock { submitted = (id, saved, .now + .seconds(30), seq, false) }
+        }
         send(EventType.inputAudioEnd, data, lookup: true, id: id)
+    }
+
+    /// A preview reserves the point for a read. No command can consume it afterwards.
+    private func checkPoint(_ q: PointCheck) -> PointResult {
+        var reply = PointResult(q.query_id)
+        guard var take = generationLock.withLock({ submitted }), take.id == q.point_id else { return reply }
+        generationLock.withLock { submitted = nil }
+        guard .now < take.until, q.final || !take.reading, q.frame_seq > 0, q.frame_seq == take.seq,
+              acceptsFrame(q.frame_seq), history.contains(q.frame_seq), let current = history.latest,
+              current.seq == lastFrameSeq, (0...1.5).contains(clock.now() - current.ts),
+              let pin = take.pin, let map = latest, map == pin.mapping, let p = map.toShot(pin.point.x, pin.point.y),
+              canPoint(to: pin.owner), executor.targetAlive(pin.owner) else { return reply }
+        let stack = pointWindows()
+        guard stack.first(where: { $0.frame.contains(pin.point) }) == pin.window,
+              let box = pin.window.readRegion(at: p, mapping: map, stack: stack) else { return reply }
+        if !q.final {
+            take.reading = true
+            generationLock.withLock { submitted = take }
+        }
+        reply.pixel = [p.x, p.y]
+        reply.region = box
+        return reply
     }
 
     /// Check on the input queue, including between moving and pressing.
     private func acceptsPoint(_ id: String, _ command: Command, mapping: Mapping?) -> Bool {
-        guard let request = generationLock.withLock({ submitted }), request.id == id,
+        guard let request = generationLock.withLock({ submitted }), request.id == id, !request.reading,
               .now < request.until, let mapping, let p = command.point else { return false }
         guard let pin = request.pin else {
             return command.verb == "scroll" && p == (mapping.shotW / 2, mapping.shotH / 2)
@@ -989,6 +1023,7 @@ public final class ClientSession {
               (f.captured ?? f.ts) >= resumedAt, onDesktop else { return }
         lastCaptureFailure = nil
         lastFrameSeq = f.seq
+        windowRevision = f.windowRevision
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
@@ -1228,6 +1263,9 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.pointCheck:
+            if config.ownerToken?.isEmpty == false, !stopped, live == nil, let sessionID, env.session == sessionID,
+               let q = try? env.payload(PointCheck.self) { send(EventType.pointResult, checkPoint(q)) }
         case EventType.speechLocal:
             if config.ownerToken != nil, config.localRetry != nil, !stopped, live == nil, env.session == sessionID,
                let message = try? env.payload(SpeechLocal.self) { localSpeech(message) }

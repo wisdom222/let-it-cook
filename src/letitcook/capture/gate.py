@@ -36,7 +36,7 @@ def encode_jpeg(img: Image.Image, quality: int = 70) -> bytes:
     return buf.getvalue()
 
 
-def zooms(source: Frame, current: Frame, boxes):
+def crops(source: Frame, current: Frame, boxes):
     """Decode each masked view once. An animation outside the box can leave a valid zoom."""
     previous = nullcontext() if source.jpeg == current.jpeg else Image.open(io.BytesIO(source.jpeg))
     with previous as earlier, Image.open(io.BytesIO(current.jpeg)) as image:
@@ -44,15 +44,18 @@ def zooms(source: Frame, current: Frame, boxes):
             crop = image.crop(box)
             if earlier and crop != earlier.crop(box):
                 continue
-            scale = min(4, 640 / max(crop.size))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            yield (
-                box,
-                Frame(
-                    encode_jpeg(crop, 80), *crop.size, current.t, label=f"inspect {box}", generation=current.generation
-                ),
-            )
+            yield box, crop
+
+
+def zooms(source: Frame, current: Frame, boxes, *, max_edge=640):
+    for box, crop in crops(source, current, boxes):
+        scale = min(4, max_edge / max(crop.size))
+        if scale > 1:
+            crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+        yield (
+            box,
+            Frame(encode_jpeg(crop, 80), *crop.size, current.t, label=f"inspect {box}", generation=current.generation),
+        )
 
 
 def thumbnail(img: Image.Image) -> Image.Image:

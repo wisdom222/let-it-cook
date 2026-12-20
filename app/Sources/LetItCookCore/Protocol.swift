@@ -9,6 +9,7 @@ public enum EventType {
     public static let inputAudioEnd = "input.audio.end"
     public static let inputAudioCancel = "input.audio.cancel"
     public static let speechResult = "speech.result"
+    public static let pointResult = "point.result"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -30,6 +31,7 @@ public enum EventType {
     public static let drawEvent = "draw.event"
     // brain -> client
     public static let speechLocal = "speech.local"
+    public static let pointCheck = "point.check"
     public static let memoryLookup = "memory.lookup"
     public static let memoryReview = "memory.review"
     public static let selectionAnswer = "selection.answer"
@@ -232,6 +234,20 @@ public enum SpeechModelState: Equatable, Sendable {
 public struct SpeechLocal: Codable, Equatable, Sendable {
     public var request_id: String
     public var retry: Bool
+}
+
+public struct PointCheck: Codable, Sendable {
+    public var query_id: String
+    public var point_id: String
+    public var frame_seq: UInt32
+    public var final: Bool
+}
+
+public struct PointResult: Codable, Sendable {
+    public var query_id: String
+    public var pixel: [Int]?
+    public var region: [Int]?
+    public init(_ id: String) { query_id = id }
 }
 
 public struct LiveStart: Codable, Equatable, Sendable {
