@@ -28,6 +28,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import clean_transcript, is_stop
+from ..audio.vad import rms
 from ..capture.gate import encode_jpeg
 from ..capture.ring import META_GRACE_S
 from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
@@ -141,15 +142,8 @@ class LiveMetrics:
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
-    """Cheap energy check on PCM16LE (RMS over full scale)."""
-    import array
-
-    a = array.array("h")
-    a.frombytes(pcm[: len(pcm) // 2 * 2][:4800])  # first 100 ms is plenty
-    if not a:
-        return False
-    samples = a[::4]
-    return math.sqrt(sum(x * x for x in samples) / len(samples)) / 32768 > threshold
+    """Sample every fourth value in the first 100 ms of 24 kHz audio."""
+    return rms(pcm[:4800], step=4) > threshold
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"

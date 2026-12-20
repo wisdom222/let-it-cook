@@ -1,32 +1,9 @@
-"""Early transcription: start speech-to-text in the pause at the end of a
-request, before the recording ends.
+"""Transcribe during a pause to hide recognition time behind push-to-talk
+release or VAD hangover. Reuse the result only if the rest stays quiet.
+A soft continuation can change the entire instruction.
 
-People stop talking a few hundred milliseconds before they let go of the talk
-keys (push to talk) and the VAD waits `hangover_ms` of silence before it
-closes an utterance (continuous voice). Both waits used to come before any
-transcription started. Here, once the speaker has been quiet for `pause_ms`,
-what was said so far is transcribed at once. When the recording then ends
-with nothing but quiet audio after that point, that transcript is the
-answer, so the release or hangover no longer adds a whole transcription to
-the wait. If the speaker talks again, the early transcript is thrown away and
-the recording is transcribed in full as before.
-
-Talking again is judged more strictly than speech is found: once the pause
-has started a run, any sound more than `after_margin_db` above the noise
-floor, or above the level the full recording counts as sound
-(utterance.SILENCE_DBFS), drops it. A quiet last word ("... and close it",
-said lower than the rest, over a fan) is below the voice threshold but is
-still part of the request, so only quiet as low as the room keeps the early
-transcript. The pause itself is timed on that same quiet.
-
-Only the decision of when to start is new: the same STT object transcribes
-the same audio (minus trailing quiet), so the result goes through the same
-cleaning, stop-word and safety handling as any other transcript.
-
-`stt_early` in the config: "auto" (default) only for speech-to-text that
-stays on this computer (an on-device model or the loopback Whisper server),
-where a discarded early run costs nothing but CPU; "on" for any vendor (a
-cloud service may then be called twice for one request); "off" never.
+Auto enables this for on-device models and loopback Whisper. Explicitly
+enabling it for cloud recognition can incur a second upload and charge.
 """
 
 from __future__ import annotations
@@ -88,12 +65,11 @@ class EarlyTranscriber:
     margin_db: float = 12.0  # above the noise floor counts as voice
     min_db: float = -45.0  # absolute floor for voice
     after_margin_db: float = 6.0  # quiet is at most this far above the floor ...
-    after_min_db: float = SILENCE_DBFS + 3.0  # ... or at most this loud
+    after_min_db: float = SILENCE_DBFS  # absolute floor for a continuation
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
     _heard: bool = False
     _silent: int = 0  # samples of quiet since the last voiced window
-    _snap_len: int | None = None  # bytes of the recording the running transcription covers
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
@@ -102,18 +78,20 @@ class EarlyTranscriber:
     def _window_bytes(self) -> int:
         return max(2, int(self.rate * WINDOW_MS / 1000) * 2)
 
-    def _level(self, window: bytes) -> str:
-        """ "voice", "sound" (under the voice threshold, above the room) or "quiet"."""
+    def _observe(self, window: bytes) -> None:
         db = rms_dbfs(window)
-        if db > max(self.min_db, self.noise_db + self.margin_db):
-            return "voice"
+        voice = db > max(self.min_db, self.noise_db + self.margin_db)
         sound = db > max(self.after_min_db, self.noise_db + self.after_margin_db)
-        # Before any voice the floor follows the room freely (a fan that was
-        # already on); after it, only quiet moves it, so a soft last word
-        # cannot lift the floor over itself.
-        if not self._heard or not sound:
+        if not voice and not (self._heard and sound):
+            # Once speech begins only quiet samples can update the room noise.
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
-        return "sound" if sound else "quiet"
+            self._silent += len(window) // 2
+            return
+        self._heard = True
+        self._silent = 0
+        if self._valid:
+            self._valid = False
+            self.stats.discarded += 1
 
     def feed(self, chunk: bytes, audio: bytes | bytearray | Callable[[], bytes]) -> None:
         """`audio` is the recording so far, or a function returning it: it is
@@ -123,18 +101,7 @@ class EarlyTranscriber:
         whole = len(data) - len(data) % step
         self._rest = data[whole:]
         for i in range(0, whole, step):
-            level = self._level(data[i : i + step])
-            if level == "quiet" or (level == "sound" and not self._heard):
-                self._silent += step // 2
-                continue
-            if level == "voice":
-                self._heard = True
-            self._silent = 0
-            if self._snap_len is not None and self._valid:
-                # They went on talking, maybe softly: the early transcript is
-                # incomplete.
-                self._valid = False
-                self.stats.discarded += 1
+            self._observe(data[i : i + step])
         if (
             self._heard
             and self._silent * 1000 >= self.pause_ms * self.rate
@@ -150,7 +117,7 @@ class EarlyTranscriber:
             return  # no event loop: the caller transcribes at the end as before
         if self._task is not None:
             self.cancel()  # consume a superseded failure before replacing the task
-        self._snap_len = len(pcm)
+        self._rest = b""  # this snapshot includes the partial window, too
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
@@ -160,8 +127,10 @@ class EarlyTranscriber:
 
         Push-to-talk treats a complete recording as final, including an
         empty result or failure. Only new speech justifies another upload."""
+        if self._valid and self._rest:
+            self._observe(self._rest)  # the last packet can end mid-window
         task, valid = self._task, self._valid
-        self._task, self._valid, self._snap_len = None, False, None
+        self._task, self._valid = None, False
         if task is None:
             return None
         if not valid:
@@ -194,4 +163,4 @@ class EarlyTranscriber:
                     task.exception()  # retrieved: no "never retrieved" warning for a failed run
             else:
                 task.cancel()
-        self._task, self._valid, self._snap_len = None, False, None
+        self._task, self._valid = None, False

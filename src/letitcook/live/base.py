@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
 
+from ..audio.sources import resample
 from ..types import Frame, ToolSpec
 
 # $ per 1M tokens, from research/08-pricing.md (paid tier, 2026-12-14).
@@ -89,22 +90,4 @@ class LiveBackend(Protocol):
 
 
 def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:
-    """Linear resample of mono PCM16LE. Cheap and good enough for speech."""
-    if src == dst or not pcm:
-        return pcm
-    import array
-
-    a = array.array("h")
-    a.frombytes(pcm[: len(pcm) // 2 * 2])
-    n = len(a)
-    m = max(1, int(n * dst / src))
-    out = array.array("h", bytes(2 * m))
-    ratio = src / dst
-    for i in range(m):
-        x = i * ratio
-        j = int(x)
-        f = x - j
-        s0 = a[j] if j < n else a[-1]
-        s1 = a[j + 1] if j + 1 < n else s0
-        out[i] = int(s0 + (s1 - s0) * f)
-    return out.tobytes()
+    return resample(pcm, src, dst, packet=True)

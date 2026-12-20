@@ -129,6 +129,38 @@ def test_a_soft_last_word_in_a_quiet_room_drops_the_early_transcript():
     asyncio.run(run())
 
 
+def test_voice_onset_does_not_raise_the_room_noise_floor():
+    early = EarlyTranscriber(CountingSTT(), RATE)
+    baseline = early.noise_db
+    feed_all(early, voiced(60))
+    assert early.noise_db == baseline
+
+
+@pytest.mark.parametrize("tail", [voiced(8), tone(19, -50), tone(120, -54)], ids=["partial", "soft", "quiet-room"])
+def test_every_new_sound_after_the_snapshot_counts_even_on_release(tail):
+    async def run():
+        early = EarlyTranscriber(CountingSTT(), RATE)
+        feed_all(early, voiced(480), quiet(300), tail)
+        assert early.stats.started == 1
+        assert await early.take(final=True) is None
+        assert early.stats.discarded == 1
+
+    asyncio.run(run())
+
+
+def test_final_partial_packet_already_in_the_snapshot_is_not_a_second_upload():
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        snapshot = voiced(480) + quiet(270) + voiced(8)
+        early.feed(snapshot, snapshot)
+        early.feed(quiet(10), snapshot + quiet(10))
+        assert await early.take(final=True) == stt.text
+        assert stt.calls == [len(snapshot)]
+
+    asyncio.run(run())
+
+
 def test_a_second_pause_starts_a_new_early_run():
     async def run():
         stt = CountingSTT()

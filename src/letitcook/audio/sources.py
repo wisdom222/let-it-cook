@@ -47,13 +47,15 @@ def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
         w.writeframes(pcm)
 
 
-def resample(pcm: bytes, src: int, dst: int) -> bytes:
-    """Linear resampling of mono PCM16, good enough for speech."""
-    if src == dst:
+def resample(pcm: bytes, src: int, dst: int, *, packet: bool = False) -> bytes:
+    """Mono PCM16. Live preserves its rounding and keeps the first sample of short packets."""
+    if src == dst or not pcm:
         return pcm
     s = array.array("h")
-    s.frombytes(pcm)
-    n = int(len(s) * dst / src)
+    s.frombytes(pcm[:-1] if packet and len(pcm) % 2 else pcm)
+    n = len(s) * dst // src
+    if packet and not n:
+        return s[:1].tobytes()
     if src > dst > 0 and src % dst == 0:
         # Every output lands on an input sample. Keep the same floor length.
         step = src // dst
@@ -66,8 +68,9 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
         for i, a, b in zip(range(1, n, 2), s[1::3], s[2::3]):
             out[i] = int((a + b) / 2)  # truncate toward zero, including negative halves
         return out.tobytes()
+    ratio = src / dst
     for i in range(n):
-        pos = i * src / dst
+        pos = i * ratio if packet else i * src / dst
         j = int(pos)
         frac = pos - j
         a = s[j] if j < len(s) else 0
@@ -79,7 +82,7 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
 async def wav_chunks(
     path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS
 ) -> AsyncIterator[tuple[bytes, int]]:
-    # PowerShell can pass ~ through to --voice-file. Keep explicit ./~/ paths literal.
+    # Expand quoted home paths. Keep explicit ./~/ paths literal.
     source = Path(path).expanduser() if str(path).startswith(("~/", "~" + os.sep)) else path
     try:
         pcm, rate = read_wav(source)
