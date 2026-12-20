@@ -63,7 +63,12 @@ public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDele
     var caption: ((String) -> Void)?
     private var pending: Set<ObjectIdentifier> = []
     public let name = "system"
-    let synth = AVSpeechSynthesizer()
+    // A cloud fallback or an idle voice may never actually speak.
+    private lazy var synth: AVSpeechSynthesizer = {
+        let engine = AVSpeechSynthesizer()
+        engine.delegate = self
+        return engine
+    }()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
 
@@ -73,7 +78,6 @@ public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDele
         let lo = Double(AVSpeechUtteranceMinimumSpeechRate), hi = Double(AVSpeechUtteranceMaximumSpeechRate)
         self.rate = Float(lo + (hi - lo) * min(1, max(0, rate)))
         super.init()
-        synth.delegate = self
     }
 
     /// The utterance `speak` plays for a line; nil for a blank one.
@@ -93,6 +97,7 @@ public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDele
     }
 
     public func stop() {
+        guard !pending.isEmpty else { return }
         pending.removeAll()
         synth.stopSpeaking(at: .immediate)
     }
@@ -144,7 +149,8 @@ final class AudioCaption {
     var display: (String) -> Void
     private var seconds = 0.0
     private var queued = 0
-    private var text = ""
+    private var remaining = Substring()
+    private var spent = 0.0
     private var final = false
     private var last = ""
     private let speed: Double
@@ -155,7 +161,9 @@ final class AudioCaption {
     }
 
     func update(_ value: String, final: Bool) {
-        text = value
+        // A transcript correction can replace even the first word.
+        remaining = value[...]
+        spent = 0
         self.final = final
         render()
     }
@@ -173,16 +181,17 @@ final class AudioCaption {
     }
 
     private func render() {
-        var budget = seconds * speed * 16
-        guard !text.isEmpty, budget > 0 || final && queued == 0 else { return }
-        var part = text
+        var part = remaining.base
         if !final || queued > 0 {
             // Roughly five Han characters or sixteen Latin characters/sec.
-            let end = text.firstIndex { ch in
-                budget -= ch.unicodeScalars.contains { $0.value >= 0x2E80 } ? 3 : 1
-                return budget < 0
-            } ?? text.endIndex
-            part = String(text[..<end])
+            let budget = seconds * speed * 16
+            while let ch = remaining.first {
+                let cost = ch.unicodeScalars.contains { $0.value >= 0x2E80 } ? 3.0 : 1.0
+                if spent + cost > budget { break }
+                spent += cost
+                remaining.removeFirst()
+            }
+            part = String(part[..<remaining.startIndex])
         }
         guard !part.isEmpty, part != last else { return }
         last = part
@@ -300,19 +309,24 @@ public final class OpenAISpeech: SpeechEngine {
                 guard current(gen) else { return }
                 let even = pending.count - pending.count % 2
                 if even > 0 { line.play(pending.prefix(even), on: sink); played = true }
+                guard played else { throw FetchError.empty }
                 line.update(text, final: true)
             } catch {
                 guard current(gen) else { return }
-                onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")
-                if !played, let fallback { fallback.speak(text) } else { line.update(text, final: true) }
+                let local = played ? nil : fallback
+                let note = local == nil ? "showing the text" : "using the on-device voice"
+                onError?("cloud voice failed: \(Self.describe(error)), \(note)")
+                guard current(gen) else { return }
+                if let local { local.speak(text) } else { line.update(text, final: true) }
             }
         }
     }
 
-    public enum FetchError: Error, Equatable { case status(Int) }
+    public enum FetchError: Error, Equatable { case status(Int), empty }
 
     static func describe(_ error: Error) -> String {
         if case FetchError.status(let code) = error { return "HTTP \(code)" }
+        if case FetchError.empty = error { return "no audio" }
         return (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "error"
     }
 

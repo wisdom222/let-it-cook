@@ -290,6 +290,41 @@ final class FakeSink: PCMSink {
         tts.stop()
     }
 
+    @MainActor @Test(arguments: [0, 1, 4_800])
+    func cloudReplyFallsBackOnlyBeforeACompleteAudioPacket(count: Int) async {
+        let fallback = FakeSpeech(), sink = FakeSink()
+        let tts = OpenAISpeech(key: "test", sink: sink, fallback: fallback) { _ in
+            AsyncThrowingStream { stream in
+                stream.yield(Data(count: count))
+                if count == 4_800 { stream.finish(throwing: URLError(.networkConnectionLost)) }
+                else { stream.finish() }
+            }
+        }
+        var notice = "", last = ""
+        tts.onError = { notice = $0 }
+        tts.caption = { last = $0 }
+        tts.speak("hello")
+        await waitUntil { !last.isEmpty || !fallback.spoken.isEmpty }
+        if count == 4_800 {
+            #expect(sink.chunks.count == 1 && fallback.spoken.isEmpty && last == "hello")
+            #expect(!notice.isEmpty && !notice.contains("using the on-device voice"))
+        } else {
+            #expect(sink.chunks.isEmpty && fallback.spoken == ["hello"] && last.isEmpty)
+            #expect(notice.contains("on-device voice"))
+        }
+    }
+
+    @MainActor @Test func stopInsideTheErrorHandlerAlsoCancelsTheFallback() async {
+        let fallback = FakeSpeech()
+        let tts = OpenAISpeech(key: "test", sink: FakeSink(), fallback: fallback) { _ in
+            AsyncThrowingStream { $0.finish(throwing: URLError(.timedOut)) }
+        }
+        tts.onError = { [weak tts] _ in tts?.stop() }
+        tts.speak("cancel this line")
+        await waitUntil { fallback.stops == 1 }
+        #expect(fallback.stops == 1 && fallback.spoken.isEmpty)
+    }
+
     @Test func cloudErrorsFallBackAndNeverShowTheKey() async {
         let fallback = FakeSpeech()
         let errors = Box<[String]>([])
