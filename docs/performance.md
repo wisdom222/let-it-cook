@@ -38,6 +38,20 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Switching Mac apps by voice
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --switches --auto` with the [listed voices](../tests/fixtures/voice-bench/switches.json) installed. This test generates 24 kHz audio and feeds 40 ms packets to the push-to-talk recognizer, including its early transcription path. It scores the exact app proposed by the direct command parser, without controlling the Mac.
+
+| Request style | English, before → after | Mandarin, before → after | Wrong app | Other speech triggering actions |
+|---|---:|---:|---:|---:|
+| Short, e.g. “Switch to Calendar” | 57 → 57 of 60 | 48 → 48 of 60 | 0 | 0/96 |
+| Polite, including traditional Chinese names | 28 → 28 of 60 | 30 → 42 of 60 | 0 | 0/96 |
+| Extra voices and distractors | 50 → 50 of 60 | 3 → 5 of 60 | 0 | 0/120 |
+
+The same 672 clips went through a local session and the Swift parser and executor with a simulated foreground process. Compared with [862a66c](https://github.com/wisdom222/let-it-cook/commit/862a66c), correct proposals rose from 216 to 230 of 360. The simulated Mac verified 113 activations and rejected the other 117. Each rejected task stopped without a second launch. No model planner ran. Real misses can reach the planner.
+
+Traditional names sometimes transcribe in simplified script, such as “系統設定” becoming “系统设定”. Exact aliases helped. The extra Mandarin voices (Flo and Eddy) frequently produced unrelated words. Even the length of silent audio mattered. Full recordings produced six matches in that group, compared with five using early transcription. These synthetic samples helped develop the grammar and do not predict real speaker accuracy.
+
 ### Asking about memory by voice
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --memory --auto` and repeat without `--auto`. This set synthesizes 160 clips with the same four voices and two rates. It tests recognition and the direct question parser. It never opens a user's records or calls a planner.

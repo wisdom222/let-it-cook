@@ -193,7 +193,8 @@ _CHINESE = {
     }.items()
     for phrase in alternatives.split()
 }
-# Exact app names only. A switch must never open a file, address or folder.
+# macOS display names, including traditional names transcribed in simplified script.
+# Skip ambiguous readings such as 计算机 (computer).
 _MAC_APPS = {
     alias.lower(): names[0]
     for names in (
@@ -203,25 +204,33 @@ _MAC_APPS = {
         ("Google Chrome", "Chrome"),
         ("Finder", "访达", "訪達"),
         ("Notes", "备忘录", "備忘錄"),
-        ("Calendar", "日历", "日曆", "行事曆"),
+        ("Calendar", "日历", "日曆", "行事曆", "行事历"),
         ("Calculator", "计算器", "計算器", "計算機"),
         ("Mail", "邮件", "郵件"),
-        ("TextEdit", "Text Edit", "文本编辑", "文字編輯"),
-        ("System Settings", "系统设置", "系統設置", "系統設定"),
+        ("TextEdit", "Text Edit", "文本编辑", "文字編輯", "文字编辑"),
+        ("System Settings", "系统设置", "系統設置", "系統設定", "系统设定"),
         ("Reminders", "提醒事项", "提醒事項"),
-        ("Preview", "预览", "預覽"),
-        ("Messages", "信息", "訊息"),
-        ("Photos", "照片"),
+        ("Preview", "预览", "預覽", "預覽程式", "预览程式"),
+        ("Messages", "信息", "訊息", "讯息"),
+        ("Photos", "照片", "相片"),
     )
     for alias in names
 }
-_SWITCH = re.compile(r"(?:switch\s+to\s+(?:the\s+)?|切[换換]到\s*)([\w ]{1,60}?)(?:\s+app)?", re.I)
+_SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*", re.I)
+_APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_CLICK = r"(?:点击|點擊|按一下)"
 
 
 def _request(text):
     return re.sub(r"^[请請]\s*(?=[\u3400-\u9fff])", "", _POLITE.sub("", text.strip()))
+
+
+def _switch(text: str) -> str | None:
+    """A switch must name an exact app, never a file, address or folder."""
+    if m := _SWITCH.match(text):
+        return _MAC_APPS.get(_APP_SUFFIX.sub("", text[m.end() :]).rstrip().lower())
+    return None
 
 
 def label_request(text: str) -> Intent | None:
@@ -296,6 +305,8 @@ _REVISION = re.compile(
 def needs_restatement(text: str) -> bool:
     """Pause a spoken action instead of asking a planner to guess which half to execute."""
     s = _request(text).rstrip(".!。！")
+    if _SWITCH.match(s) and (edit := _REVISION.search(s)):
+        return bool(_switch(s[: edit.start()].rstrip(" ,，.。!！")))
     m = re.match(
         r"(?:(?:open|type|click|press|scroll|go)\s+(?:the )?|打[开開]|開啟|[输輸]入|[点點][击擊]?|返回|向[上下])(.+)",
         s,
@@ -420,9 +431,8 @@ def match(
     request = _request(text)
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if activate and (m := _SWITCH.fullmatch(request.rstrip("。！.!"))):
-        if name := _MAC_APPS.get(m[1].lower()):
-            return Intent("open", text=name)
+    if activate and (name := _switch(request.rstrip("。！.!"))):
+        return Intent("open", text=name)
     if request and "\u3400" <= request[0] <= "\u9fff":
         zh = request.rstrip("。！.!")
         if zh.startswith(("输入", "輸入")):
@@ -497,7 +507,7 @@ def match(
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
+        name = _APP_SUFFIX.sub("", name).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
             not name

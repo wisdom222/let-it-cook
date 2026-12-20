@@ -8,6 +8,7 @@ import statistics
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -113,11 +114,28 @@ def test_grammar_matches(text, kind, extra):
         ("请切换到计算器。", "Calculator"),
         ("請切換到備忘錄", "Notes"),
         ("切换到 Xcode", "Xcode"),
+        ("切换到文字编辑", "TextEdit"),
+        ("请切换到系统设定。", "System Settings"),
+        ("切换到讯息", "Messages"),
+        ("切换到行事历", "Calendar"),
+        ("切换到预览程式", "Preview"),
+        ("請切換到預覽程式", "Preview"),
+        ("切換到相片", "Photos"),
+        ("Switch to the Notes application please", "Notes"),
     ],
 )
 def test_switch_needs_an_explicit_app_and_activation_support(text, app):
     assert instant.match(text) is None
     assert instant.match(text, activate=True) == instant.Intent("open", text=app)
+
+
+def test_all_mac_speech_fixtures_route_correctly_before_transcription():
+    fixture = Path(__file__).parent / "fixtures/voice-bench/switches.json"
+    for case in json.loads(fixture.read_text()).values():
+        for text, app in case["requests"].items():
+            assert instant.match(text, activate=True) == instant.Intent("open", text=app)
+        for text in case.get("distractors", []):
+            assert instant.match(text, activate=True) is None
 
 
 @pytest.mark.parametrize(
@@ -126,6 +144,10 @@ def test_switch_needs_an_explicit_app_and_activation_support(text, app):
         "switch to dark mode",
         "switch to email",
         "switch to node",
+        "switch to Safari eb",
+        "switch to Google Chrome up",
+        "switch to the mail lab",
+        "switch to the Preview application then open a picture",
         "switch to code",
         "switch to sa fari",
         "switch to fire",
@@ -139,6 +161,13 @@ def test_switch_needs_an_explicit_app_and_activation_support(text, app):
         "切换到下一页",
         "切换到 Safari，打开网站",
         "不要切换到访达",
+        "切换到计算机",
+        "切换到沙发",
+        "别切换到文字编辑",
+        "切换到系统设定然后退出",
+        "切换到讯息或邮件",
+        "切换到相片资料夹",
+        "切换到行事历视图",
     ],
 )
 def test_switch_never_opens_a_guess_or_part_of_a_task(text):
@@ -221,6 +250,9 @@ def test_padded_requests_match_or_fall_through_promptly():
         assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
         assert instant.match(f"open Downloads{gap}folder") == instant.Intent("open", text="Downloads")
         assert instant.match(f"open Notes{gap}and type hello") is None
+        assert instant.match(f"switch to{gap}Safari?", activate=True) is None
+        assert instant.match(f"切换到{gap}-", activate=True) is None
+        assert instant.match(f"Switch to Notes{gap}app", activate=True) == instant.Intent("open", text="Notes")
         assert instant.match(f"scroll down,{gap}please continue") is None
         elapsed.append(time.perf_counter() - start)
     assert min(elapsed) < 0.05, elapsed

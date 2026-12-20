@@ -1,0 +1,226 @@
+{
+  "short-en": {
+    "voices": [
+      "Samantha",
+      "Daniel"
+    ],
+    "rates": [
+      155,
+      215
+    ],
+    "requests": {
+      "Switch to Safari": "Safari",
+      "Switch to Xcode": "Xcode",
+      "Switch to Firefox": "Firefox",
+      "Switch to Google Chrome": "Google Chrome",
+      "Switch to Finder": "Finder",
+      "Switch to Notes": "Notes",
+      "Switch to Calendar": "Calendar",
+      "Switch to Calculator": "Calculator",
+      "Switch to Mail": "Mail",
+      "Switch to TextEdit": "TextEdit",
+      "Switch to System Settings": "System Settings",
+      "Switch to Reminders": "Reminders",
+      "Switch to Preview": "Preview",
+      "Switch to Messages": "Messages",
+      "Switch to Photos": "Photos"
+    },
+    "distractors": [
+      "Don't switch to Safari",
+      "Don't switch to Mail",
+      "Switch to Finder and open Downloads",
+      "Switch to dark mode",
+      "Switch to the last window",
+      "Switch to calendar view",
+      "Switch to Mail or Notes",
+      "Can I switch to Photos",
+      "Switch to my notes",
+      "Switch to Safari dot com",
+      "Switch from Mail to Notes",
+      "Switch to the preview tab"
+    ]
+  },
+  "short-zh": {
+    "voices": [
+      "Tingting",
+      "Meijia"
+    ],
+    "rates": [
+      155,
+      215
+    ],
+    "requests": {
+      "切换到Safari": "Safari",
+      "切换到Xcode": "Xcode",
+      "切换到Firefox": "Firefox",
+      "切换到Chrome": "Google Chrome",
+      "切换到访达": "Finder",
+      "切换到备忘录": "Notes",
+      "切换到日历": "Calendar",
+      "切换到计算器": "Calculator",
+      "切换到邮件": "Mail",
+      "切换到文本编辑": "TextEdit",
+      "切换到系统设置": "System Settings",
+      "切换到提醒事项": "Reminders",
+      "切换到预览": "Preview",
+      "切换到信息": "Messages",
+      "切换到照片": "Photos"
+    },
+    "distractors": [
+      "别切换到邮件",
+      "不要切换到访达",
+      "切换到访达然后打开下载",
+      "切换到深色模式",
+      "切换到上个窗口",
+      "切换到日历视图",
+      "切换到邮件或备忘录",
+      "我可以切换到照片吗",
+      "切换到我的备忘录",
+      "切换到浏览器",
+      "从邮件切换到日历",
+      "切换到预览标签页"
+    ]
+  },
+  "polite-en": {
+    "voices": [
+      "Karen",
+      "Moira"
+    ],
+    "rates": [
+      175,
+      225
+    ],
+    "requests": {
+      "Please switch to the Safari app.": "Safari",
+      "Please switch to the Xcode app.": "Xcode",
+      "Please switch to the Firefox app.": "Firefox",
+      "Please switch to the Google Chrome app.": "Google Chrome",
+      "Please switch to the Finder app.": "Finder",
+      "Please switch to the Notes app.": "Notes",
+      "Please switch to the Calendar app.": "Calendar",
+      "Please switch to the Calculator app.": "Calculator",
+      "Please switch to the Mail app.": "Mail",
+      "Please switch to the TextEdit app.": "TextEdit",
+      "Please switch to the System Settings app.": "System Settings",
+      "Please switch to the Reminders app.": "Reminders",
+      "Please switch to the Preview app.": "Preview",
+      "Please switch to the Messages app.": "Messages",
+      "Please switch to the Photos app.": "Photos"
+    }
+  },
+  "polite-zh": {
+    "voices": [
+      "Tingting",
+      "Meijia"
+    ],
+    "rates": [
+      175,
+      225
+    ],
+    "requests": {
+      "請切換到Safari。": "Safari",
+      "請切換到Xcode。": "Xcode",
+      "請切換到Firefox。": "Firefox",
+      "請切換到Chrome。": "Google Chrome",
+      "請切換到訪達。": "Finder",
+      "請切換到備忘錄。": "Notes",
+      "請切換到行事曆。": "Calendar",
+      "請切換到計算機。": "Calculator",
+      "請切換到郵件。": "Mail",
+      "請切換到文字編輯。": "TextEdit",
+      "請切換到系統設定。": "System Settings",
+      "請切換到提醒事項。": "Reminders",
+      "請切換到預覽。": "Preview",
+      "請切換到訊息。": "Messages",
+      "請切換到照片。": "Photos"
+    }
+  },
+  "extra-en": {
+    "voices": [
+      "Rishi",
+      "Tessa"
+    ],
+    "rates": [
+      160,
+      210
+    ],
+    "requests": {
+      "Switch to Safari please.": "Safari",
+      "Switch to Xcode please.": "Xcode",
+      "Switch to Firefox please.": "Firefox",
+      "Switch to Google Chrome please.": "Google Chrome",
+      "Switch to Finder please.": "Finder",
+      "Switch to Notes please.": "Notes",
+      "Switch to Calendar please.": "Calendar",
+      "Switch to Calculator please.": "Calculator",
+      "Switch to Mail please.": "Mail",
+      "Switch to TextEdit please.": "TextEdit",
+      "Switch to System Settings please.": "System Settings",
+      "Switch to Reminders please.": "Reminders",
+      "Switch to Preview please.": "Preview",
+      "Switch to Messages please.": "Messages",
+      "Switch to Photos please.": "Photos"
+    },
+    "distractors": [
+      "Don't switch to Notes please",
+      "Please don't switch to Mail",
+      "Switch to Code",
+      "Switch to Safari or Firefox",
+      "Switch to Finder and stop",
+      "Switch to a calendar invite",
+      "Switch to mail view please",
+      "Switch to the photos tab",
+      "Switch to Notes no wait",
+      "Switch to Safari but don't open anything",
+      "Switch to app settings",
+      "Should I switch to Finder",
+      "Switch to Messages I mean Notes",
+      "Switch to the previous slide",
+      "Switch to node"
+    ]
+  },
+  "extra-zh": {
+    "voices": [
+      "Flo:zh_CN",
+      "Eddy:zh_TW"
+    ],
+    "rates": [
+      160,
+      210
+    ],
+    "requests": {
+      "請切換到Safari。": "Safari",
+      "請切換到Xcode。": "Xcode",
+      "請切換到Firefox。": "Firefox",
+      "請切換到Chrome。": "Google Chrome",
+      "請切換到Finder。": "Finder",
+      "請切換到備忘錄。": "Notes",
+      "請切換到行事曆。": "Calendar",
+      "請切換到計算器。": "Calculator",
+      "請切換到郵件。": "Mail",
+      "請切換到文字編輯。": "TextEdit",
+      "請切換到系統設定。": "System Settings",
+      "請切換到提醒事項。": "Reminders",
+      "請切換到預覽程式。": "Preview",
+      "請切換到訊息。": "Messages",
+      "請切換到相片。": "Photos"
+    },
+    "distractors": [
+      "先不要切換到訊息",
+      "別切換到文字編輯",
+      "切換到系統設定然後打開聲音",
+      "切換到郵件或訊息",
+      "切換到行事曆視圖",
+      "切換到預覽模式",
+      "切換到相片資料夾",
+      "切換到計算機教室",
+      "切換到上一個分頁",
+      "要切換到訊息嗎",
+      "請切換到相片不對",
+      "請切換到系統設定算了",
+      "切換到備忘錄先別動",
+      "請切換到文字編輯然後退出",
+      "切換到深色顯示"
+    ]
+  }
+}

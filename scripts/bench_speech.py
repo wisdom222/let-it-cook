@@ -1,7 +1,10 @@
 """Measure a real downloaded recognizer on generated 24 kHz Mac speech. Never operate the Mac."""
 
 import argparse
+import asyncio
 import hashlib
+import itertools
+import json
 import resource
 import statistics
 import subprocess
@@ -12,6 +15,7 @@ from pathlib import Path
 
 from letitcook import instant
 from letitcook.audio import local_speech
+from letitcook.audio.early import EarlyTranscriber
 from letitcook.audio.utterance import clean_transcript, heard_speech, is_stop
 from letitcook.elements import ElementTable
 from letitcook.server.recall import memory_question
@@ -114,6 +118,52 @@ def interruptions(model, args):
             )
 
 
+async def switches(recognizer, args):
+    """Replay 40 ms packets and score the proposed app. Never launch anything."""
+    cases = json.loads(Path("tests/fixtures/voice-bench/switches.json").read_text())
+    voices = {}
+    for line in subprocess.check_output(["/usr/bin/say", "-v", "?"], text=True).splitlines():
+        # Some names include a localized language suffix, e.g. Flo (Chinese ...).
+        if "#" in line:
+            name, locale = line.partition("#")[0].rsplit(None, 1)
+            voices[f"{name.split()[0]}:{locale}"] = name.strip()
+    failed = False
+    for group, case in cases.items():
+        lang = group.split("-")[-1]
+        stt = recognizer.LocalTranscription(args.model, "" if args.auto else lang)
+        requests = case["requests"]
+        other = case.get("distractors", cases[f"short-{lang}"]["distractors"])
+        runs = list(itertools.product(case["voices"], case["rates"]))
+        if args.quick:
+            runs = runs[:1]
+        hits = wrong = false = 0
+        for (name, rate), text in itertools.product(runs, [*requests, *other]):
+            pcm = synthesize(voices.get(name, name), rate, text)
+            early = EarlyTranscriber(stt, 24000)
+            audio = bytearray()
+            for i in range(0, len(pcm), 1920):
+                chunk = pcm[i : i + 1920]
+                audio.extend(chunk)
+                early.feed(chunk, audio)
+            raw = await early.take(final=True)
+            heard = clean_transcript(raw if raw is not None else await stt.transcribe(pcm, 24000))
+            intent = instant.match(heard, activate=True)
+            found = intent.text if intent and intent.kind == "open" else intent
+            expected = requests.get(text)
+            if expected:
+                hits += found == expected
+                wrong += found is not None and found != expected
+            else:
+                false += found is not None
+            if args.verbose and found != expected:
+                print(name, rate, repr(text), "→", repr(heard), found)
+        print(
+            f"{group} {hits}/{len(runs) * len(requests)} correct, {wrong} wrong, {false}/{len(runs) * len(other)} false"
+        )
+        failed |= bool(wrong or false)
+    return int(failed)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", choices=local_speech.MODELS)
@@ -123,6 +173,7 @@ def main():
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--memory", action="store_true", help="Test direct memory questions and false lookups")
     group.add_argument("--interruptions", action="store_true", help="Measure missed and false voice stops separately")
+    group.add_argument("--switches", action="store_true", help="Score direct Mac app switches and false actions")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     recognizer = local_speech
@@ -134,6 +185,8 @@ def main():
     if why := recognizer.problem(args.model):
         ap.error(why)
     print("Generating synthetic clips with macOS speech synthesis…", flush=True)
+    if args.switches:
+        return asyncio.run(switches(recognizer, args))
     if args.interruptions:
         interruptions(recognizer.Model(args.model), args)
         return 0
