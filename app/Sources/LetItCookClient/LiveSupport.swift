@@ -213,10 +213,15 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    var started = false
+    private lazy var node = AVAudioPlayerNode()
+    lazy var format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    lazy var engine: AVAudioEngine = {
+        let graph = AVAudioEngine()
+        graph.attach(node)
+        graph.connect(node, to: graph.mainMixerNode, format: format)
+        return graph
+    }()
+    private var lastPacket: UUID?
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
@@ -230,27 +235,31 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
-        if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
+        if !engine.isRunning {
             do { try engine.start() } catch { played(); return }
-            node.play()
-            started = true
         }
-        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { _ in played() }
+        let id = UUID()
+        lastPacket = id
+        // An offline graph has no output device to acknowledge playback.
+        let completion: AVAudioPlayerNodeCompletionCallbackType = engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
+        node.scheduleBuffer(buf, completionCallbackType: completion) { [weak self] _ in
+            played()
+            // Let the next chunk arrive. Never stop a node on its audio callback.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if self?.lastPacket == id { self?.stop() }
+            }
+        }
+        // A running node with no scheduled samples can render a silent first block.
+        if !node.isPlaying { node.play() }
     }
 
     /// Barge-in: drop whatever is still queued.
-    public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
-    }
+    public func flush() { stop() }
 
     public func stop() {
-        guard started else { return }
+        guard lastPacket != nil else { return }
+        lastPacket = nil
         node.stop()
         engine.stop()
-        started = false
     }
 }

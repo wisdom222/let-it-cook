@@ -74,6 +74,36 @@ import Testing
         func flush() { callbacks.removeAll() }
     }
 
+    @Test func flushStopsRenderingAndTheNextReplyStartsClean() async throws {
+        let player = VoicePlayer()
+        defer { player.stop() }
+        let format = player.format
+        let count: AVAudioFrameCount = 960
+        try player.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: count)
+        try #require(player.engine.isInManualRenderingMode && player.engine.manualRenderingMode == .offline)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        for seed in [131, 707, 321] {
+            let samples = (0..<Int(count)).map { Int16(truncatingIfNeeded: $0 * seed) }
+            var packet = Data([1])
+            packet.append(PCMChunker.littleEndian(samples))
+            packet.append(0)  // an unaligned slice and a trailing half sample
+            player.play(packet.dropFirst())
+            let status = try player.engine.renderOffline(count, to: buffer)
+            try #require(status == .success && buffer.frameLength == count)
+            let channel = try #require(buffer.floatChannelData?[0])
+            #expect(samples.indices.allSatisfy { channel[$0] == Float(samples[$0]) / 32768 })
+            player.play(Data(count: Int(count) * 2))  // must not survive interruption
+            player.flush()
+            try #require(!player.engine.isRunning)
+        }
+        // A completed line also releases the graph without an explicit stop.
+        player.play(Data(count: Int(count) * 2))
+        for _ in 0..<3 { _ = try player.engine.renderOffline(count, to: buffer) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while player.engine.isRunning && .now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!player.engine.isRunning)
+    }
+
     @Test func speechRangesKeepGraphemesIntact() {
         let s = "你👩🏽‍💻e\u{301}。"
         #expect(SystemSpeech.prefix(s, through: NSRange(location: 1, length: 1)) == "你👩🏽‍💻")
