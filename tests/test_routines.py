@@ -60,11 +60,11 @@ class App:
                 return
             await self.receive("confirm.reply", confirm_id=data["confirm_id"], approved=self.approve)
 
-    def frame(self, *elements):
+    def frame(self, *elements, color="white"):
         seq = self.session.ring.seq + 1
         # The client timestamp on every post-command frame is later than the 0.5 s acknowledgement.
         self.session.clock.t0_mono -= 0.05
-        self.session.media(HEADER.pack(1, float(seq), seq) + jpeg())
+        self.session.media(HEADER.pack(1, float(seq), seq) + jpeg(color=color))
         self.session.ring.newest().meta.update(captured=float(seq), meta_received=True)
         self.session.elements.put(table(*elements, seq=seq))
 

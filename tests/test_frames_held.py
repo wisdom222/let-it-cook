@@ -72,6 +72,7 @@ def test_losing_an_active_screen_interrupts_the_planner_before_the_next_send(tmp
             assert result["state"] == "stopped" and "Screen sharing paused" in result["notes"][-1]
             assert not uploads and not sim.commands and not s.pending
             assert not s.turn_busy() and s.current is None and not s.history
+            sim.after = lambda app: app.frame(color="blue")
             assert (await sim.ask("scroll down"))["state"] == "done"
 
     asyncio.run(run())

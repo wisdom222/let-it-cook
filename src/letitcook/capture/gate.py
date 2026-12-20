@@ -37,6 +37,21 @@ def thumbnail(img: Image.Image) -> Image.Image:
     return img.convert("L").resize(THUMB, Image.Resampling.BILINEAR)
 
 
+def scroll_changed(before: bytes, after: bytes, y: float) -> bool:
+    """Look for distributed change near the requested row, including text across a wide margin."""
+
+    def sample(jpeg):
+        with Image.open(io.BytesIO(jpeg)) as im:
+            im.draft("L", (1, 1))  # smallest native JPEG decode
+            return thumbnail(im)
+
+    delta = ImageChops.difference(sample(before), sample(after))
+    columns, rows = delta.point(lambda v: v > 6).getprojection()
+    at = int(y * len(rows))
+    # A caret, a progress bar or updates at opposite corners can all move the bounding box.
+    return sum(columns) >= 2 and sum(rows[max(0, at - 12) : at + 13]) >= 4
+
+
 def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     """Mean absolute difference of two gray thumbnails, 0..255. None -> 255."""
     if a is None:

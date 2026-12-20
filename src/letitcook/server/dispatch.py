@@ -218,7 +218,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
-        self.scroll_target = None  # only a repeat of the user’s direct scroll
+        self.scroll_target = None  # direct scroll or repeat, including the original capture layout
         self.bound_table = self.search = None  # reviewed controls and direct named actions
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the

@@ -4,7 +4,7 @@ import time
 import pytest
 from PIL import Image
 
-from letitcook.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
+from letitcook.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size, scroll_changed
 from letitcook.capture.ring import FrameRing
 from letitcook.commands import parse_line, quote
 from letitcook.decide.fake import FakeDecider
@@ -494,6 +494,19 @@ def test_fit_and_downscale():
     img = downscale(Image.new("RGB", (2560, 1600)), 1280)
     assert img.size == (1280, 800)
     assert encode_jpeg(img)[:2] == b"\xff\xd8"
+
+
+def test_scroll_checks_distributed_changes_near_the_requested_row():
+    image = Image.new("RGB", (960, 600), "white")
+    before = encode_jpeg(image)
+    image.paste("black", (0, 0, 40, 40))
+    image.paste("black", (920, 560, 960, 600))
+    assert not scroll_changed(before, encode_jpeg(image), 0.5)
+    image.paste("black", (10, 298, 950, 302))
+    assert not scroll_changed(before, encode_jpeg(image), 0.5)
+    for i in range(12):
+        image.paste("navy", (10, i * 48, 140, i * 48 + 20))
+    assert scroll_changed(before, encode_jpeg(image), 0.5)
 
 
 def test_change_gate():

@@ -151,6 +151,9 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch, 
     for name in ("search", "answer", "scroll", "click"):
         a.scenario = name
         a.port = free_port()
+        a.busy_screen = name == "scroll"
+        a.busy_ms = 30
+        a.render_ms = 95 if a.busy_screen else 20
         results.update(asyncio.run(bench.main_async(a)))
     search, answer, scroll = results["search"][0], results["answer"][0], results["scroll"][0]
     for r in (search, answer, scroll):
@@ -160,6 +163,7 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch, 
     assert answer["action_ms"] is None and answer["feedback_ms"] <= answer["answer_ms"]
     assert answer["planner_turns"] == answer["model_frames"] == 0
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
+    assert scroll["done_ms"] - scroll["action_ms"] >= 75  # a banner alone cannot verify the scroll
     click = results["click"][0]
     assert (
         click["ok"]

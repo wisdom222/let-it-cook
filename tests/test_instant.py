@@ -248,10 +248,10 @@ def test_pointer_maps_through_region_or_display():
 
 
 # ------------------------------------------------------------- session wire
-def frame(seq=17):
+def frame(seq=17, color="white", ts=0.5):
     buf = BytesIO()
-    Image.new("RGB", (128, 96), "white").save(buf, "JPEG")
-    return HEADER.pack(1, 0.5, seq) + buf.getvalue()
+    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    return HEADER.pack(1, ts, seq) + buf.getvalue()
 
 
 async def send(ws, kind, **data):
@@ -337,6 +337,12 @@ async def ack(ws, c, ok=True, error=None):
     await send(ws, "computer.command.results", results=[r])
 
 
+async def scroll_frame(ws, seq=18, color="blue", **meta):
+    await ws.send(frame(seq, color, ts=2))
+    data = dict(display=7, changed_rect=[0, 0, 128, 96], captured=1.5)
+    await send(ws, "media.frame.meta", seq=seq, **(data | meta))
+
+
 def test_no_network_blocks_tcp(monkeypatch):
     net = NoNetwork(monkeypatch)
     with socket.socket() as server:
@@ -411,6 +417,118 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "unchanged",
+        "heartbeat",
+        "old",
+        "no_time",
+        "no_meta",
+        "display",
+        "crop",
+        "banner",
+        "side",
+        "switch",
+        "switch_back",
+        "held",
+        "windows",
+        "invalid",
+        "button",
+    ],
+)
+def test_a_scroll_ack_alone_never_verifies_motion_or_enables_a_repeat(monkeypatch, mode, case):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, app_response_timeout_s=0.08) as (ws, s):
+            await send(ws, "client.state", frontmost_app="Notes")
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            if case == "no_meta":
+                await ws.send(frame(18, "blue", ts=2))
+            elif case != "missing":
+                if case in ("switch", "switch_back"):
+                    await send(ws, "client.state", frontmost_app="Mail")
+                    if case == "switch_back":
+                        await send(ws, "client.state", frontmost_app="Notes")
+                if case == "held":
+                    await send(ws, "client.state", frontmost_app="Notes", frames_held="hidden")
+                    await send(ws, "client.state", frontmost_app="Notes")
+                meta = {
+                    "unchanged": dict(color="white"),
+                    "heartbeat": dict(changed_rect=[]),
+                    "old": dict(captured=0.9),
+                    "no_time": dict(captured=None),
+                    "display": dict(display=8),
+                    "crop": dict(region=[110, 50, 64, 48]),
+                    "windows": dict(windows=3),
+                    "invalid": dict(changed_rect=[0, 0, 0, 0]),
+                    "side": dict(changed_rect=[106, 20, 22, 50]),
+                    "button": dict(changed_rect=[60, 45, 18, 6]),
+                    "banner": dict(changed_rect=[0, 0, 128, 10]),
+                }.get(case, {})
+                await scroll_frame(ws, **meta)
+            await asyncio.wait_for(s.job, 1)
+            task = s.describe(s.tasks.list()[-1])
+            assert task["state"] == "stopped" and task["outcome"] != "completed"
+            assert s.last_scroll is None and len(s.acted) == 1
+            assert "scroll" in task["notes"][-1].lower() and "did not run" not in task["notes"][-1]
+            assert (await until(ws, "error", code="instant"))["message"] == task["notes"][-1]
+            assert not s.ring._waiters and not s.pending
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("before_ack", [True, False])
+def test_a_valid_scroll_frame_can_beat_the_ack_and_an_unverified_repeat_clears_it(monkeypatch, before_ack):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", app_response_timeout_s=0.12) as (ws, s):
+            await send(ws, "input.text.append", text="向下滚动")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            if not before_ack:
+                await ack(ws, c)
+            await scroll_frame(ws, captured=0.8)  # changed but already on its way before the scroll
+            await scroll_frame(ws, 19, "green")
+            if before_ack:
+                await ack(ws, c)
+            await asyncio.wait_for(s.job, 1)
+            assert s.last_scroll and (await until(ws, "task.updated", state="done"))["outcome"] == "completed"
+            await send(ws, "input.text.append", text="again")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await scroll_frame(ws, 20, "green")
+            await asyncio.wait_for(s.job, 1)
+            assert not s.last_scroll and len(s.acted) == 2
+            assert "scroll" in (await until(ws, "error", code="instant"))["message"].lower()
+
+    asyncio.run(run())
+
+
+def test_stop_during_scroll_verification_releases_the_frame_wait(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", app_response_timeout_s=60) as (ws, s):
+            await send(ws, "input.text.append", text="scroll up")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            async with asyncio.timeout(1):
+                while not s.ring._waiters:
+                    await asyncio.sleep(0)
+                await s.stop()
+            await scroll_frame(ws)
+            assert s.job.cancelled() and s.last_scroll is None
+            assert not s.ring._waiters and not s.pending
+            assert (await until(ws, "task.updated", state="stopped"))["outcome"] == "stopped"
+
+    asyncio.run(run())
+
+
 def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
     NoNetwork(monkeypatch)
 
@@ -421,12 +539,14 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
             await ack(ws, c)
+            await scroll_frame(ws)
             await asyncio.wait_for(s.job, 1)
             # No pointer with this request (typed): the frame centre.
             await send(ws, "input.text.append", text="a little more")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "scroll 64 48 0 120"
             await ack(ws, c)
+            await scroll_frame(ws, 19, "green")
             await asyncio.wait_for(s.job, 1)
             # A typed "click" has no pointer: nothing is clicked.
             await send(ws, "input.text.append", text="click")
@@ -462,6 +582,8 @@ def test_only_an_uninterrupted_user_scroll_can_repeat(monkeypatch, change):
             await send(ws, "input.text.append", text="scroll down", replay=change == "external")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await ack(ws, c, ok=change != "refused", error="stale_target" if change == "refused" else None)
+            if change != "refused":
+                await scroll_frame(ws)
             await asyncio.wait_for(s.job, 1)
             if change in ("external", "refused"):
                 assert s.last_scroll is None
@@ -501,6 +623,7 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
             await send(ws, "client.state", frontmost_app="Notes", held=[])
             await send(ws, "input.text.append", text="scroll up")
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await scroll_frame(ws)
             await asyncio.wait_for(s.job, 1)
             assert s.last_scroll
             label = s.label
@@ -510,7 +633,7 @@ def test_repeat_rechecks_the_app_after_the_gate(monkeypatch, change):
                     if change == "app":
                         s.state["frontmost_app"] = "Mail"
                     else:
-                        s.media(frame(18))
+                        s.media(frame(19))
                         s.ring.newest().meta.update(display=7, region=[101, 50, 64, 48])
                 await label(value)
 

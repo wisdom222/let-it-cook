@@ -37,6 +37,7 @@ from ..brain.loop import ALL_REFUSED
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import key_vendor, split_spec
+from ..capture.gate import scroll_changed
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -314,6 +315,7 @@ class Session:
         self.asked = _TaskFlags(self.tasks)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        self._front_changes = 0
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -390,7 +392,7 @@ class Session:
         self.user_tasks = _TaskFlags(self.tasks)  # started by the user in the app
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
-        self.last_scroll = None  # (target, (clock, dx, dy)) of an acknowledged direct user scroll
+        self.last_scroll = None  # (target, (clock, dx, dy)) after a visible direct scroll
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -936,6 +938,8 @@ class Session:
                 # One snapshot. An omitted focus, app or pause is no longer
                 # current. Only held keys need an explicit release report.
                 self.note_frames_held(d.get("frames_held"))
+                if any(d.get(k) != self.state.get(k) for k in ("frontmost_app", "frontmost_bundle")):
+                    self._front_changes += 1  # switching away and back also invalidates a pending scroll
                 self.state = d
                 if self.last_scroll and self.last_scroll[0] != self.scroll_target():
                     self.last_scroll = None
@@ -1580,7 +1584,45 @@ class Session:
             or (self.mode == "drive" and (not front or self.target_app and front != self.target_app))
         ):
             return None
-        return self.mode, self.target_app, front, self.state.get("frontmost_bundle"), frame.viewport
+        return self.mode, self.target_app, front, self._front_changes, frame.layout
+
+    async def verify_scroll(self, brain, base, cmd):
+        """The Mac can acknowledge an ignored wheel event or send the pixels before the ack."""
+        seq = base.seq
+
+        def candidate(f):
+            if not self.ring.current(base):
+                return True  # wake on a capture pause
+            if f.seq <= seq or not f.changed or not brain.shows_result(f) or f.layout != base.layout:
+                return False
+            if "client_ts" in f.meta and ("captured" not in f.meta or brain._last_posted_client_t is None):
+                return False  # arrival time cannot date a delayed Mac frame
+            if not (rect := f.changed_rect):
+                return "changed_rect" not in f.meta
+            x, y, w, h = rect
+            if h < f.height / 10 or not y - 8 <= cmd.args["y"] < y + h + 8:
+                return False
+            # A full-height list can have wide margins. A small panel should be near the pointer.
+            margin = f.width // 8
+            return h >= 0.75 * f.height or x - margin <= cmd.args["x"] < x + w + margin
+
+        # Compare outside the ring lock. A later frame can still show the scroll.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(self.cfg.app_response_timeout_s):
+                while hit := await self.ring.wait_for(candidate):
+                    if (
+                        not self.frame_ready(base)
+                        or brain._stopping()
+                        or brain.executor.scroll_target != self.scroll_target()
+                    ):
+                        raise instant.InstantError("Scroll sent. The shared view changed before it could be checked.")
+                    seq = hit.seq
+                    if scroll_changed(base.jpeg, hit.jpeg, cmd.args["y"] / base.height):
+                        return
+        latest = self.ring.newest()
+        if not latest or not brain.shows_result(latest):
+            raise instant.InstantError("Scroll sent. No new screen frame arrived to verify it.")
+        raise instant.InstantError("Scroll sent. No movement verified here. Point at the area to scroll.")
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
@@ -1609,10 +1651,11 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Let it Cook needs Screen Recording to act.")
-                if intent.kind == "repeat":
-                    if not target or target != self.scroll_target():
+                if intent.kind in ("scroll", "repeat"):
+                    scope = self.scroll_target()
+                    if (target and target != scope) or (intent.kind == "repeat" and not target):
                         raise instant.InstantError("Scroll target changed. Please say the direction again.")
-                    b.executor.scroll_target = target  # recheck after any safety decision
+                    b.executor.scroll_target = scope  # recheck after any safety decision
                 reading = intent.kind == "read"
                 if reading or intent.table:
                     table = await self.synced_table()
@@ -1636,6 +1679,9 @@ class Session:
                     await self.emit("say", text=value)
                 else:
                     await b.raw(lines)
+                cmd = b._last_mutating_cmd
+                if cmd and cmd.verb == "scroll" and not b.cfg.dry_run and not b._stopping():
+                    await self.verify_scroll(b, frame, cmd)
                 if (
                     len(intent.controls) == 2
                     and b.timings
@@ -1661,7 +1707,7 @@ class Session:
             )
             skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
             self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
-            if failed or skipped or len(b.timings) < len(lines):
+            if failed or skipped or len(b.timings) < len(lines) or b._stopping():
                 self.stopped.add(t.id)
                 why = "stopped"
                 if failed:
@@ -1671,7 +1717,6 @@ class Session:
                 await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
-                cmd = b._last_mutating_cmd
                 if target and cmd and cmd.verb == "scroll" and target == self.scroll_target():
                     self.last_scroll = target, (self.clock.now(), cmd.args["dx"], cmd.args["dy"])
         except asyncio.CancelledError:

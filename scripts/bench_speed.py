@@ -185,9 +185,10 @@ class BenchFixture:
         if self.find_open:
             d.rectangle(FIND, fill="white", outline=(60, 120, 255), width=2)
             d.text((FIND[0] + 8, FIND[1] + 12), "Find", fill="gray")
-        if self.scrolled:
-            top = 18 + self.scrolled * 25
-            d.rectangle((W - 14, top, W - 6, top + 60), fill="gray")
+        for i in range(6):
+            top = 258 + i * 34
+            width = 185 + (i + self.scrolled) * 101 % 480
+            d.rectangle((40, top, width, top + 19), fill=(173, 180, 195))
         if self.busy:  # a live banner (a video, a ticker): pixels change, the accessibility table does not
             d.rectangle(BANNER, fill=(30, 30, 40))
             d.rectangle((0, BANNER[1], (self.tick * 53) % W, BANNER[1] + 12), fill=(255, 170, 0))
@@ -440,8 +441,18 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         async def frame(changed):
             nonlocal seq
             seq += 1
-            await ws.send(HEADER.pack(1, time.monotonic() - t0, seq) + fx.render())
-            await event("media.frame.meta", seq=seq, width=W, height=H, display=1, scale=2.0, changed_rect=changed)
+            captured = time.monotonic() - t0
+            await ws.send(HEADER.pack(1, captured, seq) + fx.render())
+            await event(
+                "media.frame.meta",
+                seq=seq,
+                width=W,
+                height=H,
+                display=1,
+                scale=2.0,
+                changed_rect=changed,
+                captured=captured,
+            )
             spawn(send_table(seq))
 
         background: set[asyncio.Task] = set()
@@ -469,9 +480,13 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                 fx.tick += 1
                 await frame([BANNER[0], BANNER[1], BANNER[2] - BANNER[0], BANNER[3] - BANNER[1]])
 
-        async def later_frame():
+        async def later_frame(line):
             await asyncio.sleep(args.render_ms / 1000)
-            await frame([0, 0, W, H // 2])
+            if line.startswith("scroll "):
+                fx.apply(line)  # a banner frame must not expose this change early
+                await frame([0, 258, W, 190])
+            else:
+                await frame([0, 0, W, H // 2])
 
         async def speak():
             """Stream the request in real time, then end it like the client would."""
@@ -552,13 +567,13 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                                 changed = False
                             else:
                                 result = dict(cmd_id=c["cmd_id"], ok=True, at=time.monotonic() - t0)
-                                changed = fx.apply(c["line"])
+                                changed = verb == "scroll" or fx.apply(c["line"])
                             await event("computer.command.results", results=[result])
                             if verb in ACTS and result["ok"]:
                                 mark("action")
                                 acted.append(c["line"])
                             if changed:
-                                spawn(later_frame())
+                                spawn(later_frame(c["line"]))
                     if kind == "confirm.request":
                         await event("confirm.reply", confirm_id=data["confirm_id"], approved=True)
                     elif kind == "task.updated" and data.get("state") in ("done", "stopped"):
