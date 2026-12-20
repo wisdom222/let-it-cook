@@ -189,7 +189,7 @@ public final class ClientSession {
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
     public private(set) var live: LiveState?
-    private var liveRequest: String?
+    private(set) var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
     public var microphoneOpen: () -> Bool = { false }
     lazy var voice = VoicePlayer()
@@ -1391,7 +1391,8 @@ public final class ClientSession {
                 events.memoryLookup?(lookup.slot)
             }
         case EventType.selectionAnswer:
-            if !stopped, let s = try? env.payload(SayEvent.self) {
+            if !stopped, config.ownerToken?.isEmpty == false, let sessionID, env.session == sessionID,
+               live == nil, liveRequest == nil, let s = try? env.payload(SayEvent.self) {
                 overlay?.model.say(s.text)
                 events.selectionAnswer(s.text)
             }

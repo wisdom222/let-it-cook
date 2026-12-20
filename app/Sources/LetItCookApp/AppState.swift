@@ -1213,14 +1213,23 @@ final class AppState: ObservableObject {
         if quote != nil { draft = ""; quote = nil }
     }
 
-    func submitDraft() {
-        guard BuddyModel.liveInjectedReason() == nil else { return }
-        guard let quote else { ask(draft); return }
-        guard !draft.allSatisfy(\.isWhitespace) else { return }
+    var selectionProblem: String? {
+        guard let quote else { return nil }
+        if quote.omitted { return "Selection too large to preview. Select a shorter passage and reopen this box." }
+        if !SelectedText.valid(quote.text) { return "Use 1 to 2,000 characters of selected text." }
+        if !draft.isEmpty && !SelectedText.valid(draft) { return "Use 1 to 2,000 characters for the question." }
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("/search") {
+            return "Remove the selection before starting a web search."
+        }
+        return nil
+    }
+
+    func submitSelection() {
+        guard BuddyModel.liveInjectedReason() == nil, let quote, !draft.isEmpty, selectionProblem == nil else { return }
         discardMemoryCard()
-        guard status == .connected, disclosureAccepted, !live, !listening, current == nil,
+        guard attachSelection, !sharesOwnWindows, status == .connected, disclosureAccepted, !live, !listening, current == nil,
               session?.askAbout(quote, question: draft) == true else {
-            showProblem("Could not use this selection. Select up to 2,000 characters and try again.")
+            showProblem("Selection unavailable. Check the connection and reselect the text.")
             return
         }
         discardQuote()
@@ -1308,6 +1317,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        guard !on || quote == nil else { return }
         if !on { wantsLive = false }
         if on == live { return }
         discardMemoryCard()
@@ -1356,7 +1366,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening(pointing: Bool = false) {
-        guard !listening, !live else { return }
+        guard !listening, !live, quote == nil else { return }
         discardMemoryCard()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

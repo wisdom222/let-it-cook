@@ -41,38 +41,19 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             if let quote = state.quote {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Read-only · \(quote.source) → \(state.provider)").font(T.caption).foregroundStyle(P.canopy)
-                        Text(verbatim: quote.text).font(T.callout).lineLimit(2).foregroundStyle(P.ink2)
-                    }
-                    Spacer()
-                    Button { state.discardQuote() } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("Remove selection and question")
-                }
-                .padding(.horizontal, 14).padding(.bottom, 8)
-            }
-            askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
-            if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
-            }
-            if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
-            }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
-                // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
-                ScrollView {
-                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
-                }
-                .id(state.answerKind == .live ? state.answer : nil)
-                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
-                .scrollBounceBehavior(.basedOnSize)
+                selectionEditor(quote).padding(.horizontal, 14).padding(.bottom, 12)
             } else {
-                activity
+                askField.padding(.horizontal, 14)
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+                if let note = state.talkMovedNote ?? state.shortcutNote {
+                    shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+                }
+                if let note = state.updateNote {
+                    updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+                }
+                mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             }
+            if state.quote == nil || state.answerIsProblem { activityArea }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
@@ -111,18 +92,29 @@ struct PopoverView: View {
     }
 
     private func submit() {
-        guard BuddyModel.liveInjectedReason() == nil else { return }
+        guard state.quote == nil, BuddyModel.liveInjectedReason() == nil else { return }
         let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.lowercased().hasPrefix("/search") else { state.submitDraft(); return }
+        guard text.lowercased().hasPrefix("/search") else { state.ask(text); return }
         state.discardMemoryCard()
         let suffix = text.dropFirst(7)
         guard suffix.first?.isWhitespace == true, let q = WebLookup(.wikipedia, query: String(suffix)) else {
             state.showProblem("Enter /search followed by up to 256 characters. Leave out passwords and keys.")
             return
         }
-        state.quote = nil
         lookup = nil
         searchTerm = q.query
+    }
+
+    // Keep the controls in place when the answer, steps and Recent need to scroll.
+    @ViewBuilder private var activityArea: some View {
+        if maximumHeight != nil {
+            ScrollView {
+                activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+            }
+            .id(state.answerKind == .live ? state.answer : nil)
+            .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+            .scrollBounceBehavior(.basedOnSize)
+        } else { activity }
     }
 
     private var activity: some View {
@@ -239,6 +231,44 @@ struct PopoverView: View {
         }
     }
 
+    private func selectionEditor(_ quote: SelectedText) -> some View {
+        let problem = state.selectionProblem
+        let disabled = state.draft.isEmpty || problem != nil
+        let scope = state.notesRecipient.map { "Ask sends only these two fields to \($0) for a read-only answer." }
+            ?? "Both fields stay on this Mac for a read-only answer."
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("From \(quote.source)").font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                Spacer()
+                if !quote.omitted {
+                    Text("\(quote.text.unicodeScalars.count) / 2,000").font(T.mono)
+                        .foregroundStyle(SelectedText.valid(quote.text) ? P.ink2 : P.cutaway)
+                        .help("Counted in Unicode scalars. Some emoji count more than once.")
+                }
+                Button("Remove") { state.discardQuote() }.buttonStyle(LinkButton())
+                    .accessibilityLabel("Remove selection and question")
+            }
+            if !quote.omitted {
+                TextEditor(text: Binding(get: { quote.text }, set: { state.quote?.text = $0 }))
+                    .font(T.body).foregroundStyle(P.ink).scrollContentBackground(.hidden)
+                    .frame(height: 112).padding(7)
+                    .background(P.surfaceSunken, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+                    .accessibilityLabel("Edit selected text before sending").autocorrectionDisabled()
+                HStack {
+                    TextField("Ask about this text", text: $state.draft, axis: .vertical)
+                        .lineLimit(1...3).focused($askFocused).onSubmit { state.submitSelection() }
+                        .onAppear { askFocused = true }
+                    Button("Ask") { state.submitSelection() }.buttonStyle(PrimaryButton())
+                        .disabled(disabled).opacity(disabled ? 0.5 : 1)
+                }.controlSize(.large)
+            }
+            Text(verbatim: problem ?? scope)
+                .font(T.callout).foregroundStyle(problem == nil ? P.ink2 : P.cutaway)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .privacySensitive()
+    }
+
     var askField: some View {
         HStack(spacing: 8) {
             Button { state.listening ? state.stopListening() : state.startListening() } label: {
@@ -253,15 +283,13 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
-            .disabled(state.quote != nil)
-            TextField(state.quote == nil ? "Ask Let it Cook to do something" : "Ask about this selection", text: $state.draft)
+            TextField("Ask Let it Cook to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
                 .onSubmit { submit() }
             Button {
-                state.quote = nil  // never copy a quotation into a network query
                 if !state.draft.hasPrefix("/search ") { state.draft = "/search " + state.draft }
                 askFocused = true
             } label: {

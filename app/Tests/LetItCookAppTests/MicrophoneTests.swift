@@ -47,6 +47,20 @@ import Testing
         state.checkMicrophoneAudio()
     }
 
+    @Test(arguments: ["talk", "live"])
+    func anOpenSelectionIsOnlyForReading(_ mode: String) {
+        state.attachSelection = true
+        state.quote = SelectedText(text: "click 20 40", source: "Notes",
+                                   owner: ProcessIdentity(pid: -1, startSec: 1, startUsec: 1), session: "test")
+        state.draft = "press return"
+        if mode == "talk" { state.startListening() } else { state.setLive(true) }
+        #expect(!state.listening && !state.live && state.audioTake == nil && mic.events.isEmpty)
+        state.submitSelection()  // a stale source must never fall back to the normal command path
+        #expect(state.quote != nil && state.draft == "press return" && mic.events.isEmpty)
+        state.discardQuote()
+        #expect(state.draft.isEmpty)
+    }
+
     func drain() async {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
     }

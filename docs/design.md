@@ -17,7 +17,9 @@ In Live, the Mac flushes pending audio when the user starts speaking. The servic
 
 The [Live reader](../app/Sources/LetItCookClient/ClientSession.swift) assembles up to 64 KiB per reply using authenticated byte offsets. Silent bursts refresh the bubble every 33 ms with immediate first and final updates. Spoken captions estimate progress from played samples and hold the last unfinished character. The reader keeps one pending reply and leaves an open card still. Disconnecting clears both. A Live card supports copying only.
 
-Selection questions and source lookup have their own paths. A selection requires deliberate preview and submission. Only a plain answer is displayed, even when the text resembles a command. Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
+The [selection editor](../app/Sources/LetItCookClient/Selection.swift) reads accessible selected text without a clipboard operation. Up to 64 KiB can be edited on the Mac. Larger selections prompt reselection. The current connection identifies the recipient. Submission rechecks the source process, scope and session, then sends the edited passage and question alone for a read-only answer. Neither field can become a command or search query. The connected screen stream has its own sharing controls.
+
+Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
 
 The service recognizes explicit requests to leave out the screen and a limited set of self-contained English and Chinese questions. This route shares the selection reader’s tool-free reply handling. It sends no frames, controls, memory or earlier tasks to the answer model. Stop, timeout or an incomplete reply ends the request without falling back to the planner. Reopening the question from History keeps the same restriction. Ordinary questions still have a task in History. The selection reader creates none.
 

@@ -145,3 +145,54 @@ import Testing
     state.readLatestLiveReply()
     #expect(state.latestLiveReply == nil && state.answer == nil && !state.insertPending)
 }
+
+@MainActor
+@Test func selectionEditorReachesTheLastLineAndEditsOnlyTheQuote() async throws {
+    _ = NSApplication.shared
+    let state = onboardingState()
+    state.keyIsSaved = { _ in true }
+    state.status = .connected
+    state.attachSelection = true
+    state.tasks = []
+    let original = (1...90).map { "第\($0)行 · e\u{301} 👋🏾" }.joined(separator: "\n")
+    let owner = ProcessIdentity(pid: -1, startSec: 0, startUsec: 0)
+    state.quote = SelectedText(text: original, source: "Notes", owner: owner, session: "test")
+    state.draft = "Summarize this."
+    let height: CGFloat = 496
+    let host = PopoverView(state: state, maximumHeight: height).makeController()
+    let window = NSWindow(contentViewController: host)
+    defer { window.orderOut(nil) }
+    func editor(in view: NSView) -> NSTextView? {
+        if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+        return view.subviews.lazy.compactMap { editor(in: $0) }.first
+    }
+    for _ in 0..<50 {
+        host.view.layoutSubtreeIfNeeded()
+        if editor(in: host.view)?.string == original { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let text = try #require(editor(in: host.view))
+    #expect(text.string.utf8.elementsEqual(original.utf8))
+    #expect(host.preferredContentSize.width == 360 && host.preferredContentSize.height <= height)
+    let scroll = try #require(text.enclosingScrollView)
+    let end = NSRange(location: original.utf16.count, length: 0)
+    text.scrollRangeToVisible(end)
+    #expect(scroll.documentVisibleRect.minY > 0)
+    text.insertText(" 完", replacementRange: end)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(state.quote?.text == original + " 完" && state.quote?.owner == owner)
+    #expect(state.draft == "Summarize this.")
+    #expect(state.selectionProblem == nil)
+    for invalid in [" /SEARCH a private question", " \n", String(repeating: "a", count: 2001)] {
+        state.draft = invalid
+        #expect(state.selectionProblem != nil)
+        state.submitSelection()
+        #expect(state.draft == invalid && state.quote != nil && state.pendingText.isEmpty)
+    }
+    state.discardQuote()
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(state.quote == nil && state.draft.isEmpty)
+    state.draft = "press return"
+    state.submitSelection()  // a delayed submit after removal cannot become a command
+    #expect(state.pendingText.isEmpty && state.draft == "press return")
+}

@@ -343,7 +343,7 @@ struct SettingsView: View {
                 Toggle("Preview selected text on the open shortcut", isOn: $state.attachSelection)
                     .disabled(state.letModelSeeLetItCook)
                 Text(state.letModelSeeLetItCook ? "Hide Let it Cook from capture to preview selected text."
-                     : "With the built-in brain connected, open the box over selected text to preview up to 2,000 characters. Return sends the quote and your question to your model for a read-only answer. The clipboard is never used.")
+                     : "Open the command box over selected text to review and edit it on this Mac. Ask sends the edited text and your question to the indicated model for a read-only answer. Each field allows 2,000 characters. The shortcut leaves the clipboard alone.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Let the model see Let it Cook", isOn: $state.letModelSeeLetItCook)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)

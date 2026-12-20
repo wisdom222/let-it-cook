@@ -892,6 +892,18 @@ def test_selection_needs_verified_session_and_stops(tmp_path, monkeypatch):
             with pytest.raises(ValueError, match="built-in"):
                 await sim.receive("selection.ask", text="read", quote="quote")
             sim.session.owner = True
+            for attr in ("_opening", "live"):
+                setattr(sim.session, attr, object())
+                try:
+                    with pytest.raises(ValueError, match="Live"):
+                        await sim.receive("selection.ask", text="read", quote="private")
+                finally:
+                    setattr(sim.session, attr, None)
+            for text, quote in [("read", ""), (" ", "test"), ("a" * 2001, "test"), ("read", "👋🏾" * 1001)]:
+                with pytest.raises(ValueError, match="invalid selection"):
+                    data = dict(text=text, quote=quote)
+                    await sim.session.receive(json.dumps(dict(type="selection.ask", data=data)))
+            assert not sim.lines and not sim.session.job
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: Slow())
             await sim.receive("selection.ask", text="read", quote="quote")
             async with asyncio.timeout(2):

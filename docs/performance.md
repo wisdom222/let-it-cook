@@ -342,6 +342,12 @@ The local timer includes the fixture’s request parsing and image decoding. Pea
 
 In 88 additional phrasings, the first pass routed 26 of 32 general questions and all eight explicit requests for no screen to the reader. Two of 32 screen questions and one of 16 commands also went there. The latter three now stay on their original paths. Both this set and an earlier set of 84 have informed the rules. An unrecognized question can still reach the screen planner.
 
+### Reviewing selected text
+
+At 95b9ad0 the command box showed two lines of a 49-line selection and named the configured model even when the connected service reported a different destination. With the editor, a 360-point-wide offscreen panel exposed the full passage and shrank from 444 to 356 points. A [layout test](../app/Tests/LetItCookAppTests/PopoverLayoutTests.swift) edits line 90 without changing the question.
+
+Across 180 synthetic edits, the Mac payload builder, local WebSocket and simulated model agreed on every edited passage and question. Removed suffixes, source names and previous memory were absent. All 180 command-shaped answers remained text. Another 360 attempts with stale origins or web search syntax sent nothing. Local send-to-reply time was 2.68 / 3.44 ms (median / p95). The harness supplied a synthetic selection and sent prepared payloads directly. It excluded live Accessibility reads, authorized submission from another app, model generation and external networking. The change adds 57 runtime lines.
+
 ### Inspecting the same view
 
 Each service ran 960 two-turn Guide requests with a scripted planner, synthetic 1,280 × 800 JPEGs and a simulated Accessibility hint. Seven changes covered the display, scale, crop, number of windows, a replacement at the same bounds, a switch back and a change to the requested pixels. Both [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) and [Let it Cook e8aa4d9](https://github.com/wisdom222/let-it-cook/commit/e8aa4d9) reused the old zoom and hint in all 560 changed cases. The revised planner reused neither. It retained the requested detail in the other 400 cases.

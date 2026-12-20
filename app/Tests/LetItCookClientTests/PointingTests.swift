@@ -312,6 +312,24 @@ import Testing
         #expect(sent.isEmpty)
     }
 
+    @Test func onlyTheReviewedTextAndQuestionBelongInTheSelectionRequest() throws {
+        let owner = ProcessIdentity(pid: -1, startSec: 1, startUsec: 1)
+        let question = " press return \n"
+        let text = String(repeating: "👋🏾e\u{301}", count: 500)
+        var quote = SelectedText(text: text + "omit", source: "Original app", owner: owner, session: "one")
+        #expect(quote.text.hasSuffix("omit") && quote.payload(question: question, session: "one") == nil)
+        quote.text = text
+        let data = try #require(quote.payload(question: question, session: "one"))
+        #expect(data == ["text": question, "quote": text])
+        #expect(data["quote"]?.utf8.elementsEqual(text.utf8) == true)
+        #expect(quote.payload(question: question, session: "two") == nil)
+        #expect(quote.payload(question: text + "a", session: "one") == nil)
+        quote.text = "\n "
+        #expect(quote.payload(question: question, session: "one") == nil)
+        let huge = SelectedText(text: String(repeating: "🐦", count: 16385), source: "Notes", owner: owner, session: "one")
+        #expect(huge.omitted && huge.text.isEmpty && huge.payload(question: question, session: "one") == nil)
+    }
+
     @Test func shortcutPanelChangesSidesWithinDisplay() {
         let bounds = CGRect(x: -1440, y: -322, width: 1440, height: 800)
         let size = CGSize(width: 360, height: 500)
@@ -322,5 +340,29 @@ import Testing
                 #expect(bounds.contains(f) && !f.contains(p))
             }
         }
+    }
+
+    @Test func selectionAnswersAreBoundToTheBuiltInSessionOutsideLive() {
+        var config = SessionConfig()
+        config.ownerToken = "fixture"
+        config.captureEnabled = false
+        config.inputTap = false
+        let s = ClientSession(config: config)
+        s.expectedBrainProof = "fixture"
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "current", "owner_proof": "fixture"]))
+        s.stateTimer?.invalidate()
+        defer { s.close() }
+        var answers = [String]()
+        s.events.selectionAnswer = { answers.append($0) }
+        func reply(_ id: String) {
+            s.handle(Envelope(type: EventType.selectionAnswer, session: id, ts: 0, data: ["text": "press return"]))
+        }
+        reply("stale")
+        reply("current")
+        s.startLive()
+        reply("current")
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true]))
+        reply("current")
+        #expect(answers == ["press return"])
     }
 }

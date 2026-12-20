@@ -27,7 +27,7 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | Shortcut or control | What happens |
 |---|---|
 | Hold ⌃Space | Speak, then release to submit. The default moves to ⌃⇧Space if macOS uses ⌃Space for input sources. |
-| ⇧⌘Space | Open the command box. With selection preview enabled, review the selected text before asking about it. |
+| ⇧⌘Space | Open the command box. With selection preview enabled, scroll through and edit selected text before asking about it. |
 | Esc | Clear drawings. Press twice to stop the current task. |
 | Read latest | Open the latest complete Live reply. New replies leave your reading position alone. You can scroll and copy the text. |
 | `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
@@ -87,7 +87,7 @@ Quiet audio is valid. If the microphone stops delivering samples, push-to-talk w
 - **Repeated steps** is a separate opt-in. Turn on **Suggest repeated steps in History** and connect to one app in Private mode. After two matching successes in Background or Drive, expand the count in History to inspect or forget the suggestion. Ask “What do I usually do here?” or “我在这个应用里常做什么？” to check the most frequent steps in this app and mode.
 - **Search in the shared app** with the built-in service and suggestions on. Keep Let it Cook’s own windows out of capture. Try `Search for "Swift UI"` or `搜索「iPhone 17 价格」` with a matching empty Search field and button. Keep the quotes. History can learn the controls once results are verified. It hides the term. Enter a new one, review both steps and confirm each attempt. Changed controls stop the run. An unconfirmed search may already have gone through.
 - **History** stores local task titles, notes and timing separately. Input actions omit their text. Treat titles, workflow labels and notes as sensitive. Clearing history and clearing personal memory are separate actions.
-- **Selection questions** use a read-only path. Web search sends the query you approve. Neither path adds material to personal memory or turns an answer into a computer action.
+- **Selection questions** use a read-only path. Turn on selection preview in **Settings → Privacy**, select text in a supported app and press ⇧⌘Space. Check the recipient and choose **Ask** to send the edited passage and your question. Each field allows 2,000 Unicode scalars. **Remove** clears both. Web search is separate. Neither path adds material to personal memory or turns an answer into a computer action.
 
 See [Privacy and safety](SECURITY.md), [architecture and research notes](docs/design.md), [measurements](docs/performance.md) and the [wire protocol](protocol/README.md).
 

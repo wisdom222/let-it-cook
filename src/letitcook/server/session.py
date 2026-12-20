@@ -922,6 +922,8 @@ class Session:
                 self.idle()
                 if not self.owner:
                     raise ValueError("selections require the built-in brain")
+                if self.live is not None or self._opening is not None:
+                    raise ValueError("Turn off Live before asking about a selection.")
                 text, quote_text = d.get("text"), d.get("quote")
                 if not all(isinstance(v, str) and v.strip() and len(v) <= 2_000 for v in (text, quote_text)):
                     raise ValueError("invalid selection or question")
