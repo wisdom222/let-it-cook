@@ -496,17 +496,33 @@ def test_fit_and_downscale():
     assert encode_jpeg(img)[:2] == b"\xff\xd8"
 
 
+def scroll_frame(image):
+    return Frame(encode_jpeg(image), *image.size, 0)
+
+
 def test_scroll_checks_distributed_changes_near_the_requested_row():
     image = Image.new("RGB", (960, 600), "white")
-    before = encode_jpeg(image)
+    before = scroll_frame(image)
     image.paste("black", (0, 0, 40, 40))
     image.paste("black", (920, 560, 960, 600))
-    assert not scroll_changed(before, encode_jpeg(image), 0.5)
+    assert not scroll_changed(before, scroll_frame(image), 480, 300)
     image.paste("black", (10, 298, 950, 302))
-    assert not scroll_changed(before, encode_jpeg(image), 0.5)
+    assert not scroll_changed(before, scroll_frame(image), 480, 300)
     for i in range(12):
         image.paste("navy", (10, i * 48, 140, i * 48 + 20))
-    assert scroll_changed(before, encode_jpeg(image), 0.5)
+    assert scroll_changed(before, scroll_frame(image), 480, 300)
+
+
+@pytest.mark.parametrize("paper, ink", [(248, 222), (42, 68)])
+def test_a_faint_list_is_not_a_blank_page_margin(paper, ink):
+    image = Image.new("L", (960, 720), paper)
+    for row in range(0, 720, 40):
+        image.paste(ink, (430, row, 640, row + 16))
+    before = scroll_frame(image)
+    image.paste(ink, (0, 0, 320, 720))
+    assert not scroll_changed(before, scroll_frame(image), 480, 360)
+    image.paste(paper, (430, 0, 640, 720))
+    assert scroll_changed(before, scroll_frame(image), 480, 360)
 
 
 def test_change_gate():

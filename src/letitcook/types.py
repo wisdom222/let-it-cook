@@ -50,6 +50,7 @@ class Frame:
     label: str = ""  # e.g. "screen 1 of 2 (cursor here)"
     meta: dict[str, Any] = field(default_factory=dict)
     generation: int = 0  # local capture lifetime, independent of client sequence numbers
+    sample: Any = field(default=None, repr=False, compare=False)  # local grayscale pixels from JPEG validation
 
     @property
     def viewport(self):

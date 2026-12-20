@@ -6,6 +6,8 @@ import io
 
 from PIL import Image, ImageChops, ImageStat
 
+from ..types import Frame
+
 THUMB = (96, 60)
 
 
@@ -37,19 +39,40 @@ def thumbnail(img: Image.Image) -> Image.Image:
     return img.convert("L").resize(THUMB, Image.Resampling.BILINEAR)
 
 
-def scroll_changed(before: bytes, after: bytes, y: float) -> bool:
-    """Look for distributed change near the requested row, including text across a wide margin."""
+def jpeg_sample(jpeg: bytes) -> tuple[int, int, Image.Image]:
+    """Validate a Mac JPEG at native reduced resolution. Keep original coordinates."""
+    if not jpeg.endswith(b"\xff\xd9"):  # libjpeg can finish decoding before a missing end marker
+        raise OSError("incomplete JPEG frame")
+    try:
+        with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as im:
+            w, h = im.size
+            if w * h > 16_000_000:
+                raise ValueError("frame too large")
+            im.draft("L", THUMB)
+            sample = im.convert("L")
+    except Image.DecompressionBombError as exc:
+        raise ValueError("frame too large") from exc
+    sample.thumbnail((512, 512))  # bound retained pixels even for very wide crops
+    sample.info.clear()
+    return w, h, sample
 
-    def sample(jpeg):
-        with Image.open(io.BytesIO(jpeg)) as im:
-            im.draft("L", (1, 1))  # smallest native JPEG decode
-            return thumbnail(im)
 
-    delta = ImageChops.difference(sample(before), sample(after))
+def scroll_changed(before: Frame, after: Frame, x: int, y: int) -> bool:
+    """Compare the same region around a wheel target in two frames of the same layout."""
+    a = before.sample or jpeg_sample(before.jpeg)[2]
+    b = after.sample or jpeg_sample(after.jpeg)[2]
+    w, h = a.size
+    at, row = x * w // before.width, y * h // before.height
+    top, bottom = max(0, row - h // 5), min(h, row + h // 5 + 1)
+    radius = max(1, w // 48)
+    # Only look across the page when pointing into a blank margin. An adjacent list
+    # scrolling past a stationary column must not enable "again".
+    lo, hi = a.crop((max(0, at - radius), top, min(w, at + radius + 1), bottom)).getextrema()
+    span = w if hi - lo <= 12 else max(1, w // 24)
+    box = max(0, at - span), top, min(w, at + span + 1), bottom
+    delta = ImageChops.difference(a.crop(box), b.crop(box))
     columns, rows = delta.point(lambda v: v > 6).getprojection()
-    at = int(y * len(rows))
-    # A caret, a progress bar or updates at opposite corners can all move the bounding box.
-    return sum(columns) >= 2 and sum(rows[max(0, at - 12) : at + 13]) >= 4
+    return sum(columns) >= 2 and sum(rows) >= max(4, h // 15)
 
 
 def diff_score(a: Image.Image | None, b: Image.Image) -> float:

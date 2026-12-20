@@ -26,7 +26,7 @@ def packet(seq, jpeg):
     return HEADER.pack(1, seq / 4, seq) + jpeg
 
 
-def test_heartbeat_reuses_only_the_jpeg(session):
+def test_heartbeat_reuses_only_the_pixels(session):
     jpeg = encode_jpeg(Image.new("RGB", (160, 90), "blue"))
     with (
         patch.object(session.clock, "now", side_effect=[10.0, 11.0]),
@@ -43,9 +43,34 @@ def test_heartbeat_reuses_only_the_jpeg(session):
     assert (latest.seq, latest.t, latest.changed) == (2, 11.0, False)
     assert (latest.width, latest.height) == (160, 90)
     assert latest.jpeg is first.jpeg and latest.jpeg == jpeg
+    assert latest.sample is first.sample
     assert first.meta == {"client_ts": 0.25, "display": 0}
     assert latest.meta == {"client_ts": 0.5, "display": 3, "changed_rect": [], "meta_received": True}
     assert (session.ring.changes, session.ring.last_changed_t) == (1, 10.0)
+
+
+@pytest.mark.parametrize("size", [(1280, 800), (721, 1123), (9200, 32), (17, 9)])
+def test_sample_keeps_the_original_frame_and_dimensions(session, size):
+    jpeg = encode_jpeg(Image.new("RGB", size, "red"))
+    session.media(packet(1, jpeg))
+    f = session.ring.newest()
+    assert f.jpeg == jpeg and (f.width, f.height) == size
+    assert f.sample.mode == "L" and 74 <= f.sample.getpixel((0, 0)) <= 78
+    assert f.sample.width * f.sample.height <= 256 * 1024
+    assert "sample" not in f.meta
+
+
+def test_a_scroll_reuses_the_received_samples(session):
+    from letitcook.capture.gate import scroll_changed
+
+    with patch.object(Image, "open", wraps=Image.open) as decode:
+        for seq, color in enumerate(("white", "black"), 1):
+            session.media(packet(seq, encode_jpeg(Image.new("RGB", (1280, 800), color))))
+        before, after = session.ring.latest(2)
+        assert before.sample.size == (160, 100)
+        assert scroll_changed(before, after, 640, 400)
+        assert not scroll_changed(before, before, 640, 400)
+    assert decode.call_count == 2
 
 
 def test_only_consecutive_exact_matches_reuse_validation(session):
@@ -58,8 +83,9 @@ def test_only_consecutive_exact_matches_reuse_validation(session):
             session.media(packet(seq, data))
     assert decode.call_count == 3
     assert [f.changed for f in session.ring.latest(4)] == [True, False, True, True]
-    with pytest.raises(OSError):
-        session.media(packet(5, a[:-5]))
+    for cut in (1, 2, 5):
+        with pytest.raises(OSError):
+            session.media(packet(5, a[:-cut]))
     assert session.ring.seq == 4
 
 

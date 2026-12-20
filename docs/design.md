@@ -25,7 +25,7 @@ Releasing the talk shortcut binds the request to the current capture and input m
 
 The Mac tracks the foreground process by PID and start time. Direct actions use a session revision so an intervening switch still counts after switching back. Private Background keeps its own app binding. With a whole screen, a foreground browser cannot authorize a shortcut for a different keyboard recipient.
 
-After a direct scroll the service checks the capture time, active app, display and crop. It looks for a change spread over several rows near the pointer using small local grayscale samples. A heartbeat, a stale image or an unverified scroll cannot authorize “again”. A video under the pointer can still look like motion. A tiny scroll or a list with little contrast may need a new request.
+After a direct scroll the service checks the capture time, active app, display and crop. It compares several rows in the column under the pointer, widening the check across the page for a blank margin. A repaint captured before input updates the reference even when it arrives late. A heartbeat or an unverified scroll cannot authorize “again”. A nearby animation or a blank pane can still be misleading. Short movements and repeating rows may need a new request.
 
 The Mac reads a control’s role, bounds and enabled state together. A password field ends the walk down that branch. A second read checks the role again and requests values only for eligible controls inside the frame. A failed attribute read or a cut-off walk can hide a duplicate name, so direct matching skips incomplete lists. Before acting, the client reads the control again without requesting its value or descendants. A reviewed search also checks the exact field value immediately before pressing the button.
 

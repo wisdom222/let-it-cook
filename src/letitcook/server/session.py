@@ -13,9 +13,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
-from io import BytesIO
 
-from PIL import Image
 from websockets.exceptions import ConnectionClosed
 
 from .. import draw, instant
@@ -38,7 +36,7 @@ from ..brain.loop import ALL_REFUSED
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import key_vendor, split_spec
-from ..capture.gate import scroll_changed
+from ..capture.gate import jpeg_sample, scroll_changed
 from ..capture.ring import META_GRACE_S, FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -292,7 +290,6 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._has_frame_meta = False
-        self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore(next_id=_task_ids.__next__)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
@@ -576,22 +573,12 @@ class Session:
         prev = self.ring.newest()
         if kind != 1 or (prev and seq <= prev.seq and (self.frames_held or self.ring.current(prev))):
             raise ValueError("invalid frame kind or sequence")
-        # An exact heartbeat can share the last accepted JPEG and its decoded
-        # dimensions. The privacy mask and observation time can still change.
-        payload = bytes(payload)
-        previous = self._validated_jpeg
-        if previous is not None and payload == previous[0]:
-            payload, w, h = previous
+        # A heartbeat shares pixels only. Always recheck the current privacy mask.
+        if prev and prev.sample is not None and payload == prev.jpeg:
+            payload, w, h, sample = prev.jpeg, prev.width, prev.height, prev.sample
         else:
-            try:
-                image = Image.open(BytesIO(payload), formats=["JPEG"])
-            except Image.DecompressionBombError as exc:
-                raise ValueError("frame too large") from exc
-            with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
-                w, h = im.size
+            payload = bytes(payload)
+            w, h, sample = jpeg_sample(payload)
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -609,8 +596,6 @@ class Session:
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
-        if self.cfg.ring_size:
-            self._validated_jpeg = (payload, w, h)
         self.ring.push(
             Frame(
                 payload,
@@ -618,6 +603,7 @@ class Session:
                 h,
                 self.clock.now(),
                 changed=not prev or prev.jpeg != payload,
+                sample=sample,
                 meta={"client_ts": ts, "display": self.display},
             ),
             seq=seq,
@@ -1656,9 +1642,15 @@ class Session:
         seq = base.seq
 
         def candidate(f):
+            nonlocal base, seq
             if not self.ring.current(base):
                 return True  # wake on a capture pause
-            if f.seq <= seq or not f.changed or not brain.shows_result(f) or f.layout != base.layout:
+            if f.seq <= seq or not f.changed or f.layout != base.layout:
+                return False
+            if not brain.shows_result(f):
+                # A repaint before dispatch or already in flight belongs to the baseline.
+                if f.seq <= brain._seq_at_mutation or "captured" in f.meta:
+                    base, seq = f, f.seq
                 return False
             if "client_ts" in f.meta and ("captured" not in f.meta or brain._last_posted_client_t is None):
                 return False  # arrival time cannot date a delayed Mac frame
@@ -1682,7 +1674,7 @@ class Session:
                     ):
                         raise instant.InstantError("Scroll sent. The shared view changed before it could be checked.")
                     seq = hit.seq
-                    if scroll_changed(base.jpeg, hit.jpeg, cmd.args["y"] / base.height):
+                    if scroll_changed(base, hit, cmd.args["x"], cmd.args["y"]):
                         return
         latest = self.ring.newest()
         if not latest or not brain.shows_result(latest):

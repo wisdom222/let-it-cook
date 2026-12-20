@@ -7,7 +7,6 @@ import socket
 import statistics
 import time
 from contextlib import asynccontextmanager
-from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -15,6 +14,7 @@ from PIL import Image
 
 from letitcook import instant
 from letitcook.act.keys import ALIASES, KEY_CODES
+from letitcook.capture.gate import encode_jpeg
 from letitcook.commands import Command, Rejected, parse_line
 from letitcook.config import Config
 from letitcook.safety.gate import SafetyGate
@@ -416,9 +416,8 @@ def test_pointer_maps_through_region_or_display():
 
 # ------------------------------------------------------------- session wire
 def frame(seq=17, color="white", ts=0.5):
-    buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
-    return HEADER.pack(1, ts, seq) + buf.getvalue()
+    image = color if isinstance(color, Image.Image) else Image.new("RGB", (128, 96), color)
+    return HEADER.pack(1, ts, seq) + encode_jpeg(image)
 
 
 async def send(ws, kind, **data):
@@ -670,6 +669,7 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
         "unchanged",
         "heartbeat",
         "old",
+        "delayed",
         "no_time",
         "no_meta",
         "display",
@@ -695,6 +695,13 @@ def test_a_scroll_ack_alone_never_verifies_motion_or_enables_a_repeat(monkeypatc
             await ack(ws, c)
             if case == "no_meta":
                 await ws.send(frame(18, "blue", ts=2))
+            elif case == "delayed":
+                # The repaint predates input. Only two corners change afterwards.
+                await scroll_frame(ws, captured=0.9)
+                image = Image.new("RGB", (128, 96), "blue")
+                image.paste("white", (0, 0, 8, 8))
+                image.paste("white", (120, 88, 128, 96))
+                await scroll_frame(ws, 19, image)
             elif case != "missing":
                 if case in ("switch", "switch_back"):
                     await send(ws, "client.state", frontmost_app="Mail")
@@ -724,6 +731,32 @@ def test_a_scroll_ack_alone_never_verifies_motion_or_enables_a_repeat(monkeypatc
             assert "scroll" in task["notes"][-1].lower() and "did not run" not in task["notes"][-1]
             assert (await until(ws, "error", code="instant"))["message"] == task["notes"][-1]
             assert not s.ring._waiters and not s.pending
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pointer, later", [(110, False), (150, False), (150, True)])
+def test_motion_in_the_other_column_cannot_authorize_again(monkeypatch, pointer, later):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", app_response_timeout_s=0.1) as (ws, s):
+            image = Image.new("RGB", (128, 96), "white")
+            for y in range(0, 96, 16):
+                image.paste("black", (0, y, 128, y + 8))
+            await scroll_frame(ws, 18, image, captured=0.8)
+            await send(ws, "input.text.append", text="scroll down", pointer=dict(x=pointer, y=74))
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            for y in range(0, 96, 16):
+                image.paste("white", (0, y, 48, y + 8))
+                image.paste("black", (0, y + 8, 48, y + 16))
+            await scroll_frame(ws, 19, image, changed_rect=[0, 0, 48, 96])
+            if later:
+                await scroll_frame(ws, 20, "green")
+            await asyncio.wait_for(s.job, 1)
+            moved = pointer == 110 or later
+            assert bool(s.last_scroll) == moved
+            assert s.describe(s.tasks.list()[-1])["state"] == ("done" if moved else "stopped")
 
     asyncio.run(run())
 
