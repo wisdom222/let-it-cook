@@ -3,6 +3,7 @@
 import base64
 import json
 import math
+import re
 from contextlib import suppress
 from io import BytesIO
 
@@ -378,13 +379,6 @@ MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 
-def _cmd_serial(cmd_id) -> int:
-    """c_000000000012 -> 12; 0 for anything else (no command run yet)."""
-    if isinstance(cmd_id, str) and cmd_id.startswith("c_") and cmd_id[2:].isdigit() and len(cmd_id) <= 24:
-        return int(cmd_id[2:])
-    return 0
-
-
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
@@ -461,21 +455,9 @@ class SessionBrain(Brain):
         return bool(s.target_app) and (s.mode == "background" or bool(s.private_capture))
 
     async def front_bundle(self):
-        """The bundle id the client reports for the app input goes to
-        (client.state `frontmost_bundle`: in Private mode the target's, only
-        while it is in front). Trusted only from a report whose focus was read
-        after the last command this session sent finished (`after_cmd` is that
-        command): an older one may name Notes while a move since sent keys
-        to Slack (a move does not mark focus as moved). No report
-        that fresh: None, and Return asks."""
-        s = self.executor.s
-        bundle = s.state.get("frontmost_bundle")
-        if not isinstance(bundle, str) or len(bundle) > 255 or self.client_focus() is None:
-            return None
-        focus = s.state.get("ax_focus")
-        if not isinstance(focus, dict) or _cmd_serial(focus.get("after_cmd")) != s.serial:
-            return None
-        return bundle
+        """Only the last completed command's focus may identify an editor for Return."""
+        bundle = self.executor.s.state.get("frontmost_bundle")
+        return bundle if isinstance(bundle, str) and len(bundle) <= 255 and self.client_focus(latest=True) else None
 
     def _note_focus_moved(self):
         # Kept on the session, not this brain: each task (and each Insert)
@@ -485,29 +467,21 @@ class SessionBrain(Brain):
         s.focus_moved_t = self._focus_moved_t
         s.focus_moved_serial = s.serial
 
-    def client_focus(self):
-        """The focused element of the target app (the frontmost app without
-        one) from the client's last client.state `ax_focus`: {role, title,
-        context?}, where context is the title and text of the dialog around
-        it. Untrusted app text, read only by the safety gate.
-
-        None when the report may predate the last line that moved focus.
-        `after_cmd` names the last command the client had run when it started
-        reading focus; a focus-moving line with a later id makes the report
-        stale however recently it arrived (a slow read reports old focus).
-        A report without `after_cmd` counts only before any line moved focus.
-        Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-        that line ran."""
+    def client_focus(self, *, latest=False):
+        """A Mac focus read must follow the last possible focus change.
+        The editor exception also needs it to follow every intervening command.
+        Only an omitted ID counts as a read before the first command.
+        """
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-            return None
         f = s.state.get("ax_focus")
-        if not isinstance(f, dict):
+        if not isinstance(f, dict) or s.state_t < s.focus_moved_t + FOCUS_REPORT_LAG_S:
             return None
-        after = _cmd_serial(f.get("after_cmd"))
-        if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
-            # Older than the last focus move, or naming a command this
-            # session never sent (c_999999999999): not a report to trust.
+        after = 0
+        if "after_cmd" in f:
+            key = f["after_cmd"]
+            if not isinstance(key, str) or not re.fullmatch(r"c_[0-9]{12}", key) or not (after := int(key[2:])):
+                return None
+        if not (s.serial if latest else s.focus_moved_serial) <= after <= s.serial:
             return None
         role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
         if not role:

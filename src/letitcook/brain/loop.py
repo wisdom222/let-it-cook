@@ -105,37 +105,14 @@ ALL_REFUSED = "Stopped because every action in the last three turns was refused"
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
 
-def moves_focus(cmd: Command) -> bool:
-    """A line after which keyboard focus may be somewhere else: the client's
-    last focus report no longer counts until a newer one arrives."""
-    v, a = cmd.verb, cmd.args
-    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
-        return True
-    if v in ("hold", "release"):
-        # Any key but a lone modifier: arrows, Escape, letters with a held
-        # Cmd (a shortcut may open a window) all may move focus.
-        return a.get("key") == "all" or a.get("key") not in MODIFIER_KEYS
-    # Every press but plain modifiers: arrows move through a list or a
-    # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
-    return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
-
-
 def keeps_app(
     cmd: Command, hit: dict | None, focus: dict | None, held: frozenset[str], clicks_keep_app: bool = False
 ) -> bool:
-    """A planned line after which keys surely still go to the same app:
-    typing text, a move or scroll onto a known element of this turn's table
-    (`hit`: the element under its point), a click or `#N` line on a text
-    input when clicks cannot move the keys (`clicks_keep_app`), or a plain
-    key (no Cmd, Control or Option) while the planned focus (`focus`) is a
-    text input. Anything else may send keys elsewhere: open, a click on a
-    button or link or on no known element, a shortcut, a held key or button,
-    and a move or scroll over no known element. In Background mode the Mac
-    client sends keys to the app last pointed at (`Executor.targetPID`), so a
-    scroll over Slack makes that Slack even while Notes stays in front. In
-    Drive with Screen capture a click is system-wide: on a part of the text
-    area another window covers, it lands on that window and brings it
-    forward, and keys follow the app in front."""
+    """Whether the editor exception for Return can survive a planned line.
+    A background move can redirect keys. Scrolling preserves the keyboard
+    recipient, but across unknown content we still require a fresh report.
+    In full-screen Drive even a click on known text can land on an overlapping app.
+    """
     v, a = cmd.verb, cmd.args
     if held & CHORD_MODIFIERS:
         return False
@@ -577,7 +554,7 @@ class Brain:
 
     def _not_run(self, cmd: Command) -> None:
         """Discard the focus and mouse hold planned for a line that did not run."""
-        if moves_focus(cmd):
+        if self._moves_focus(cmd):
             self._focus = None
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
             self._planned_held.discard("mouse")
@@ -703,6 +680,23 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
+    def _moves_focus(self, cmd: Command) -> bool:
+        """A line after which keyboard focus may be somewhere else: the client's
+        last focus report no longer counts until a newer one arrives."""
+        v, a = cmd.verb, cmd.args
+        if v == "move":
+            # Without a bound app, Background sends the next keys to the process under the move.
+            return self.cfg.background and not self.clicks_keep_app()
+        if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
+            return True
+        if v in ("hold", "release"):
+            # Any key but a lone modifier: arrows, Escape, letters with a held
+            # Cmd (a shortcut may open a window) all may move focus.
+            return a.get("key") == "all" or a.get("key") not in MODIFIER_KEYS
+        # Every press but plain modifiers: arrows move through a list or a
+        # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
+        return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
+
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
         reports from the client no longer count."""
@@ -756,7 +750,7 @@ class Brain:
                 targets = self._targets(*cmd.activation)
                 if v in ("click", "double") and len(targets) == 1:
                     hit = targets[0]  # overlapping controls cannot establish text focus
-        elif v in ("move", "scroll") and self._pointer_at:
+        elif app and v in ("move", "scroll") and self._pointer_at:
             hit = next(iter(self._targets(*self._pointer_at)), None)
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             targets = self._focused()
@@ -766,7 +760,7 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
-        if moves_focus(cmd):
+        if self._moves_focus(cmd):
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
@@ -1106,7 +1100,7 @@ class Brain:
         `_refocus`). Not readable: no target (the keyboard line is refused). The app the
         user answered in unknown: nothing to compare with, so no retarget
         (the keyboard line is refused in `_refocus`)."""
-        if not self._refocus_due or self.front_app is None or sends_keys(cmd) or not moves_focus(cmd):
+        if not self._refocus_due or self.front_app is None or sends_keys(cmd) or not self._moves_focus(cmd):
             return
         if self._answered_in is None:
             return
@@ -1271,7 +1265,7 @@ class Brain:
             if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
                 break
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
-        if moves_focus(cmd):
+        if self._moves_focus(cmd):
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)

@@ -465,8 +465,7 @@ def test_a_line_that_may_bring_another_app_forward_ends_the_exemption(monkeypatc
 @pytest.mark.parametrize(
     "script, before",
     [
-        # Review round 2: a scroll over another app's window (Slack behind
-        # Notes) makes the Mac client's Background keys go there.
+        # A move or scroll outside the known controls cannot vouch for an editor.
         ['click 20 78\nscroll 110 10 0 3\npress return\ndone "x"\n', 2],
         ['click 20 78\nscroll 110 10 0 3\ntype "hi"\npress return\ndone "x"\n', 3],
         ['click 20 78\nmove 110 10\ntype "hi"\npress return\ndone "x"\n', 3],
@@ -485,9 +484,8 @@ TWO_TURNS = ["scroll 110 10 0 3\n", 'press return\ndone "x"\n']
 
 
 def test_a_report_from_before_the_last_command_never_lends_the_exemption(monkeypatch):
-    # Review round 4 (R3-2): turn 1 scrolls over another window, turn 2
-    # presses Return. The only report is from before the scroll: it names
-    # Notes, but keys may go to the window scrolled over. Asks.
+    # Scrolling preserves the key recipient. A pre-scroll report alone
+    # still cannot establish that the editor is current on turn two.
     ran, asked = run(
         monkeypatch,
         [NOTE],
@@ -592,6 +590,68 @@ def test_a_scroll_over_the_note_itself_keeps_the_exemption(monkeypatch):
         states=[state("com.apple.Notes")],
     )
     assert asked == [] and "press return" in ran
+
+
+@pytest.mark.parametrize(
+    "target, line", [(None, "move 120 90"), ("FixtureApp", "move 120 90"), (None, "scroll 3 3 0 3")]
+)
+@pytest.mark.parametrize("key", ["press return", "press space", 'type "first last"'])
+@pytest.mark.parametrize("split", [False, True])
+def test_only_a_background_move_to_an_unbound_app_invalidates_search_focus(
+    tmp_path, monkeypatch, target, line, key, split
+):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as sim:
+            s = sim.session
+            s.target_app = target
+            sim.approve = False
+            monkeypatch.setattr("letitcook.server.session.get_decider", lambda *_: FakeDecider({"risk": 0.1}))
+            await sim.receive("client.state", **state(focus=dict(role="AXSearchField", title="Search")))
+            if split:
+                await s.brain().raw([line])
+                await s.brain().raw([key])
+            else:
+                await s.brain().raw([line, key])
+            if not target and line.startswith("move"):
+                assert sim.lines == [line]
+                assert "focused element is unknown" in sim.data("confirm.request")[0]["summary"]
+            else:
+                assert sim.lines == [line, key]
+                assert not sim.data("confirm.request")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "serial, after, expected",
+    [
+        (0, None, True),
+        (0, "", False),
+        (0, "wrong", False),
+        (0, "c_000000000000", False),
+        (0, "c_²", False),
+        (1, "c_1", False),
+        (1, "c_00000000000１", False),
+        (1, "c_000000000002", False),
+        (1, "c_000000000001", True),
+    ],
+)
+def test_only_an_issued_mac_command_can_establish_fresh_focus(tmp_path, monkeypatch, serial, after, expected):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.serial = s.focus_moved_serial = serial
+            focus = FOCUS if after is None else dict(FOCUS, after_cmd=after)
+            await sim.receive("client.state", **state("com.apple.Notes", focus))
+            b = s.brain()
+            assert bool(b.client_focus()) is expected
+            assert bool(await b.front_bundle()) is expected
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("name", ["Ask a question", "Write a post", "Message input", "Write something", "Post a reply"])
