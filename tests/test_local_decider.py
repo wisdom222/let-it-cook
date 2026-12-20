@@ -55,6 +55,20 @@ def test_screen_labels_check_each_distinct_reading_once():
     assert "submit" in readings("Ѕubmİt", risk=True)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("在Ｓafari中「搜尋」", ["在safari中「搜尋」"]),
+        ("确认_Ｓеnd", ["确认 s\u0435nd", "确认 send"]),
+        ("ѕеnd", ["ѕеnd", "send"]),
+        ("ブック", ["ブック", "フック"]),
+        ("汉字e\u0301χ", ["汉字éχ", "汉字eχ", "汉字éx", "汉字ex"]),
+    ],
+)
+def test_mixed_mac_labels_keep_all_distinct_risk_readings(text, expected):
+    assert readings(text, risk=True) == expected
+
+
 def test_risky_beats_mild():
     assert risk_level("save and send") == 4.0
 

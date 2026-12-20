@@ -117,47 +117,12 @@ _INVISIBLE = re.compile(
 # Cyrillic and Greek letters drawn like Latin ones: "Ѕеnd" (Cyrillic Ѕ, е)
 # reads as Send. Applied to a second copy only, so Russian words still match
 # as Russian.
-_LOOKALIKES = str.maketrans(
-    {
-        "а": "a",
-        "в": "b",
-        "е": "e",
-        "ё": "e",
-        "з": "3",
-        "і": "i",
-        "ї": "i",
-        "ј": "j",
-        "к": "k",
-        "м": "m",
-        "н": "h",
-        "о": "o",
-        "р": "p",
-        "с": "c",
-        "т": "t",
-        "у": "y",
-        "х": "x",
-        "ѕ": "s",
-        "ԁ": "d",
-        "ԛ": "q",
-        "ԝ": "w",
-        "һ": "h",
-        "ӏ": "l",
-        "α": "a",
-        "β": "b",
-        "ε": "e",
-        "η": "n",
-        "ι": "i",
-        "κ": "k",
-        "ν": "v",
-        "ο": "o",
-        "ρ": "p",
-        "τ": "t",
-        "υ": "u",
-        "χ": "x",
-        "ϲ": "c",
-        "ϳ": "j",
-    }
-)
+_LOOKALIKES = str.maketrans("авеёзіїјкмнорстухѕԁԛԝһӏ", "abee3iijkmhopctyxsdqwhl")
+_LOOKALIKES.update(str.maketrans("αβεηικνορτυχϲϳ", "abenikvoptuxcj"))
+
+# Normalized ASCII, common Han characters and CJK punctuation have no
+# combining marks or Greek/Cyrillic substitutions to check.
+_PLAIN_HAN = re.compile(r"[\x00-\x7f\u3001-\u301f\u3400-\u4dbf\u4e00-\u9fff]+")
 
 
 def normalize(text: str) -> str:
@@ -188,11 +153,14 @@ def readings(text: str, *, risk: bool = False) -> list[str]:
     n = normalize(text)
     if risk:
         n = n.replace("_", " ")  # send_button is two words
-    if n.isascii():
+    if n.isascii() or _PLAIN_HAN.fullmatch(n):
         return [n]
     # Only the risk check exempts marked past tense such as "pagó".
     s = strip_marks(_MARKED_SAFE.sub(" ", n) if risk else n)
-    return list(dict.fromkeys((n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES))))
+    folded = n.translate(_LOOKALIKES)
+    if s == n:
+        return [n] if folded == n else [n, folded]
+    return list(dict.fromkeys((n, s, folded, s.translate(_LOOKALIKES))))
 
 
 def risky(text: str) -> bool:

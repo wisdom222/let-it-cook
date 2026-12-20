@@ -156,14 +156,14 @@ def element_describe(el: dict) -> str:
 
 
 def element_names(el: dict) -> list[str]:
-    """Every name the element goes by, for the safety gate's name floor: all
+    """Every distinct name the element goes by, for the safety gate's name floor: all
     of title, label, placeholder, help and id (an icon button titled "🗑"
     may have id "delete-button"), and the nearest named ancestor when the
     element has no name of its own."""
     out = [v.strip() for k in NAME_KEYS if isinstance(v := el.get(k), str) and v.strip()]
     if not out and isinstance(a := el.get("ancestor"), str) and a.strip():
         out.append(a.strip())
-    return out
+    return list(dict.fromkeys(out)) if len(out) > 1 else out
 
 
 def element_dialog(el: dict) -> str:

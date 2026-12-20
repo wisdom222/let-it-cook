@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from letitcook.commands import parse_line
+from letitcook.commands import element_names, parse_line
 from letitcook.decide.fake import FakeDecider
 from letitcook.elements import parse_table
 from letitcook.providers.fake import FakeProvider
@@ -73,6 +73,24 @@ def test_buttons_never_take_the_fast_path():
         assert not v.fast and risk_calls(d) == 1
     v, _ = asyncio.run(assess("press #3", FIELD, SEARCH, SEND))
     assert v.action == "confirm"
+
+
+def test_duplicate_ax_labels_are_checked_once_and_never_hide_a_distinct_name(monkeypatch):
+    from letitcook.safety import gate
+
+    calls = []
+    risk = gate.risky
+    monkeypatch.setattr(gate, "risky", lambda name: calls.append(name) or risk(name))
+    field = el(1, "AXTextField", "搜索", label="搜索", help="搜索", placeholder="Search")
+    assert element_names(field) == ["搜索", "Search"]
+    verdict, _ = asyncio.run(assess('type #1 "Jev"', field))
+    assert verdict.fast and calls == ["搜索", "Search"]
+    # Cleaning a duplicate on receipt must still mark the field inexact.
+    verdict, _ = asyncio.run(assess('type #1 "Jev"', field | {"label": " 搜索 "}))
+    assert not verdict.fast
+    for key in ("title", "label", "placeholder", "help", "id"):
+        verdict, _ = asyncio.run(assess('type #1 "Jev"', field | {key: "Ｓеnd_button"}))
+        assert not verdict.fast and verdict.action == "confirm"
 
 
 @pytest.mark.parametrize(
@@ -274,8 +292,10 @@ def test_sensitive_names_in_every_language_take_the_normal_path(name):
 )
 def test_ordinary_names_still_take_the_fast_path(name):
     assert fast_name_ok(name)
-    v, calls = element_verdict(el(3, "AXSearchField", name), 'type #3 "x"')
+    field = el(3, "AXSearchField", name)
+    v, calls = element_verdict(field, 'type #3 "x"')
     assert v.fast and calls == 0
+    assert not SafetyGate.floor(parse_line('type #3 "x"', elements={3: field}))
 
 
 @pytest.mark.parametrize(
