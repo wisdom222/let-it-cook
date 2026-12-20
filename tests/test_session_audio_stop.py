@@ -68,6 +68,26 @@ def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch,
     asyncio.run(asyncio.wait_for(run(), 3))
 
 
+@pytest.mark.parametrize("size", [0, 2, 6, False, "4", 4.0, None, -1])
+def test_inconsistent_audio_size_cannot_start_a_transcription(size):
+    from unittest.mock import AsyncMock
+
+    async def run():
+        session = Session(Config(stt="fake", stt_early="off"))
+        session.emit = AsyncMock()
+        session.listen = AsyncMock()
+        try:
+            await session.receive(HEADER.pack(2, 0, 77) + b"tail")
+            await session.receive(json.dumps(dict(type="input.audio.end", data=dict(audio_bytes=size))))
+            session.listen.assert_not_called()
+            session.emit.assert_awaited_once_with("error", code="audio", message="Audio cut out. Please repeat.")
+            assert not session.audio
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
 def test_cancel_audio_discards_only_the_unfinished_recording(monkeypatch):
     async def run():
         heard = []
@@ -91,9 +111,9 @@ def test_cancel_audio_discards_only_the_unfinished_recording(monkeypatch):
             await session.receive(cancel)
             assert cancelled == [True] and session.early is None
             assert not session.audio and not sent and not heard
-            session.audio_overflow = True
+            session.drop_audio("overflow")
             await session.receive(cancel)
-            assert not session.audio_overflow
+            assert not session.audio_issue
             fresh = b"\x23\x45" * 960
             await session.receive(HEADER.pack(2, 0.4, 2) + fresh)
             await session.receive(json.dumps({"type": "input.audio.end", "data": {}}))

@@ -621,7 +621,7 @@ final class AppState: ObservableObject {
             discardMemoryCard()
             discardQuote()
             if listening { abortMicrophone() }
-            _ = audioTake?.drain()
+            _ = audioTake?.drain(at: audioClock())
         }
     }
     let mic: any MicrophoneStreaming
@@ -1156,7 +1156,10 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { l in
             guard let self = current() else { return }
-            if l.on && self.live { _ = self.audioTake?.drain(startingLive: true) }
+            if l.on && self.live {
+                self.mic.discardBufferedAudio()
+                _ = self.audioTake?.drain(at: self.audioClock(), startingLive: true)
+            }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
@@ -1395,10 +1398,10 @@ final class AppState: ObservableObject {
 
     func stopListening(cancel: Bool = false) {
         guard listening, !live else { return }
-        let complete = closeMicrophone(submit: !cancel)
+        let bytes = closeMicrophone(submit: !cancel)
         listening = false
-        if complete {
-            session?.endAudio()
+        if let bytes {
+            session?.endAudio(bytes: bytes)
             if status == .connected && overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
         } else {
             session?.cancelAudio()

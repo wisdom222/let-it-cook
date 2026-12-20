@@ -156,6 +156,24 @@ swiftc -O -whole-module-optimization app/Sources/LetItCookClient/Audio.swift app
 .scratch/bench-audio
 ```
 
+### Interrupted recordings
+
+An offline Drive test joined “Do not” or “不要” to a request to open Notes, Calendar or Calculator. Four Mac voices at 155 and 215 words per minute gave 24 pairs, each tested twice. Each version received the same audio over a local WebSocket with warm SenseVoice Small, early recognition off and simulated acknowledgements. We supplied the same recognizer to Freefall. No planner key, actual app launch or real microphone was involved.
+
+| Requests | [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) | Let it Cook 8392122 | With continuity checks |
+|---|---:|---:|---:|
+| Correct direct commands on 48 positive requests | 24 | 48 | 48 |
+| Direct commands on 48 intact negations | 0 | 0 | 0 |
+| Direct commands on 144 broken recordings | 48 | 96 | 0 |
+| Broken recordings sent for recognition | 144 | 144 | 0 |
+| Release to rejection on broken input, median / p95 | — | — | 0.42 / 0.84 ms |
+
+The faults were an odd byte after the negation, a missing prefix with a length mismatch, and a missing 40 ms packet. Freefall routed all 24 positive Mandarin trials to the unavailable planner. In Let it Cook, one intact “不要打开日历” transcribed as “不要大开日历” on both repetitions and also reached that boundary. These are fault injections. They cannot estimate how often a microphone or connection fails.
+
+With the Swift app and local service connected, 800 injected transport faults ended with a repeat prompt, 400 client cancellations or capture problems stopped locally, and only 200 intact recordings reached a test recognizer. The client released every retry. In 210 separate Live transitions, a tone before acknowledgement appeared in 209 silent continuations before the fix and none afterwards.
+
+Across 8,100 generated buffers at nine rates, all 11,340 packets and meter readings matched 8392122 byte for byte. Including sample-clock checks in the stereo test above raised median processing time from 2.34 to 2.46 ms per 27.3 seconds of audio. The change added 55 runtime lines.
+
 ### Audio conversion
 
 The Mac sends 24 kHz PCM16 to the local recognizer, which expects 16 kHz floats. A fixed 3-to-2 conversion avoids building two time axes and interpolating in double precision. On the same bundled interpreter, old and new buffers matched byte for byte for 1,211 input lengths at seven rates, including clipped samples, odd byte counts and partial triples. Repeating the 160-clip SenseVoice set with both language settings gave the same text and intent scores.

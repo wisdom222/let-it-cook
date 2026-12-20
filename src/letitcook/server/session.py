@@ -304,8 +304,8 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
-        # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
-        self.audio_overflow = False
+        self.audio_issue = None
+        self.next_audio_seq = None
         self.job = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
@@ -551,31 +551,35 @@ class Session:
 
     def media(self, msg) -> str | None:
         """Accept one media packet or return a reason to end Live."""
-        kind, ts, seq = HEADER.unpack_from(msg)
-        if not math.isfinite(ts) or ts < 0:
-            raise ValueError("invalid timestamp")
+        if len(msg) >= HEADER.size:
+            kind, ts, seq = HEADER.unpack_from(msg)
+        else:
+            # A truncated packet can still identify a broken recording.
+            kind, ts, seq = (msg[0] if msg else 0), -1, 0
+        valid = math.isfinite(ts) and ts >= 0
         payload = msg[HEADER.size :]
         # The bundled app marks Live PCM separately. Never let a late packet from a
         # disconnected provider enter push-to-talk or its early recognizer.
         if kind == 4 or (kind == 2 and (self.live is not None or self._opening)):
-            if self.live is not None and not self.live.feed_audio(payload):
+            if self.live is not None and (not valid or not self.live.feed_audio(payload, seq if kind == 4 else None)):
                 return "Live audio cut out. Please restart Live."
             return
         if kind == 2:
-            if len(payload) % 2:
-                self.drop_audio()
-                raise ValueError("invalid PCM16")
-            if self.cfg.ptt_disabled or self.audio_overflow:
-                return  # past the cap: dropped until input.audio.end, which says so
-            if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
-                # Not an invalid event: the user just talked long. Nothing of
-                # this recording is transcribed or sent anywhere.
-                self.drop_audio()
-                self.audio_overflow = True
+            if self.cfg.ptt_disabled or self.audio_issue:
                 return
+            gap = self.next_audio_seq is not None and seq != self.next_audio_seq
+            if not valid or not payload or len(payload) % 2 or gap:
+                self.drop_audio("incomplete")
+                raise ValueError("invalid audio packet")
+            if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
+                self.drop_audio("overflow")
+                return
+            self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
             self.audio.extend(payload)
             self.feed_early(payload)
             return
+        if not valid:
+            raise ValueError("invalid timestamp")
         prev = self.ring.newest()
         if kind != 1 or (prev and seq <= prev.seq and (self.frames_held or self.ring.current(prev))):
             raise ValueError("invalid frame kind or sequence")
@@ -621,8 +625,10 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    def drop_audio(self):
-        """Discard the push to talk recording so far, and its early transcription."""
+    def drop_audio(self, issue=None):
+        """An incomplete take stays rejected through release. Never act on a suffix."""
+        self.audio_issue = issue
+        self.next_audio_seq = None
         self.audio.clear()
         if self.early is not None:
             self.early.cancel()
@@ -890,30 +896,33 @@ class Session:
                     self.resolve(("point", d["query_id"]), d)
             case "input.audio.cancel":
                 self.drop_audio()
-                self.audio_overflow = False
             case "input.audio.end":
                 request_id = event.get("id")
                 busy = self.transcription and not self.transcription.done()
-                overflow, self.audio_overflow = self.audio_overflow, False
-                if self.audio and not (self.cfg.ptt_disabled or busy or overflow):
+                size = d.get("audio_bytes", len(self.audio))
+                incomplete = type(size) is not int or size != len(self.audio)
+                issue = self.audio_issue
+                if self.audio and not (self.cfg.ptt_disabled or busy or issue or incomplete):
                     # Keep the point and the recording bound to this utterance.
                     early, self.early = self.early, None
                     self.transcription = asyncio.create_task(
                         self.listen(bytes(self.audio), early, _point(d.get("pointer")), request_id)
                     )
-                    self.audio.clear()
+                    self.drop_audio()
                     return
                 self.drop_audio()  # never prepend a rejected take to the next one
                 if self.mac_retry(request_id):
                     await self.emit("speech.local", request_id=request_id, retry=False)
                 if self.cfg.ptt_disabled:
                     await self.audio_error(SpeechOff.hint, SpeechOff.reason)
-                elif overflow:
+                elif issue == "overflow":
                     await self.audio_error(
                         f"Over {MAX_TALK_S} s. Say it in parts.",
                         f"That push to talk ran past {MAX_TALK_S} s, the most Let it Cook transcribes at a "
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
+                elif issue or incomplete:
+                    await self.audio_error("Audio cut out. Please repeat.", "Incomplete push to talk recording")
                 elif busy:
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                 else:
@@ -2101,7 +2110,6 @@ class Session:
                 self._opening = None
         self.live = agent
         self.drop_audio()
-        self.audio_overflow = False
         await self._live_state(True, backend.name, fps=backend.max_fps, audio_rate=24000, audio_kind=4)
         if self.live is agent and not self.turn_busy():
             with suppress(ConnectionClosed):
@@ -2255,7 +2263,6 @@ class Session:
             cancelled = []
             tools = []
             self.drop_audio()
-            self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).

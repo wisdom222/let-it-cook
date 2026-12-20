@@ -256,6 +256,7 @@ class LiveAgent:
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=500)
         self.audio_bytes = 0
+        self.next_audio_seq = None
         self.act_lock = asyncio.Lock()
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
@@ -320,13 +321,16 @@ class LiveAgent:
             t.cancel()
         return cancelled
 
-    def feed_audio(self, pcm: bytes) -> bool:
+    def feed_audio(self, pcm: bytes, seq: int | None = None) -> bool:
         """Bound pending 24 kHz PCM16 to two seconds, including the send in flight."""
-        if len(pcm) % 2 or self.audio_q.full() or self.audio_bytes + len(pcm) > 2 * 24000 * 2:
+        if self.next_audio_seq is not None and seq != self.next_audio_seq:
             return False
-        if pcm:
-            self.audio_q.put_nowait(pcm)
-            self.audio_bytes += len(pcm)
+        if not pcm or len(pcm) % 2 or self.audio_q.full() or self.audio_bytes + len(pcm) > 2 * 24000 * 2:
+            return False
+        if seq is not None:  # older clients send unnumbered kind 2 audio
+            self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
+        self.audio_q.put_nowait(pcm)
+        self.audio_bytes += len(pcm)
         return True
 
     # ------------------------------------------------------------------- pumps

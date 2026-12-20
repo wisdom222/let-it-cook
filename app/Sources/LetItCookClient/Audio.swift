@@ -22,16 +22,22 @@ public final class PCMConverter {
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
+        resample(buffer) ?? []
+    }
+
+    /// A short buffer can prime the resampler without producing samples. Only nil signals lost audio.
+    fileprivate func resample(_ buffer: AVAudioPCMBuffer) -> [Int16]? {
+        guard buffer.format == converter.inputFormat else { return nil }
         let ratio = Self.outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
         if output?.frameCapacity != capacity {
             output = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity)
         }
-        guard let out = output else { return [] }
+        guard let out = output else { return nil }
         out.frameLength = 0
         var fed = false
         var err: NSError?
-        converter.convert(to: out, error: &err) { _, status in
+        let result = converter.convert(to: out, error: &err) { _, status in
             if fed {
                 status.pointee = .noDataNow
                 return nil
@@ -40,7 +46,7 @@ public final class PCMConverter {
             status.pointee = .haveData
             return buffer
         }
-        guard err == nil, let p = out.int16ChannelData else { return [] }
+        guard result != .error, err == nil, let p = out.int16ChannelData else { return nil }
         return Array(UnsafeBufferPointer(start: p[0], count: Int(out.frameLength)))
     }
 }
@@ -136,10 +142,12 @@ public final class MicrophonePermission: ObservableObject {
 }
 
 public protocol MicrophoneStreaming: AnyObject {
+    /// PCM16, or an empty packet when part of the recording was lost.
     var onChunk: ((Data) -> Void)? { get set }
     var onLevel: ((Double) -> Void)? { get set }
     var deviceID: UInt32? { get set }
     func start() throws
+    func discardBufferedAudio()
     func stop()
 }
 
@@ -149,6 +157,8 @@ public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     private let tapLock = NSLock()
     private var tapID: UUID?
+    private var nextSample: AVAudioFramePosition?
+    private var liveStart: UInt64 = 0
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -191,8 +201,8 @@ public final class MicStreamer: MicrophoneStreaming {
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         guard Self.usable(fmt), let converter = PCMConverter(from: fmt) else { throw CocoaError(.featureUnsupported) }
         let id = beginTap(converter)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
-            self?.accept(buf, from: id)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, time in
+            self?.accept(buf, from: id, at: time)
         }
         do {
             try engine.start()
@@ -229,14 +239,35 @@ public final class MicStreamer: MicrophoneStreaming {
         tapLock.withLock {
             let id = UUID()
             tapID = id
+            liveStart = 0
+            nextSample = nil
             self.converter = converter
             chunker = PCMChunker()
             return id
         }
     }
 
-    func accept(_ buffer: AVAudioPCMBuffer, from id: UUID) {
-        tapLock.withLock { if tapID == id { handle(buffer) } }
+    /// Live's acknowledgement is a new audio boundary, including partial packets.
+    public func discardBufferedAudio() {
+        tapLock.withLock {
+            liveStart = mach_absolute_time()
+            nextSample = nil
+            converter?.converter.reset()
+            chunker = PCMChunker()
+        }
+    }
+
+    func accept(_ buffer: AVAudioPCMBuffer, from id: UUID, at time: AVAudioTime? = nil) {
+        tapLock.withLock {
+            guard tapID == id else { return }
+            if let time, time.isHostTimeValid, time.hostTime < liveStart { return }
+            if let time, time.isSampleTimeValid, time.sampleRate == buffer.format.sampleRate {
+                let expected = nextSample
+                nextSample = time.sampleTime &+ Int64(buffer.frameLength)
+                if let expected, time.sampleTime != expected { onChunk?(Data()); return }
+            } else { nextSample = nil }
+            handle(buffer)
+        }
     }
 
     func finishTap() -> Data? {
@@ -250,7 +281,8 @@ public final class MicStreamer: MicrophoneStreaming {
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        guard let samples = converter?.resample(buf) else { onChunk?(Data()); return }
+        guard !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
     }

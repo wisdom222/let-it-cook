@@ -73,6 +73,8 @@ Private capture reuses the window rectangles from masking to notice a move befor
 
 ## Short speech on a Mac
 
+The Mac checks the microphone sample clock when available and counts all PCM bytes through release. A broken conversion, missing packet or count mismatch discards the entire request, including any early transcript. This keeps a surviving “open Notes” from replacing “do not open Notes”. A retry cannot recover missing words. Early cloud recognition, if explicitly enabled, may already have received a prefix. Live clears its resampler and partial packet at the first connection acknowledgement and stops on a detected gap. [Wire rules](../protocol/README.md)
+
 In the standalone CLI, a dry run can start from a partial transcript. Real input waits for the end of the utterance and a decision about the whole request. The CLI can still transcribe during a pause. A complete stop phrase interrupts the running task locally as soon as it is recognized, including while the planner is silent. Speech recognition can miss words. Esc twice remains available in a live run.
 
 [Local speech](../src/letitcook/audio/local_speech.py) reuses the bundled ONNX Runtime, NumPy and filter bank front end. The optional [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) model by Alibaba (iic, FunAudioLLM) uses the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). The k2-fsa conversion is pinned to one revision. Both files are checked by SHA-256 during installation. No speech weights ship in the app.

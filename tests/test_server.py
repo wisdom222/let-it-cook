@@ -709,6 +709,49 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"\x02",
+        HEADER.pack(2, float("nan"), 9) + b"ab",
+        HEADER.pack(2, -1, 9) + b"ab",
+        HEADER.pack(2, 0, 9),
+        HEADER.pack(2, 0, 9) + b"x",
+        HEADER.pack(2, 0, 8) + b"ab",  # repeated
+        HEADER.pack(2, 0, 10) + b"ab",  # missing
+    ],
+)
+def test_bad_audio_discards_the_entire_take_including_the_tail(monkeypatch, bad):
+    """Losing 'do not' must never deliver the remaining 'open Notes'."""
+    from unittest.mock import AsyncMock, Mock
+
+    async def run():
+        async with client(capabilities=["speech.local"]) as (ws, s):
+            accepted = asyncio.Event()
+            listen, early = AsyncMock(side_effect=lambda *_: accepted.set()), Mock()
+            monkeypatch.setattr(s, "listen", listen)
+            s.early = early
+            await ws.send(HEADER.pack(2, 0, 8) + b"no")
+            await ws.send(bad)
+            await until(ws, "error", code="bad_event")
+            early.cancel.assert_called_once()
+            await ws.send(HEADER.pack(2, 0, 10) + b"open Notes")
+            await ws.send(json.dumps(dict(type="input.audio.end", id="broken", data={})))
+            await until(ws, "speech.local", request_id="broken", retry=False)
+            assert (await until(ws, "error", code="audio"))["message"] == "Audio cut out. Please repeat."
+            listen.assert_not_called()
+            assert s.early is None and not s.audio and not s.pending
+            await ws.send(HEADER.pack(2, 0, 0xFFFFFFFF) + b"ok")
+            await ws.send(HEADER.pack(1, 0, 18) + b"bad JPEG")
+            await until(ws, "error", code="bad_event")
+            await ws.send(HEADER.pack(2, 0, 0) + b"ay")
+            await send(ws, "input.audio.end", audio_bytes=4)
+            await asyncio.wait_for(accepted.wait(), 1)
+            listen.assert_awaited_once_with(b"okay", None, None, None)
+
+    asyncio.run(run())
+
+
 def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     """Past 120 s (DeepSeek's cap, and the most the brain keeps) push to talk
     used to answer every extra chunk with "Invalid event or busy session".
@@ -731,7 +774,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
             message = (await until(ws, "error", code="audio"))["message"]
             assert message == "Over 120 s. Say it in parts."  # the detail is in brain.log
             # The next push to talk works again.
-            assert not s.audio_overflow and not s.audio
+            assert not s.audio_issue and not s.audio
 
     asyncio.run(run())
     assert sent == []

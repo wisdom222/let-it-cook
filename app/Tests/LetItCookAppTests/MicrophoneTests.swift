@@ -13,6 +13,7 @@ import Testing
         var accessError: MicStreamer.AccessError?
         var now = 1.0
         var stops = 0
+        var resets = 0
         var events = [String]()
         var tail: Data?
         func start() throws {
@@ -20,6 +21,7 @@ import Testing
             if fails { throw CocoaError(.featureUnsupported) }
         }
         func stop() { stops += 1; if let tail { onChunk?(tail) } }
+        func discardBufferedAudio() { resets += 1 }
         func emit(_ data: Data = Data(repeating: 0, count: 1920)) { onChunk?(data) }
     }
 
@@ -109,6 +111,11 @@ import Testing
 
     @Test func latePacketsAndAFinalTailAreOrderedBeforeSubmit() async {
         defer { session.close() }
+        var sizes = [JSONValue]()
+        session.connection.sentTap = { [mic] in
+            mic.events.append($0.type)
+            if let size = $0.data["audio_bytes"] { sizes.append(size) }
+        }
         state.startListening()
         let previous = mic.onChunk
         mic.tail = Data([0, 0])
@@ -124,6 +131,24 @@ import Testing
         #expect(state.audioSeq == 3)
         state.stopListening()
         #expect(state.audioSeq == 4 && mic.stops == 2)
+        #expect(sizes == [1922, 1922])
+    }
+
+    @Test(arguments: [Data(), Data([1])], [false, true])
+    func damagedPacketsInvalidateOnlyTheirRecording(_ bad: Data, _ atRelease: Bool) async {
+        defer { session.close() }
+        state.startListening()
+        mic.emit()
+        await drain()
+        if atRelease { mic.tail = bad } else { mic.emit(bad); mic.emit() }
+        state.stopListening()
+        #expect(mic.events == ["input.audio.cancel"] && state.audioSeq == 1)
+        #expect(state.overlay.model.labelText == AppState.talkMicStopped)
+        mic.tail = nil
+        state.startListening()
+        mic.emit()
+        state.stopListening()
+        #expect(mic.events == ["input.audio.cancel", "input.audio.end"] && state.audioSeq == 2)
     }
 
     @Test func silentPCMCountsAndAnInterruptedRecordingIsDiscardedEvenAfterRecovery() async {
@@ -183,23 +208,28 @@ import Testing
         #expect(session.microphoneKind == .pcm16)
         let payload: JSONValue = tagged ? ["on": true, "audio_kind": 4] : ["on": true]
         session.handle(Envelope(type: EventType.liveState, ts: 1, data: payload))
+        #expect(mic.resets == 1)
         #expect(session.microphoneKind == (tagged ? .livePCM16 : .pcm16))
         await drain()
         #expect(state.audioSeq == 0)
         mic.emit()
+        session.handle(Envelope(type: EventType.liveState, ts: 2, data: payload))
         await drain()
-        #expect(state.audioSeq == 1)
+        #expect(state.audioSeq == 1 && mic.resets == 1)
         state.endLive(notify: true)
         #expect(state.audioTake == nil && session.microphoneKind == .pcm16)
     }
 
-    @Test(arguments: [false, true])
-    func lostLiveAudioEndsTheStreamBeforeResuming(_ stalled: Bool) async {
+    @Test(arguments: ["stall", "invalid", "overflow"])
+    func lostLiveAudioEndsTheStreamBeforeResuming(_ issue: String) async {
         defer { session.close() }
         state.setLive(true)
         session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true, "audio_kind": 4]))
-        if stalled { mic.now += MicrophoneTake.warning }
-        for _ in 0..<(stalled ? 1 : 51) { mic.emit() }
+        switch issue {
+        case "stall": mic.now += MicrophoneTake.warning; mic.emit()
+        case "invalid": mic.emit(Data())
+        default: for _ in 0..<51 { mic.emit() }
+        }
         await drain()
         #expect(!state.live && state.audioTake == nil && state.audioSeq == 0)
         #expect(mic.events == ["live.start", "live.stop"] && mic.stops == 1)

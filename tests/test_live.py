@@ -545,7 +545,9 @@ def test_live_start_keeps_a_command_started_during_connect(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("failure", ["backlog", "packets", "invalid", "audio", "frames", "events", "eof"])
+@pytest.mark.parametrize(
+    "failure", ["backlog", "packets", "invalid", "short", "empty", "gap", "repeat", "audio", "frames", "events", "eof"]
+)
 def test_lost_live_media_stops_all_streams_and_allows_restart(failure):
     async def run():
         s, _ = local_session()
@@ -559,20 +561,29 @@ def test_lost_live_media_stops_all_streams_and_allows_restart(failure):
             if failure == "events":
                 raise broken
 
-        async def feed(pcm):
-            await s.receive(HEADER.pack(4, 0, 1) + pcm)
+        async def feed(pcm, seq=1):
+            await s.receive(HEADER.pack(4, 0, seq) + pcm)
 
         try:
             if failure == "backlog":
                 await feed(silence(2))
                 assert s.live is agent
-                await feed(silence(0.04))
+                await feed(silence(0.04), 2)
             elif failure == "packets":
                 agent.audio_q = asyncio.Queue(maxsize=1)
                 await feed(b"ab")
-                await feed(b"cd")
+                await feed(b"cd", 2)
             elif failure == "invalid":
                 await feed(b"a")
+            elif failure == "short":
+                await s.receive(b"\x04")
+            elif failure == "empty":
+                await feed(b"")
+            elif failure in ("gap", "repeat"):
+                await feed(b"ab", 0xFFFFFFFF)
+                await feed(b"cd", 0)
+                assert s.live is agent
+                await feed(b"ef", 2 if failure == "gap" else 0)
             elif failure == "audio":
                 agent.backend.send_audio = AsyncMock(side_effect=broken)
                 await feed(tone(0.04))
@@ -588,6 +599,8 @@ def test_lost_live_media_stops_all_streams_and_allows_restart(failure):
             assert "private provider detail" not in str(states)
             await s.live_start()
             assert s.live is not None and s.live is not agent
+            await feed(b"ok", 99)
+            assert s.live is not None
         finally:
             await s.close()
 

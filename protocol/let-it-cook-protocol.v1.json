@@ -16,9 +16,9 @@
     "byte_order": "header big endian, PCM16 samples little endian",
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
-      "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
+      "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "Nonempty PCM16 24 kHz mono. Consecutive uint32 seq within one push to talk, including wraparound."},
       "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
-      "4": {"name": "live_audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono. Use after live.state advertises audio_kind 4. Dropped outside Live."}
+      "4": {"name": "live_audio_in", "direction": "client-to-brain", "payload": "Nonempty PCM16 24 kHz mono, consecutive uint32 seq within one stream. Use after live.state advertises audio_kind 4. Dropped outside Live."}
     },
     "frame_meta_event": "media.frame.meta"
   },
@@ -129,8 +129,11 @@
     "AudioEnd": {
       "x-events": ["input.audio.end"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false,
-      "properties": {"pointer": {"$ref": "#/$defs/ClientState/properties/pointer"}},
-      "examples": [{}, {"pointer": {"x": -12.5, "y": 171}}]
+      "properties": {
+        "pointer": {"$ref": "#/$defs/ClientState/properties/pointer"},
+        "audio_bytes": {"type": "integer", "minimum": 0, "multipleOf": 2, "description": "Total PCM bytes captured for this take, including the final partial chunk, excluding headers."}
+      },
+      "examples": [{}, {"audio_bytes": 0}, {"audio_bytes": 1922, "pointer": {"x": -12.5, "y": 171}}]
     },
     "PointCheck": {
       "x-events": ["point.check"], "x-direction": "brain-to-client", "x-swift": "PointCheck",

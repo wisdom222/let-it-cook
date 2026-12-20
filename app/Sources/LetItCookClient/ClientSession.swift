@@ -888,15 +888,19 @@ public final class ClientSession {
         }
     }
 
-    public func endAudio() {
+    public func endAudio(bytes: Int? = nil) {
+        struct AudioEnd: Encodable {
+            let audio_bytes: Int?
+            var pointer: ClientState.Point?
+        }
         if capturer != nil { publishState() }
         let id = Envelope.newID()
-        var data = [String: ClientState.Point]()
+        var data = AudioEnd(audio_bytes: bytes)
         if let pin, pin.mapping == latest, framesHeld == nil, canPoint(to: pin.owner),
            executor.targetAlive(pin.owner), windowAt(pin.point) == pin.window {
-            data["pointer"] = ClientState.Point(x: pin.point.x, y: pin.point.y)
+            data.pointer = ClientState.Point(x: pin.point.x, y: pin.point.y)
         }
-        let accepted = centerScroll || !data.isEmpty, saved = pin
+        let accepted = centerScroll || data.pointer != nil, saved = pin
         clearPendingInput()
         if accepted {
             let seq = history.latest.flatMap { (0...1.5).contains(clock.now() - $0.ts) ? $0.seq : nil } ?? 0
@@ -1427,7 +1431,7 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 if let id = l.request_id, id != liveRequest { return }
-                if l.on && stopped { return }
+                if l.on && (stopped || live != nil) { return }  // never reset the microphone mid-stream
                 if !l.on { liveRequest = nil }
                 live = l.on ? l : nil
                 if !l.on { resetLiveCaption() }

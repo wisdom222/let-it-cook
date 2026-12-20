@@ -347,7 +347,8 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
     asyncio.run(run())
 
 
-def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
+@pytest.mark.parametrize("reason", ["escape", "gap", "missing_tail"])
+def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch, reason):
     stt = CountingSTT(text="delete everything")
     monkeypatch.setattr("letitcook.server.session.make_stt", lambda *a, **kw: stt)
 
@@ -359,11 +360,22 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
                 for i in range(0, len(chunk), 960):
                     await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
                     seq += 1
-            await asyncio.sleep(0.1)
-            await s.stop()  # Esc while the keys are held: the recording is dropped
-            assert s.early is None and not s.audio
-            await send(ws, "input.audio.end")
-            assert (await until(ws, "error"))["code"] == "audio_empty"
-            assert not s.tasks.list()
+            async with asyncio.timeout(1):
+                while len(s.audio) < 2 * RATE:
+                    await asyncio.sleep(0)
+                assert await s.early._task == "delete everything"
+            data = {}
+            if reason == "escape":
+                await s.stop()
+            elif reason == "gap":
+                await ws.send(HEADER.pack(2, 0, seq + 1) + quiet(20))
+                await until(ws, "error", code="bad_event")
+                await ws.send(HEADER.pack(2, 0, seq + 2) + voiced(200))
+            else:
+                data["audio_bytes"] = len(s.audio) + 2
+            await send(ws, "input.audio.end", **data)
+            assert (await until(ws, "error"))["code"] == ("audio_empty" if reason == "escape" else "audio")
+            assert s.early is None and not s.audio and not s.tasks.list()
+            assert len(stt.calls) == 1
 
     asyncio.run(run())

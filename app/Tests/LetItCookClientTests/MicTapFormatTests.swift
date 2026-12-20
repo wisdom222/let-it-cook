@@ -67,6 +67,45 @@ import Testing
         #expect(mic.finishTap() != nil)
     }
 
+    @Test(arguments: [24_000.0, 44_100.0, 48_000.0])
+    func liveStartDropsBufferedSamplesAndDelayedCallbacks(_ hz: Double) throws {
+        let mic = MicStreamer(), fmt = try format(hz, 1)
+        let input = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 2400))
+        let channel = try #require(input.floatChannelData?[0])
+        let id = mic.beginTap(try #require(PCMConverter(from: fmt)))
+        var packets = [Data]()
+        mic.onChunk = { packets.append($0) }
+        channel.update(repeating: 0.5, count: 2400)
+        input.frameLength = 700
+        mic.accept(input, from: id)
+        mic.discardBufferedAudio()
+        input.frameLength = 2400
+        mic.accept(input, from: id, at: AVAudioTime(hostTime: 1))
+        channel.update(repeating: 0, count: 2400)
+        mic.accept(input, from: id, at: AVAudioTime(hostTime: mach_absolute_time()))
+        if let tail = mic.finishTap() { packets.append(tail) }
+        #expect(!packets.isEmpty && packets.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0 == 0 } })
+    }
+
+    @Test(arguments: [0, 1, -1, 1024])
+    func discontinuousHardwareSamplesReportAGap(_ jump: Int64) throws {
+        let mic = MicStreamer(), fmt = try format(48_000, 1)
+        let input = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 1024))
+        let id = mic.beginTap(try #require(PCMConverter(from: fmt)))
+        var gaps = 0
+        mic.onChunk = { if $0.isEmpty { gaps += 1 } }
+        var start: Int64 = 80_000
+        for length: UInt32 in [1, 511, 1024, 960] {
+            input.frameLength = length
+            mic.accept(input, from: id, at: AVAudioTime(sampleTime: start, atRate: 48_000))
+            start += Int64(length)
+        }
+        #expect(gaps == 0)
+        mic.accept(input, from: id, at: AVAudioTime(sampleTime: start + jump, atRate: 48_000))
+        #expect(gaps == (jump == 0 ? 0 : 1))
+        _ = mic.finishTap()
+    }
+
     @Test func theTapUsesTheInputHardwareFormat() throws {
         let hardware = try format(48_000, 1)
         let node = try format(44_100, 1)  // the output device's rate

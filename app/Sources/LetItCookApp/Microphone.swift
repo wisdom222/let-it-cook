@@ -8,6 +8,7 @@ final class MicrophoneTake {
     private var packets = [Data]()
     private var level = 0.0
     private var last: TimeInterval
+    private var bytes = 0
     private var gap = false
     var warned = false  // main only
     static let warning: TimeInterval = 2
@@ -19,28 +20,31 @@ final class MicrophoneTake {
 
     /// A quiet microphone still supplies PCM. Wake main once per batch.
     func receive(_ data: Data, at now: TimeInterval) -> Bool {
-        guard !data.isEmpty, data.count.isMultiple(of: 2) else { return false }
-        return lock.withLock {
+        lock.withLock {
+            guard !data.isEmpty, data.count.isMultiple(of: 2) else {
+                defer { gap = true }
+                return !gap && packets.isEmpty
+            }
             if now - last >= Self.warning { gap = true }
             guard now - last < Self.timeout else { return false }
             last = now
             // Bound the queue to two seconds of 40 ms packets.
             guard packets.count < 50 else { gap = true; return false }
+            bytes += data.count
             packets.append(data)
             return packets.count == 1
         }
     }
 
-    func drain(startingLive: Bool = false) -> (packets: [Data], level: Double) {
+    func drain(at now: TimeInterval, startingLive: Bool = false) -> (packets: [Data], level: Double, bytes: Int?) {
         lock.withLock {
-            if startingLive { gap = false }  // pre-acknowledgement audio is discarded
+            if startingLive { gap = false; bytes = 0 }  // discard pre-acknowledgement audio
             defer { packets = [] }
-            return (packets, level)
+            return (packets, level, gap || now - last >= Self.warning ? nil : bytes)
         }
     }
 
     func age(at now: TimeInterval) -> TimeInterval { lock.withLock { now - last } }
-    func incomplete(at now: TimeInterval) -> Bool { lock.withLock { gap || now - last >= Self.warning } }
 }
 
 extension AppState {
@@ -88,36 +92,37 @@ extension AppState {
         return true
     }
 
-    private func deliver(_ take: MicrophoneTake) {
-        let batch = take.drain()
-        guard !batch.packets.isEmpty else { return }
-        overlay.model.setMicLevel(batch.level)
-        if take.warned { checkMicrophoneAudio() }
-        guard let session, status == .connected, listening || (live && session.live != nil) else { return }
-        if take.incomplete(at: audioClock()) {
+    @discardableResult
+    private func deliver(_ take: MicrophoneTake) -> Int? {
+        let batch = take.drain(at: audioClock())
+        if !batch.packets.isEmpty {
+            overlay.model.setMicLevel(batch.level)
+            if take.warned { checkMicrophoneAudio() }
+        }
+        guard let session, status == .connected, listening || (live && session.live != nil) else { return nil }
+        guard let bytes = batch.bytes else {
             if live { stopBrokenLiveAudio() }
-            return
+            return nil
         }
         for data in batch.packets {
             audioSeq &+= 1
             session.sendAudio(data, seq: audioSeq)
         }
+        return bytes
     }
 
     /// A cancelled take drops its tail and any callbacks waiting for main.
     @discardableResult
-    func closeMicrophone(submit: Bool = false) -> Bool {
+    func closeMicrophone(submit: Bool = false) -> Int? {
         audioTimer?.invalidate()
         audioTimer = nil
-        guard let take = audioTake else { return false }
+        guard let take = audioTake else { return nil }
         audioTake = nil
         mic.stop()
         mic.onLevel = nil
         mic.onChunk = nil
-        let complete = submit && !take.incomplete(at: audioClock())
-        if complete { deliver(take) }
-        overlay.model.setMicLevel(0)
-        return complete
+        defer { overlay.model.setMicLevel(0) }
+        return submit ? deliver(take) : nil
     }
 
     private func stopBrokenLiveAudio() {
