@@ -48,6 +48,8 @@ In **Background**, scrolling a window leaves the keyboard target alone. For “R
 
 To interrupt a task by voice, try “Stop now”, “停止” or “请停一下”. Speech recognition can miss a short command. **Press Esc twice** for a direct stop. A spoken stop in Live pauses screen sharing and keeps the microphone connected until you end Live.
 
+When your Mac locks, sleeps, starts the screen saver or switches users, the app disconnects and turns off the microphone. It drops pending requests and confirmations. After you return, reconnect or start a new request. Live stays off until you turn it on again.
+
 For a spoken two-step search like “Type Maple into the search field, then press the Search button”, check the spelling in the confirmation before choosing **Now**. In Private mode with the built-in service, choose **Edit…** to fix the term, then **Review**. Check the new spelling before choosing **Now**. If editing is unavailable, cancel and type the command. This check is on by default in Background and Drive with the Safety toggle enabled. It covers the supported English and Chinese forms, including short unquoted Chinese words. Other phrasings and Live can still go to the planner without a spelling check.
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.

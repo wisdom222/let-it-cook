@@ -49,6 +49,7 @@ extension AppState {
     static let talkMicStopped = "Audio cut out. Please repeat."
 
     func openMicrophone() -> Bool {
+        guard desktop?.check() != false else { return false }
         let clock = audioClock, take = MicrophoneTake(now: audioClock())
         audioTake = take
         mic.deviceID = chosenMicrophone
@@ -125,7 +126,7 @@ extension AppState {
     }
 
     func checkMicrophoneAudio() {
-        guard let take = audioTake else { return }
+        guard let take = audioTake, desktop?.check() != false else { return }
         let age = take.age(at: audioClock())
         let model = overlay.model
         if age >= MicrophoneTake.timeout || (live && session?.live != nil && age >= MicrophoneTake.warning) {

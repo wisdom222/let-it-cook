@@ -25,7 +25,7 @@ public struct SelectedText: Sendable {
 
 extension ClientSession {
     private func permitsSelection(from owner: ProcessIdentity) -> Bool {
-        guard brainVerified, config.ownerToken != nil, config.captureEnabled, !config.capture.includeOwnWindows,
+        guard brainVerified, config.ownerToken != nil, config.captureEnabled, !config.capture.includeOwnWindows, onDesktop,
               framesHeld == nil, !busy, !stopped, AXPermission.trusted, !IsSecureEventInputEnabled(),
               ProcessIdentity.of(owner.pid) == owner else { return false }
         return config.captureMode == .screen && config.targetApp == nil

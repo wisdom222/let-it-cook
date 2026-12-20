@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LetItCookApp
 @testable import LetItCookClient
-import LetItCookCore
+@testable import LetItCookCore
 
 @MainActor @Suite struct MicrophoneTests {
     final class Input: MicrophoneStreaming {
@@ -49,6 +49,48 @@ import LetItCookCore
 
     func drain() async {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
+    @Test(arguments: ["talk", "live", "connecting", "late", "already", "release", "timer"])
+    func lockDropsTheTakeAndDoesNotResumeAfterUnlock(_ path: String) async {
+        let local = NotificationCenter()
+        var active = path != "already"
+        state.desktop = MacDesktop(workspace: local, distributed: local, available: { active }) { [weak state] in
+            state?.leaveDesktop()
+        }
+        state.wire(session)
+        if path == "connecting" { state.status = .connecting }
+        if path == "talk" || path == "release" { state.startListening() } else { state.setLive(true) }
+        if path == "live" || path == "late" {
+            session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true, "audio_kind": 4]))
+        }
+        if path != "already" {
+            #expect(state.audioTake != nil)
+            mic.emit()
+            mic.tail = Data([0, 0])
+            state.pendingText = ["queued"]
+            state.showAnswer("reply")
+            state.wantsLive = true
+            state.overlay.model.requestConfirm(id: "send", summary: "Send", countdown: 10)
+            active = false
+            switch path {
+            case "late": await drain()
+            case "release": state.stopListening()
+            case "timer": state.checkMicrophoneAudio()
+            default: local.post(name: .init("com.apple.screenIsLocked"), object: nil)
+            }
+        }
+        active = true
+        local.post(name: .init("com.apple.screenIsUnlocked"), object: nil)
+        session.events.connected(SessionCreated(session: "late"))
+        state.stopListening()
+        await drain()
+        #expect(!state.listening && !state.live && !state.wantsLive && state.audioTimer == nil)
+        #expect(state.audioTake == nil && mic.stops == (path == "already" ? 0 : 1))
+        #expect(state.session == nil && state.status == .off && session.stopped)
+        #expect(state.answer == nil && state.overlay.model.confirm == nil && state.pendingText.isEmpty)
+        #expect(state.overlay.model.state == .idle)
+        #expect(session.connection.sentFrames == 0 && mic.events.allSatisfy { $0 == "live.start" })
     }
 
     @Test func latePacketsAndAFinalTailAreOrderedBeforeSubmit() async {

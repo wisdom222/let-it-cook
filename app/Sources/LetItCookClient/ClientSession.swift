@@ -143,6 +143,8 @@ public final class ClientSession {
         }
     }
     var tap: UserInputTap?
+    package var desktop: MacDesktop?
+    var onDesktop: Bool { desktop?.check() ?? true }
     var history: FrameHistory
     // All retained frames share one pixel-to-screen mapping. Even a move
     // without a resize invalidates a point, a pending AX read and a preview.
@@ -321,27 +323,37 @@ public final class ClientSession {
             events.log("input tap unavailable; user takeover detection is off")
             return
         }
+        terminate(Self.inputRequired)
+    }
+
+    private func terminate(_ reason: String) {
         // Invalidate the worker immediately. Never wait for it inside a tap callback.
-        generation = UUID()
         revokeConnection()
         DispatchQueue.main.async { [self] in
             close()
             events.stopMicrophone()
-            events.disconnected(Self.inputRequired)
+            events.disconnected(reason)
         }
     }
 
     public func start() {
+        guard !stopped else { return }
+        if desktop == nil, config.captureEnabled || config.mode == .drive || config.mode == .background {
+            desktop = MacDesktop { [weak self] in self?.terminate(MacDesktop.unavailable) }
+        }
+        guard onDesktop else { return }
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.speakLive, !self.stopped,
+                  self.onDesktop else { return }
             self.liveCaption().play(m.payload, on: self.voice)
         }
         connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
+            guard let self, self.onDesktop else { return }
+            self.events.disconnected(why)
+            self.close()
         }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
@@ -377,8 +389,10 @@ public final class ClientSession {
     }
 
     private func revokeConnection() {
+        generation = UUID()
         stopped = true
         brainVerified = false
+        desktop = nil
         connection.onEvent = nil
         connection.onMedia = nil
         connection.onOpen = nil
@@ -387,24 +401,28 @@ public final class ClientSession {
 
     public func close() {
         revokeConnection()
+        connection.close()
         liveRequest = nil
         live = nil
         stopSpeaking()
+        capturer?.stop()
         halt(nack: nil)
+        latest = nil
+        lastState = nil
+        overlay?.model.answerConfirm(false)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
-        capturer?.stop()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
-        connection.close()
     }
 
     func opened() {
+        guard !stopped, onDesktop else { return }
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
@@ -603,9 +621,20 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false, id: String = Envelope.newID()) {
+        guard brainVerified, onDesktop else { return }
+        sendChecked(type, payload, lookup: lookup, id: id)
+    }
+
+    /// Frame metadata and command results share their caller's synchronous desktop check.
+    private func sendChecked<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false, id: String = Envelope.newID()) {
         guard brainVerified, let data = try? JSONValue.from(payload) else { return }
         let event = Envelope(type: type, id: id, session: sessionID, ts: clock.now(), data: data)
-        if type == EventType.liveStart { discardAudioRetry(); clearPoint(); liveRequest = event.id }
+        if type == EventType.liveStart {
+            discardAudioRetry()
+            guard brainVerified else { return }
+            clearPoint()
+            liveRequest = event.id
+        }
         if type == EventType.inputAudioEnd, let take = retryAudio {
             take.id = event.id
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, id = event.id] in
@@ -643,7 +672,7 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard brainVerified else { return }
+        guard brainVerified, onDesktop else { return }
         if let take = retryAudio, take.id == nil {
             if live != nil || !chunk.count.isMultiple(of: 2) || chunk.count > MacSpeech.limit - take.pcm.count {
                 retryAudio = nil  // never recognize a truncated instruction
@@ -910,14 +939,15 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, brainVerified, !stopped, f.seq > lastFrameSeq,
-              (f.captured ?? f.ts) >= resumedAt else { return }
+              (f.captured ?? f.ts) >= resumedAt, onDesktop else { return }
         lastCaptureFailure = nil
         lastFrameSeq = f.seq
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
+        guard !stopped else { return }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        sendChecked(EventType.mediaFrameMeta, f.meta)
         latest = f.mapping
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         events.frame(f)
@@ -1058,7 +1088,11 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard brainVerified, force || (!busy && !stopped) else { return }
+        guard brainVerified, onDesktop, force || (!busy && !stopped) else { return }
+        reportState()
+    }
+
+    private func reportState() {
         noteFront(framesHeld == nil ? executor.frontmostPID() : nil)
         let front = lastFront.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
         let p = framesHeld == nil ? Displays.pointer : .zero
@@ -1128,6 +1162,8 @@ public final class ClientSession {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
         guard brainVerified || (!stopped && env.type == EventType.sessionCreated) else { return }
+        // The next line checks in pump(), including delayed lines from the same batch.
+        guard (env.type == EventType.commands && inFlight == nil) || onDesktop else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
@@ -1476,7 +1512,7 @@ public final class ClientSession {
 
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
-        guard inFlight == nil, !queue.isEmpty else { return }
+        guard inFlight == nil, !queue.isEmpty, onDesktop else { return }
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
@@ -1580,7 +1616,7 @@ public final class ClientSession {
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
-        let recipient = lastFront
+        let recipient = lastFront, desktop = desktop
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
             backend.interruption = { [unowned self] in
@@ -1590,6 +1626,12 @@ public final class ClientSession {
                     return positioned && self.geometry != revision ? .moved : nil
                 }
                 if let change { return change }
+                if let desktop, !desktop.available() {
+                    DispatchQueue.main.async { [weak self] in
+                        if self?.desktop === desktop { desktop.leave() }
+                    }
+                    return .stopping
+                }
                 if let pointID, backend.held.button == nil, !self.acceptsPoint(pointID, command, mapping: mapping) {
                     return .moved
                 }
@@ -1637,15 +1679,15 @@ public final class ClientSession {
     }
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
-        guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        guard inFlight?.cmd_id == cmd.cmd_id, onDesktop else { return }  // NACKed meanwhile
         overlay?.model.finishPreview(cmd.cmd_id, ok: out.ok)
         if let id = cmd.point_id, submitted?.id == id { generationLock.withLock { submitted = nil } }
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
         // An open or click can redirect keys even when the front app stays put.
-        if config.mode == .drive || trackBackgroundKeys, lastState != nil { publishState(force: true) }
-        send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        if config.mode == .drive || trackBackgroundKeys, brainVerified, lastState != nil { reportState() }
+        sendChecked(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Let it Cook the pill can land in a frame, so
         // it then shows the error without the name.

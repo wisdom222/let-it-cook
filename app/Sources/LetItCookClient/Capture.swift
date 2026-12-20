@@ -115,6 +115,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func start() async throws {
+        if stopped { throw Self.stoppedError }
         wireMaskLog()
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         // A just-launched app can take a moment to appear in the shareable
@@ -124,11 +125,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         var running: NSRunningApplication?
         if options.mode == .app, let target = options.targetApp {
             let deadline = Date().addingTimeInterval(options.targetWait)
-            while true {
+            while !stopped {
                 running = Self.targetProcess(target)
                 if let pid = running?.processIdentifier { targetApp = Self.capturableApp(pid: pid, in: content) }
                 if targetApp != nil || !(Date() < deadline) { break }
                 try await Task.sleep(nanoseconds: 250_000_000)
+                if stopped { throw Self.stoppedError }
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             }
         }

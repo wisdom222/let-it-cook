@@ -333,7 +333,7 @@ final class AppState: ObservableObject {
     static var store = UserDefaults.standard
     /// Where task memory lives; `--self-test` points it at its own folder.
     static var memoryDirectory = MemoryStore.defaultDirectory
-    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
+    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory), history: HistoryStore())
 
     @Published var mode: InputMode {
         didSet {
@@ -521,7 +521,7 @@ final class AppState: ObservableObject {
     private(set) var reconnectAttempt = 0
     private var reconnectWork: DispatchWorkItem?
     let memory: MemoryStore
-    let history = HistoryStore()
+    let history: HistoryStore
     let loginItem: LaunchAtLogin
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
@@ -623,8 +623,10 @@ final class AppState: ObservableObject {
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
+         history: HistoryStore = HistoryStore(url: nil),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
+        self.history = history
         self.mic = mic
         self.defaults = store
         self.memory = memory
@@ -887,6 +889,31 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    var desktop: MacDesktop?
+
+    /// A lock can also arrive between retries, during service startup or before Live connects.
+    func leaveDesktop() {
+        wantsLive = false
+        abortMicrophone()
+        disconnect()
+        failPending(MacDesktop.unavailable)
+        discardQuote()
+        dismissAnswer()
+        label = .idle
+        overlay.model.set(state: .idle)
+        overlay.model.clearInk()
+        overlay.drawing.store.clear(byUser: false)
+        let pending = Set(TaskBook.pending(tasks, session: brainSession).map(\.id))
+        if !pending.isEmpty {
+            for i in tasks.indices where pending.contains(tasks[i].id) {
+                tasks[i].state = "stopped"
+                tasks[i].ended = Date()
+            }
+            history.schedule(tasks, session: brainSession)
+        }
+        brainSession = nil
+        confirmStarted.removeAll()
+    }
 
     private func disconnect(retrying: Bool = false) {
         reconnectWork?.cancel()
@@ -902,6 +929,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        guard desktop?.check() != false else { return }
         disconnect(retrying: true)
         let attempt = connectionAttempt
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -1053,6 +1081,7 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.desktop = desktop
         // A closed session may report late, with task and command IDs reused by the next one.
         let current = { [weak self, weak s] () -> AppState? in
             guard let s, self?.session === s else { return nil }
@@ -1338,10 +1367,10 @@ final class AppState: ObservableObject {
         listening = false
         if complete {
             session?.endAudio()
-            if overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
+            if status == .connected && overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
         } else {
             session?.cancelAudio()
-            if !cancel && overlay.model.confirm == nil { overlay.model.showError(Self.talkMicStopped) }
+            if !cancel && status == .connected && overlay.model.confirm == nil { overlay.model.showError(Self.talkMicStopped) }
         }
     }
 

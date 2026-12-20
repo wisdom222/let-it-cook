@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
@@ -93,6 +93,41 @@ struct CompanionRecoveryTests {
         _ = session(state)  // replaced (a reconnect for a mode change)
         old.events.disconnected("closed (1000)")
         #expect(starts() == 0 && state.reconnectAttempt == 0 && state.status == .connected)
+    }
+
+    @Test(arguments: ["retry", "starting", "locked"])
+    func leavingTheDesktopCancelsEvenAnOutstandingConnection(_ path: String) {
+        let (state, starts, _) = app()
+        let local = NotificationCenter()
+        var active = path != "locked"
+        state.desktop = MacDesktop(workspace: local, distributed: local, available: { active }) { [weak state] in
+            state?.leaveDesktop()
+        }
+        var delayed: DispatchWorkItem?
+        var ready: ((BrainProcess.Outcome) -> Void)?
+        state.scheduleReconnect = { _, work in delayed = work }
+        if path == "starting" { state.ensureBrain = { _, callback in ready = callback } }
+        state.pendingText = ["pending"]
+        if path == "retry" {
+            let s = session(state)
+            state.status = .connected
+            s.events.disconnected("Disconnected")
+            #expect(state.reconnectAttempt == 1 && delayed != nil)
+        } else { state.connect() }
+        if path != "locked" {
+            state.brainSession = "s"
+            for status in ["active", "queued", "done"] {
+                state.taskUpdated(TaskUpdated(taskID: status, state: status, title: "example"))
+            }
+            local.post(name: NSWorkspace.willSleepNotification, object: nil)
+            #expect(state.tasks.map(\.state) == ["done", "stopped", "stopped"])
+            #expect(state.tasks.allSatisfy { $0.ended != nil })
+        }
+        active = true
+        delayed?.perform()
+        ready?(.failed("late"))
+        #expect(starts() == 0 && state.reconnectAttempt == 0)
+        #expect(state.session == nil && state.status == .off && state.current == nil && state.pendingText.isEmpty)
     }
 
     @Test func aLongErrorFitsTheCompanionAndTheCardHasItAll() throws {
