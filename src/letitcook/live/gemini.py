@@ -161,22 +161,20 @@ class GeminiLiveBackend:
                         yield LiveEvent("transcript_in", text=user if final else part, final=final)
                     if final:
                         user = ""
-                # Text riding on the interrupted message is the tail of the
-                # reply just cut off. LiveAgent clears its reply on
-                # "interrupted", so yielding that tail after it would open the
-                # next reply with it. Display only: audio is left as it was.
+                # A packet can carry the tail of the reply it interrupts.
+                # Neither audio nor words in that packet may restart playback.
                 interrupted = bool(sc.get("interrupted"))
                 if interrupted:
                     yield LiveEvent("interrupted")
                 turn = sc.get("modelTurn")
-                if isinstance(turn, dict):
+                if isinstance(turn, dict) and not interrupted:
                     for part in turn.get("parts") or []:
                         if not isinstance(part, dict) or part.get("thought"):
                             continue
                         inline = part.get("inlineData")
                         if isinstance(inline, dict) and inline.get("data"):
                             yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
-                        if part.get("text") and not interrupted:
+                        if part.get("text"):
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")
                 if isinstance(out, dict) and out.get("text") and not interrupted:

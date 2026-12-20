@@ -149,6 +149,10 @@ For Live PCM16, a separate converter produced identical bytes for 12,030 packets
 
 Advancing through the text once preserved all 63,719 visible updates across 3,000 generated replies. With simulated immediate playback, processing a long English reply in 2,500 chunks took 43.5 ms before and 0.73 ms after. For a Mandarin reply in 945 chunks the times were 6.1 and 0.39 ms. These timings exclude screen rendering and playback. An offline Mac audio engine also reproduced 4.8 million samples over 5,000 restarts without sending audio to speakers.
 
+Seven [Live interruption cases](../tests/test_live.py) used simulated Gemini and OpenAI streams, including delayed and duplicate cancellation. Over 240 trials per case, Freefall 67d3757 and Let it Cook 8aa5141 each forwarded 1,680 stale audio packets and lost or mixed 720 subsequent replies. The revised service forwarded none and preserved all 1,680 new replies. PCM payload dropped from 26.61 to 17.74 MB. Processing one interrupted Gemini packet sequence took 50 / 61, 52 / 66 and 45 / 52 µs (median / p95). Median CPU times were 50, 52 and 44 µs with peak process memory near 39 MiB. The change adds 19 runtime lines.
+
+A separate test sent 700 interruptions per build over a local socket to the Swift client and rendered the next buffer through AVAudioEngine offline. At 8aa5141, 400 buffers had wrong samples and 300 final texts were missing or incorrect. The revised service produced 700 matching buffers and captions, with no premature full caption. The test used synthetic data and no screen, model or microphone. It cannot measure how quickly a remote service detects speech or an output device falls silent.
+
 ### Missed and false voice stops
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. The [challenge set](../tests/fixtures/voice-bench/stops.json) uses 40 ms packets and the push-to-talk recognizer. The short set pairs six stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The test sends no commands.

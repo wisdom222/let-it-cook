@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import ssl
+from collections import deque
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
@@ -186,6 +187,8 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        current = None
+        closed = deque(maxlen=8)
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
@@ -193,8 +196,12 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
                 return
+            if ev.get("response_id") in closed:
+                continue  # A late chunk cannot start a new reply.
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind == "response.created":
+                current = (ev.get("response") or {}).get("id")
+            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
@@ -203,6 +210,8 @@ class OpenAIRealtimeBackend:
             elif kind == "conversation.item.input_audio_transcription.completed":
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
             elif kind == "input_audio_buffer.speech_started":
+                if current and current not in closed:
+                    closed.append(current)  # Speech can end before cancellation arrives.
                 yield LiveEvent("activity", active=True)
             elif kind == "input_audio_buffer.speech_stopped":
                 yield LiveEvent("activity", active=False)
@@ -219,10 +228,17 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
                 resp = ev.get("response") or {}
-                if resp.get("status") == "cancelled":
-                    yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                if end := resp.get("id"):
+                    stale = end != current and (current is not None or end in closed)
+                    if end not in closed:
+                        closed.append(end)
+                    if stale:
+                        continue  # Do not clear a newer reply.
+                current = None
+                if resp.get("status") == "cancelled":
+                    yield LiveEvent("interrupted")
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}

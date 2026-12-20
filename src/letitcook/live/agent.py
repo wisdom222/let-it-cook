@@ -262,6 +262,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.user_speaking = False
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -448,7 +449,7 @@ class LiveAgent:
         if self.closed:
             return
         paused = self.share_after == math.inf
-        if paused and ev.kind in ("transcript_out", "audio_out"):
+        if (paused or self.user_speaking) and ev.kind in ("transcript_out", "audio_out"):
             return
         if ev.kind == "tool_call":
             reply = {"ok": False, "error": "stopped by the user"} if paused else self._answered.get(ev.call_id)
@@ -488,6 +489,8 @@ class LiveAgent:
         elif ev.kind == "transcript_in":
             text = (ev.text if ev.final else self.user_text + ev.text)[-400:]
             self.user_text = "" if ev.final else text
+            if ev.final:
+                self.user_speaking = False
             if ev.final and is_stop(ev.text):
                 self.share_after = math.inf
                 self.refs.clear()
@@ -516,8 +519,10 @@ class LiveAgent:
         elif ev.kind == "activity":
             if self.trace is not None:
                 self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self.user_speaking = ev.active
             if ev.active:
-                self.user_text = ""
+                # The Mac flushes on speech start, before a provider confirms cancellation.
+                self.agent_text = self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.

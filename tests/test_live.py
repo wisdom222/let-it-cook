@@ -1784,9 +1784,79 @@ def test_gemini_events_respects_interaction_status_and_tool_cancel():
     ]
 
 
-def test_gemini_text_on_the_interrupted_message_does_not_start_the_next_reply():
+@pytest.mark.parametrize(
+    "end", [LiveEvent("activity", active=False), LiveEvent("transcript_in", text="next", final=True)]
+)
+def test_live_user_speaking_cuts_off_pending_text_and_audio(end):
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None, speak=True)
+        s.emit = AsyncMock()
+        s.emit_media = AsyncMock()
+        try:
+            for event in (
+                LiveEvent("transcript_out", text="earlier"),
+                LiveEvent("activity", active=True),
+                LiveEvent("audio_out", audio=b"ab"),
+                LiveEvent("transcript_out", text="cut short"),
+                LiveEvent("turn_complete"),
+                end,
+                LiveEvent("transcript_out", text="next reply"),
+                LiveEvent("audio_out", audio=b"cd"),
+                LiveEvent("turn_complete"),
+            ):
+                await agent._on_event(event)
+            s.emit_media.assert_awaited_once_with(3, b"cd")
+            assert [c.kwargs["text"] for c in s.emit.await_args_list if c.kwargs.get("role") == "agent"] == [
+                "earlier",
+                "next reply",
+                "next reply",
+            ]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_late_cancelled_response_cannot_contaminate_a_new_reply(interrupt):
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="fixture")
+        cancelled = {"type": "response.done", "response": {"id": "old", "status": "cancelled"}}
+        packets = [
+            {"type": "response.created", "response": {"id": "old"}},
+            *(
+                [{"type": "input_audio_buffer.speech_started"}, {"type": "input_audio_buffer.speech_stopped"}]
+                if interrupt
+                else [cancelled]
+            ),
+            {"type": "response.output_audio.delta", "response_id": "old", "delta": "YWI="},
+            {"type": "response.created", "response": {"id": "new"}},
+            {"type": "response.output_text.delta", "response_id": "new", "delta": "fresh"},
+            cancelled,
+            {"type": "response.output_audio.delta", "response_id": "old", "delta": "YWI="},
+            {"type": "response.output_audio_transcript.delta", "response_id": "old", "delta": "stale"},
+            {"type": "response.output_audio.delta", "response_id": "new", "delta": "Y2Q="},
+            {"type": "response.done", "response": {"id": "new", "status": "completed"}},
+        ]
+        backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, packets)))
+        events = backend.events()
+        if interrupt:
+            assert await anext(events) == LiveEvent("activity", active=True)
+            assert await anext(events) == LiveEvent("activity", active=False)
+        else:
+            assert await anext(events) == LiveEvent("interrupted")
+            assert await anext(events) == LiveEvent("turn_complete")
+        assert await anext(events) == LiveEvent("transcript_out", text="fresh")
+        assert await anext(events) == LiveEvent("audio_out", audio=b"cd")
+        assert await anext(events) == LiveEvent("turn_complete")
+
+    asyncio.run(run())
+
+
+def test_gemini_interrupted_message_cannot_restart_playback():
     # Gemini can put the tail of the cut-off reply on the same message as
-    # interrupted. That tail is dropped; audio on that message is untouched.
+    # interrupted. Both the words and samples belong to the old reply.
     b = GeminiLiveBackend(api_key="k")
     b.session = StubGeminiSession(
         [
@@ -1827,7 +1897,7 @@ def test_gemini_text_on_the_interrupted_message_does_not_start_the_next_reply():
         ("error", "closed"),
         ("closed", ""),
     ]
-    assert [e.audio for e in events if e.kind == "audio_out"] == [b"ab"]
+    assert not any(e.kind == "audio_out" for e in events)
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Okay, I stopped."]
 
 
