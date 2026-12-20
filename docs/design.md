@@ -37,6 +37,8 @@ Background opens leave the user's window in front. The input queue waits for the
 
 Releasing the talk shortcut binds the request to the current capture and input mode. A change during transcription or input review invalidates the request. Single letters, digits and End share the search confirmation flow. Canceling ends the request before creating a task. Approval still goes through the safety checks.
 
+Outside Guide, push-to-talk [checks for a change of mind](../src/letitcook/instant.py) before planning or reviewing input. A negated command, clipped gesture following a refusal or ambiguous string of digits can prompt a fresh request. Only the complete command grammar can propose an action. Quoted text and a button named “No” keep their ordinary meanings. This check does not cancel an existing task or cover Live.
+
 The Mac tracks the foreground process by PID and start time. Direct actions use a session revision so an intervening switch still counts after switching back. Private Background keeps its own app binding. With a whole screen, a foreground browser cannot authorize a shortcut for a different keyboard recipient.
 
 After a direct scroll the service checks the capture time, active app, display and crop. It compares several rows in the column under the pointer, widening the check across the page for a blank margin. A repaint captured before input updates the reference even when it arrives late. A heartbeat or an unverified scroll cannot authorize “again”. A nearby animation or a blank pane can still be misleading. Short movements and repeating rows may need a new request.

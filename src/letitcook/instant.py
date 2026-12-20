@@ -416,22 +416,56 @@ _FIELD = re.compile(
 # drops commas. Never treat the whole unquoted correction as a literal.
 _REVISION = re.compile(
     r"(?<=[\s,.;!?])(?:no|actually|i\s+mean|never\s*mind|cancel(?:l?ed| that| it)|then cancel$)\b"
-    r"|不[对對]|算了|等等$|先[别別]|然[后後]取消$|不[，,]?停下",
+    r"|不[对對]|算了|(?:等等|等一下|[别別][点點])$|先[别別]|然[后後]取消$|不[，,]?停下",
     re.I,
 )
+_NEGATED = re.compile(r"(?:don['’]t|do not|never)\s+|先?(?:不要|[别別勿])\s*", re.I)
+# Dictation can fuse a correction into "press79" or "press 7 I mean8".
+_KEY_NUMBERS = re.compile(r"(?:press|按下?[数數]字) ?\d(?:\d* (?:(?:i )?mean ?|or )?)?\d+(?: key|[键鍵])?", re.I)
+# Reuse the first syllables of supported gestures when a cancellation survives but the target is clipped.
+_ACTION_START = {p[:n] for p in _CHINESE for n in (1, 2)} | set(
+    "搜索 搜尋 输入 輸入 关闭 關閉 打开 打開 開啟 切换 切換".split()
+)
+
+
+def _action_phrase(s: str) -> bool:
+    # Only used to pause a recording. A fragment must never authorize an action.
+    return bool(
+        (len(s) <= 7 and (s[:2] in _ACTION_START or s.startswith(("点", "點", "按"))) and s.isalpha())
+        or _SHORTCUT.fullmatch(s)
+        or _BUTTON.fullmatch(s)
+        or _FIELD.fullmatch(s)
+        or re.fullmatch(r"type \w+", s, re.I)
+        or match(s, activate=True)
+    )
 
 
 def needs_restatement(text: str) -> bool:
     """Pause a spoken action instead of asking a planner to guess which half to execute."""
     s = _request(text).rstrip(".!。！")
-    if _SWITCH.match(s) and (edit := _REVISION.search(s)):
-        return bool(_switch(s[: edit.start()].rstrip(" ,，.。!！")))
+    if no := _NEGATED.match(s):
+        return _action_phrase(s[no.end() :])
+    if _KEY_NUMBERS.fullmatch(s):
+        return True
+    if not (edit := _REVISION.search(s)):
+        return False
+    if (button := _BUTTON.fullmatch(s)) and button.start(button.lastindex) == edit.start():
+        # “Click the No button” names a control. A correction between two clicks does not.
+        return False
+    if field := _FIELD.fullmatch(s):
+        literal = field[1] or field[4]
+        return _quoted(literal) is None and bool(_REVISION.search(literal))
+    first = s[: edit.start()].rstrip(" ,，.。!！")
+    if _action_phrase(first):
+        return True
+    if edit[0].lower() == "no" and _TASKY.search(first):
+        return False
     m = re.match(
         r"(?:(?:open|type|click|press|scroll|go)\s+(?:the )?|press(?=[0-9])|按|打[开開]|開啟|[输輸]入|[点點][击擊]?|返回|向[上下])(.+)",
         s,
         re.I,
     )
-    return bool(m and _REVISION.search(m[1]) and _quoted(m[1]) is None and not _FIELD.fullmatch(s))
+    return bool(m and _REVISION.search(m[1]) and _quoted(m[1]) is None)
 
 
 _SHORT_SEARCH = re.compile(r"((?ai:search for )|搜索 ?|搜尋 ?)(.+)", re.S)

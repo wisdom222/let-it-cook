@@ -112,6 +112,19 @@ The same voices and rates as the opt-out test read 160 changes of mind, alternat
 
 The three remaining proposals were to open “mail notes” or “mail nod notes” after the recognizer dropped or changed a word. On this Mac none resolved to an app in a read-only lookup. No application was opened. A matching name on a different Mac would produce a different result. Non-matches can still reach the planner unless explicitly paused. The table does not measure planner behavior or Live speech.
 
+A later Background test used Tingting, Meijia, Samantha and Daniel at 168 and 217 words per minute. Each service received the same 544 SenseVoice Small transcripts. The harness intercepted direct actions, approvals and planning before execution.
+
+| Development sample | Freefall 67d3757 | Let it Cook 7738e8f | Revised |
+|---|---:|---:|---:|
+| Negations and corrections paused before planning, of 248 | 0 | 65 | 248 |
+| Direct proposals on those recordings | 8 | 0 | 0 |
+| Correct direct commands in a simulated Safari context, of 136 | 38 | 101 | 101 |
+| Whole-utterance stops, of 40 | 18 | 38 | 38 |
+
+None of 120 comparison requests gained a pause. Four more Mandarin voices gave 700 usable clips, with four silent clips excluded. On 320 negations and corrections, the pause count rose from 14 to 110. Eleven transcripts were empty and 199 still reached the planning boundary. One “别点搜索按钮” became “搜索” with 99.8% average word-piece confidence. We kept the original speech threshold. A separate [text regression](../tests/test_point_and_name.py) checks quotes, control names and conditional wording. Unquoted dictation containing a correction can require restatement.
+
+A second pass sent all 568 negations and corrections as 40 ms packets from the Swift client over a local WebSocket. Both app versions produced identical transcripts. No planner key, capture, microphone or input was enabled. With warm recognition, release to feedback for the first group took 32.01 / 46.63 vs 30.98 / 44.06 ms (median / p95). The extra voices took 32.48 / 58.27 vs 32.38 / 59.12 ms. These are synthetic bursts, with missing-key feedback for planner-bound requests. The change adds 34 runtime lines.
+
 ### Mac microphone processing
 
 The client chooses the input device's sample rate and channel count, falling back to the node format if the hardware format is unavailable. Each converter reuses an output buffer while its required capacity stays constant. The chunker copies native little-endian samples in blocks. In a separate comparison with [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee), 6,000 synthetic buffers at six rates (8–96 kHz), one or two channels and fixed or varying lengths produced identical converted samples and packets.
