@@ -463,9 +463,8 @@ public final class Executor {
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
-        let app = AXNode.application(pid: pid)
-
-        // AX first.
+        // Only commands with a corresponding AX action need the application's tree.
+        lazy var app = AXNode.application(pid: pid)
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
@@ -484,8 +483,11 @@ public final class Executor {
                     return requested.map { CFEqual($0.element, focused.element) } ?? true
                 }
             }
-        case .press(let keys) where keys.count == 1:
-            if let out = axPress(keys[0], app: app, planned: planned) { return out }
+        case .press(let keys) where keys == ["return"] || keys == ["escape"]:
+            let action = keys[0] == "return" ? kAXConfirmAction : kAXCancelAction
+            if let field = app.focused, field.actions.contains(action) {
+                return axAction(field.perform(action), via: "ax-confirm", planned: planned)
+            }
         default:
             break
         }
@@ -502,20 +504,18 @@ public final class Executor {
         } catch {
             return fail("\(error)")
         }
-        var observed: [String: String] = ["pid": String(pid)]
-        if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
-        return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+        return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t,
+                           observed: ["pid": String(pid)], planned: planned, cursor: cursor)
     }
 
     /// An advertised AX action can time out after the target handled it.
     /// Once attempted, never fall through to a second click or keystroke.
-    func axAction(_ perform: @autoclosure () -> Bool, observed: @autoclosure () -> [String: String],
-                  via: String = "ax-press", planned: [OSEvent] = [], cursor: CGPoint? = nil,
+    func axAction(_ perform: @autoclosure () -> Bool, via: String = "ax-press", planned: [OSEvent] = [], cursor: CGPoint? = nil,
                   failure: String = "action_unverified") -> ExecOutcome {
         guard !interrupted else { return .interrupted }
         let t = clock.now()
         guard perform() else { return ExecOutcome(ok: false, error: failure, via: "none") }
-        return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed(), planned: planned, cursor: cursor)
+        return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
     }
 
     /// Press a button-like element, or focus a text element.
@@ -527,12 +527,12 @@ public final class Executor {
                 guard !interrupted else { return .interrupted }
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
-                var obs = n.summary
-                obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
-                return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
+                let focused = AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false
+                return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: ["focused": String(focused)],
+                                   planned: planned, cursor: cursor)
             }
             if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
-                return axAction(n.perform(kAXPressAction), observed: n.summary, planned: planned, cursor: cursor)
+                return axAction(n.perform(kAXPressAction), planned: planned, cursor: cursor)
             }
             node = n.parent
         }
@@ -670,19 +670,6 @@ public final class Executor {
             expected = before.replacingCharacters(in: range, with: text)
         }
         return write(text, expected: expected, field: field, planned: planned, before: before, emptyBlock: emptyBlock)
-    }
-
-    /// Return confirms and Escape cancels the focused element when it supports it.
-    func axPress(_ key: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
-        guard let f = app.focused else { return nil }
-        let action: String
-        switch key {
-        case "return": action = kAXConfirmAction
-        case "escape": action = kAXCancelAction
-        default: return nil
-        }
-        guard f.actions.contains(action) else { return nil }
-        return axAction(f.perform(action), observed: f.summary, via: "ax-confirm", planned: planned)
     }
 
     // MARK: - open "name"
@@ -934,19 +921,21 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         guard let pid = appPID else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
-        let now = ElementReader.snapshot(node)
+        guard let control = ElementReader.Control(node.read), let frame = control.frame else {
+            return fail("stale_target", "element gone")
+        }
+        let now = control.snapshot(frame, pid: node.pid)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
-        guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
-            var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: node.summary, cursor: center)
-            if now.frame.count == 4 { out.area = CGRect(x: now.frame[0], y: now.frame[1], width: now.frame[2], height: now.frame[3]) }
+            var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: control.observedLabels, cursor: center)
+            out.area = frame
             return out
         }
         if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled") }
         if mode == .dryRun {
-            return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: node.summary, cursor: center)
+            return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: control.observedLabels, cursor: center)
         }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
@@ -978,15 +967,15 @@ public final class Executor {
                 guard field.snapshot.pid == pid, field.snapshot.enabled, now == expected,
                       ElementReader.snapshot(field.ref) == field.snapshot, field.ref.value == field.info.value,
                       node.actions.contains(kAXPressAction) else { return .staleTarget }
-                return axAction(node.perform(kAXPressAction), observed: node.summary, cursor: center, failure: "search_press_failed")
+                return axAction(node.perform(kAXPressAction), cursor: center, failure: "search_press_failed")
             }
             if !AXNode.textRoles.contains(now.role) {
                 guard node.actions.contains(kAXPressAction) else { return clickCenter() }
-                return axAction(node.perform(kAXPressAction), observed: node.summary, cursor: center)
+                return axAction(node.perform(kAXPressAction), cursor: center)
             }
             fallthrough
         case .focusElement:
-            if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, cursor: center) }
             return clickCenter()
         case .typeElement(_, let text):
             guard AXNode.textRoles.contains(now.role) else { return fail("not_a_text_field") }

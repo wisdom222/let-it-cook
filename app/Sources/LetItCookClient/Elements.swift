@@ -59,6 +59,10 @@ public enum ElementReader {
 
         var reportedRole: String { AXSearch.reportedRole(role: role, subrole: subrole) }
 
+        var observedLabels: [String: String] {
+            ["role": role, "title": title, "id": id, "label": label].filter { !$0.value.isEmpty }
+        }
+
         func snapshot(_ f: CGRect, pid: pid_t) -> ElementSnapshot {
             ElementSnapshot(role: reportedRole, name: [title, label, placeholder, id].joined(separator: "\u{1F}"),
                             frame: [f.minX, f.minY, f.width, f.height], enabled: enabled, pid: pid)

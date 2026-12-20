@@ -178,7 +178,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         e.interruption = { checks > 0 ? .moved : nil }
         #expect(!e.waitFrontmost(42) && checks == 1)
         func press() -> Bool { presses += 1; return true }
-        #expect(!e.axAction(press(), observed: [:]).ok && presses == 0)
+        #expect(!e.axAction(press()).ok && presses == 0)
         let out = e.typeIntoElement("hello", pid: 42, mapping: nil, focus: { false }, axOnly: true,
                                     matchesFocus: { true }, axInsert: { nil }, clickCenter: { .staleTarget })
         #expect(out.error == "action_unverified" && e.postedCount == 0)
@@ -455,10 +455,11 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let ex = Executor(mode: .background, poster: RecordingPoster())
         var calls = 0
         func timedOut() -> Bool { calls += 1; return false }
-        func read() -> [String: String] { Issue.record("unexpected observation"); return [:] }
         for via in ["ax-confirm", "ax-press"] {
-            let out = ex.axAction(timedOut(), observed: read(), via: via)
-            #expect(!out.ok && out.error == "action_unverified")
+            let out = ex.axAction(timedOut(), via: via)
+            #expect(!out.ok && out.error == "action_unverified" && out.observed.isEmpty)
+            let ok = ex.axAction(true, via: via)
+            #expect(ok.ok && ok.via == via && ok.observed.isEmpty)
         }
         #expect(calls == 2 && ex.postedCount == 0)
     }

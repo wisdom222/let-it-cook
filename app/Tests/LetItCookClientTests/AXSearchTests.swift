@@ -50,6 +50,21 @@ import Testing
         }
     }
 
+    @Test func elementAcknowledgementReusesOnlyTheCheckedLabels() throws {
+        var reads = [[String]]()
+        let field = try #require(ElementReader.Control({ keys in
+            reads.append(keys)
+            var values = layout("AXTextField")
+            values[kAXTitleAttribute] = "Search" as NSString
+            values[kAXIdentifierAttribute] = "box" as NSString
+            values[kAXValueAttribute] = "private draft" as NSString
+            return values
+        }))
+        #expect(field.observedLabels == ["role": "AXTextField", "title": "Search", "id": "box"])
+        #expect(reads == [ElementReader.Control.layout, ElementReader.Control.names])
+        #expect(!reads.joined().contains(kAXValueAttribute))
+    }
+
     @Test func anOffscreenGroupStillLetsUsReachVisibleChildrenWithoutReadingItsValue() throws {
         let info = layout("AXGroup", x: 50), child = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
         var requested = [String]()

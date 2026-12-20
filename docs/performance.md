@@ -385,6 +385,10 @@ The Swift comparison uses the frame history and element ordering from [Freefall 
 
 Frame batches contain 20,000 fixed-geometry frames, with one small update for every two heartbeats and 64 entries retained. Table batches cycle through eight synthetic trees with overlapping positions, transient layers and disabled controls. Across 972 input and limit combinations the two versions returned identical ordered rows, numbers, references and truncation flags. Let it Cook sorts keys and copies only the selected entries. Table reuse also requires the same live controls, snapshots and truncation status. The executor reads the selected control again before acting.
 
+### Background input and focus
+
+In an isolated Swift build, synthetic Accessibility fields counted focus and summary requests. Across 11,200 key and scroll commands, both versions delivered the same ordered 30,400 events to a recorder. Both attempted 800 confirm or cancel actions, including 400 simulated failures with no retry. The revised executor checked focus 1,600 times instead of 16,000. It attached no field values to acknowledgements, down from 10,800. The test excludes typing, explicit inspection and real app delays.
+
 ### Reading real Mac controls
 
 The release clients for Freefall 4ddb9ab, [Let it Cook be6e9e3](https://github.com/wisdom222/let-it-cook/commit/be6e9e3642721bb983326239925acd73380dc08c) and the revised client read the same local test windows through Accessibility. The first three cases used FixtureApp. The fourth used an AppKit window with 120 synthetic controls, including five password fields. Each block discarded two warm-ups and timed 32 reads. Three rounds rotated the order and repeated it in reverse, for 192 reads per build per window. The table gives median / p95 milliseconds to produce the numbered table.
