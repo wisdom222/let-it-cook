@@ -209,6 +209,56 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
     assert fired.wait(2)
 
 
+@pytest.mark.parametrize("stop", ["terminate", "pipe"])
+def test_service_shutdown_releases_the_control_socket(stop):
+    import sys
+    from asyncio.subprocess import PIPE
+    from pathlib import Path
+
+    async def run(home):
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "letitcook",
+            "serve",
+            "--port",
+            "0",
+            "--provider",
+            "fake:demo",
+            "--stt",
+            "off",
+            cwd=home,
+            env={
+                "HOME": home,
+                "PATH": "/usr/bin:/bin",
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                "LET_IT_COOK_READY_PIPE": "1",
+                "LET_IT_COOK_EXIT_WITH_APP": "1",
+            },
+            stdin=PIPE,
+            stdout=PIPE,
+            stderr=PIPE,
+        )
+        try:
+            ready = await asyncio.wait_for(child.stdout.readline(), 10)
+            assert ready.startswith(b"ready ")
+            path = Path(home) / ".letitcook" / f"control-{int(ready.split()[1])}.sock"
+            assert path.is_socket()
+            if stop == "terminate":
+                child.terminate()
+            else:
+                child.stdin.close()
+            assert await asyncio.wait_for(child.wait(), 3) == 0
+            assert not path.exists()
+        finally:
+            if child.returncode is None:
+                child.kill()
+            await child.communicate()
+
+    with socket_dir() as home:
+        asyncio.run(run(home))
+
+
 def test_serve_parser_accepts_provider_flags():
     args = build_parser().parse_args(["serve", "--port", "9999", "--provider", "fake:demo", "--decider", "local"])
     assert args.port == 9999 and args.provider == "fake:demo"

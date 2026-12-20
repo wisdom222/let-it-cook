@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+from contextlib import asynccontextmanager
 
 from ..config import Config, split_spec
 from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
@@ -32,6 +34,23 @@ VENDORS: dict[str, str] = {
     "codex": "chatgpt",
     "fake": "fake",
 }
+
+
+def detach(pool):
+    """Detach this event loop's entries before awaiting any close."""
+    loop = asyncio.get_running_loop()
+    return [pool.pop(k) for k in pool.copy() if k[0] is loop]
+
+
+@asynccontextmanager
+async def provider_lifetime():
+    """Keep connections warm across Mac sessions until the service or CLI exits."""
+    try:
+        yield
+    finally:
+        from . import _http, chatgpt
+
+        await asyncio.gather(_http.aclose_all(), chatgpt.close_all())
 
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:

@@ -7,13 +7,16 @@ import asyncio
 import errno
 import json
 import os
+import signal
 import sys
+import threading
 import time
 from contextlib import AsyncExitStack, aclosing, redirect_stdout
 from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from .providers import provider_lifetime
 from .config import (
     APP_KEYS_ENV,
     DEFAULT_KEY_ENVS,
@@ -116,6 +119,7 @@ def _ping_specs(cfg: Config) -> list[str]:
     ]
 
 
+@provider_lifetime()
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
     from .providers import get_provider
     from .providers.base import Message
@@ -633,11 +637,9 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
+@provider_lifetime()
 async def _run_async(args, cfg: Config) -> int:
-    from .providers._http import aclose_all
-
     async with AsyncExitStack() as cleanup:
-        cleanup.push_async_callback(aclose_all)
         return await _run_session(args, cfg, cleanup)
 
 
@@ -1452,14 +1454,12 @@ def exit_with_app(stdin=None) -> None:
     """Let it Cook.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
     stale brain with old keys never outlives the app."""
-    import signal
-    import threading
-
     stream = stdin or sys.stdin.buffer
 
     def watch():
         try:
-            while stream.read(4096):
+            # A daemon thread must not own stdin's buffer lock during Python shutdown.
+            while os.read(stream.fileno(), 4096):
                 pass
         except (OSError, ValueError):
             pass
@@ -1514,8 +1514,16 @@ def _serve(args, pipe):
         if pipe:
             os.write(pipe.fileno(), f"ready {port}\n".encode())
 
+    async def run():
+        # Process.terminate() and the parent pipe both use SIGTERM. Cancel
+        # once so a second notification cannot interrupt resource cleanup.
+        if threading.current_thread() is threading.main_thread():
+            task = asyncio.current_task()
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: task.cancelling() or task.cancel())
+        await serve(args.host, args.port, cfg, ready)
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg, ready))
+        asyncio.run(run())
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             check = f"lsof -i :{args.port}"
@@ -1526,7 +1534,7 @@ def _serve(args, pipe):
             )
             return 2
         raise
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         return 0
 
 
@@ -1536,9 +1544,6 @@ def cmd_speech_model(args):
     ready|missing" per model. install: "progress 0.42" lines, then "ready"
     or "error <why>". The local-stt extra ships with the brain; nothing here
     installs Python packages."""
-    import signal
-    import threading
-
     from .audio import local_speech
 
     if args.action == "remove":

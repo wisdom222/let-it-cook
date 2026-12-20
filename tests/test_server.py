@@ -515,7 +515,7 @@ def test_stopping_the_service_closes_idle_and_inflight_controls(monkeypatch):
                     await asyncio.sleep(0.01)
             serve.cancel()
             assert (await asyncio.wait([serve], timeout=1))[0] == {serve}
-            assert serve.cancelled() and not app.ring._waiters
+            assert serve.cancelled() and not app.ring._waiters and not path.exists()
             for reader, _ in clients:
                 assert await asyncio.wait_for(reader.read(), 1) == b""
         finally:
@@ -746,3 +746,35 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_shutdown_releases_pooled_clients_after_the_last_session(monkeypatch):
+    from pathlib import Path
+
+    from letitcook import server
+    from letitcook.providers import _http
+
+    async def run():
+        path = Path(directory) / "control.sock"
+        monkeypatch.setattr(server, "socket_path", lambda _: path)
+        ready = asyncio.get_running_loop().create_future()
+        service = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), ready.set_result))
+        port = await asyncio.wait_for(ready, 5)
+        _, half = await asyncio.open_connection("127.0.0.1", port)
+        half.write(b"GET /v1/session HTTP/1.1\r\n")
+        await half.drain()
+        path.rename(path.with_suffix(".old"))
+        path.write_text("replacement")
+        pooled = _http.client("http://localhost:8765")
+        assert not pooled.is_closed
+        try:
+            service.cancel()
+            assert (await asyncio.wait([service], timeout=2))[0] == {service}
+            assert service.cancelled() and pooled.is_closed
+            assert path.read_text() == "replacement"
+        finally:
+            half.close()
+            await asyncio.gather(service, return_exceptions=True)
+
+    with socket_dir() as directory:
+        asyncio.run(run())

@@ -11,15 +11,12 @@ import httpx
 
 from ..config import DEFAULT_KEY_ENVS, SELF_HOSTED, _is_loopback
 from ..redact import redact_provider_text
+from . import detach
 from .base import ProviderError, StreamTiming, require_key
 
 USER_AGENT = "letitcook/0.1"
 
-# base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
-# the loop that first used it (its pool holds loop-owned sockets and locks),
-# so a client from a finished loop must never be handed to the next one: the
-# CLI runs several asyncio.run() blocks in one process.
-_clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_clients: dict[tuple[asyncio.AbstractEventLoop, str], httpx.AsyncClient] = {}
 
 
 class SSEProvider:
@@ -76,9 +73,13 @@ def _origin(url: str) -> str:
 
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
-    loop = asyncio.get_running_loop()
-    entry = _clients.get(base_url)
-    if entry is None or entry[0] is not loop or entry[1].is_closed:
+    key = asyncio.get_running_loop(), base_url
+    c = _clients.get(key)
+    if c is None or c.is_closed:
+        # Library callers can also run isolated, short-lived event loops.
+        for old in _clients.copy():
+            if old[0].is_closed():
+                _clients.pop(old, None)
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         local = _is_loopback(httpx.URL(base_url).host)
         c = httpx.AsyncClient(
@@ -88,18 +89,13 @@ def client(base_url: str = "") -> httpx.AsyncClient:
             headers={"user-agent": USER_AGENT},
             trust_env=not local,
         )
-        _clients[base_url] = (loop, c)
-    else:
-        c = entry[1]
+        _clients[key] = c
     return c
 
 
 async def aclose_all() -> None:
-    """Close this loop's pooled clients. Clients from another loop cannot be
-    closed safely from here; they are dropped and reclaimed by the GC."""
-    loop = asyncio.get_running_loop()
-    for key in [k for k, (owner, _) in _clients.items() if owner is loop]:
-        await _clients.pop(key)[1].aclose()
+    """Leave other loops' transports alone, even when the origin is identical."""
+    await asyncio.gather(*(c.aclose() for c in detach(_clients)), return_exceptions=True)
 
 
 def _safe_error_text(body: bytes, limit: int = 400, *, extra=()) -> str:

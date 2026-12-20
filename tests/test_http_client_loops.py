@@ -29,6 +29,23 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+def test_interleaved_loops_keep_their_own_connection_to_the_same_service():
+    async def get():
+        return client("http://127.0.0.1:8179")
+
+    with asyncio.Runner() as first, asyncio.Runner() as second:
+        one, two = first.run(get()), second.run(get())
+        try:
+            assert one is not two and first.run(get()) is one
+            second.run(aclose_all())
+            assert two.is_closed and not one.is_closed
+            assert first.run(get()) is one
+        finally:
+            first.run(aclose_all())
+            second.run(aclose_all())
+        assert one.is_closed
+
+
 def test_only_loopback_clients_ignore_environment():
     async def check():
         try:

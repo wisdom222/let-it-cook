@@ -480,6 +480,55 @@ async def fake_codex(t: MemoryTransport, on_turn):
             await t.from_codex.put({"id": rid, "result": {}})
 
 
+def test_shared_app_server_belongs_to_one_loop_and_working_directory():
+    peers = []
+
+    def factory(argv, cwd):
+        t = MemoryTransport()
+        peers.append(asyncio.create_task(fake_codex(t, None)))
+        return t
+
+    def get(cwd):
+        return chatgpt.shared_client(["simulated", "app-server"], cwd, factory)
+
+    with asyncio.Runner() as first, asyncio.Runner() as second:
+        try:
+            a, b = first.run(get("a")), second.run(get("a"))
+            assert a is not b and first.run(get("a")) is a
+            c = first.run(get("b"))
+            assert a is not c and len(peers) == 3
+            second.run(chatgpt.close_all())
+            assert b.closed and b._reader.done()
+            assert not a.closed and not c.closed and first.run(get("b")) is c
+        finally:
+            first.run(chatgpt.close_all())
+            second.run(chatgpt.close_all())
+        assert a.closed and c.closed and a._reader.done() and c._reader.done()
+
+
+def test_a_cancelled_start_releases_the_transport_before_handshake():
+    async def run():
+        started, closed = asyncio.Event(), asyncio.Event()
+
+        class Starting(MemoryTransport):
+            async def start(self):
+                started.set()
+                await asyncio.Future()
+
+            async def close(self):
+                closed.set()
+
+        pending = asyncio.create_task(chatgpt.shared_client(["stub"], None, lambda *_: Starting()))
+        await asyncio.wait_for(started.wait(), 1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await chatgpt.close_all()
+        assert closed.is_set()
+
+    asyncio.run(run())
+
+
 def run_memory(on_turn, consume):
     async def go():
         t = MemoryTransport()

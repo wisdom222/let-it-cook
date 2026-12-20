@@ -13,6 +13,8 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..config import _is_loopback
+from ..providers import provider_lifetime
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -190,21 +192,35 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+@provider_lifetime()
 async def serve(host, port, cfg, ready=None):
     hub = Hub(cfg, owner_token=take_owner_token())
 
     def accept(reader, writer):
         clients.create_task(hub.control(reader, writer))
 
+    # Leave time to close sessions and reap the provider child within the
+    # Mac's three-second grace period, even with a half-open local socket.
+    handshake = 0.75 if _is_loopback(host) else 10
     async with listen(
-        hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger(), start_serving=False
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        start_serving=False,
+        open_timeout=handshake,
+        close_timeout=handshake,
     ) as ws:
         bound = ws.sockets[0].getsockname()[1]
+        path = socket_path(bound)
         # Cancel stalled reads and screen waits before the socket waits for clients to exit.
         async with (
-            await asyncio.start_unix_server(accept, socket_path(bound), start_serving=False) as control,
+            await asyncio.start_unix_server(accept, path, start_serving=False) as control,
             asyncio.TaskGroup() as clients,
         ):
+            opened = os.lstat(path)
             try:
                 await control.start_serving()
                 await ws.start_serving()
@@ -213,3 +229,7 @@ async def serve(host, port, cfg, ready=None):
                 await asyncio.Future()
             finally:
                 control.close()
+                # Python before 3.13 leaves the file. A replacement belongs to its new owner.
+                with suppress(FileNotFoundError):
+                    if os.path.samestat(opened, os.lstat(path)):
+                        os.unlink(path)

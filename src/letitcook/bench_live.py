@@ -41,6 +41,7 @@ from pathlib import Path
 
 from .audio.sources import resample
 from .config import Config
+from .providers import provider_lifetime
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
 REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
@@ -616,6 +617,7 @@ def _fmt(v, nd=0):
     return f"{v:.{nd}f}" if nd else f"{v:.0f}"
 
 
+@provider_lifetime()
 async def bench_live(args, cfg: Config) -> int:
     root = Path(__file__).resolve().parents[2]
     letitcook = Path(args.letitcook or root / "app/build/let-it-cook-client")

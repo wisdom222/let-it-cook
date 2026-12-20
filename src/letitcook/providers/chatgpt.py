@@ -30,7 +30,7 @@ What Let it Cook does and does not do here:
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
-One app-server process is shared per event loop and binary.
+One app-server process is shared per event loop, launch command and working directory.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from . import detach
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "letitcook_commands"
@@ -477,7 +478,9 @@ class ProcessTransport(Transport):
             try:
                 if p.stdin and not p.stdin.is_closing():
                     p.stdin.close()
-                async with asyncio.timeout(2):
+                # The Mac allows three seconds for the whole service, including
+                # closing sessions and reaping this private, idle child.
+                async with asyncio.timeout(1):
                     await p.wait()
             except (TimeoutError, ProcessLookupError, OSError):
                 try:
@@ -514,7 +517,6 @@ class CodexClient:
         self._threads: dict[str, asyncio.Queue] = {}
         self._reader: asyncio.Task | None = None
         self.closed = False
-        self.loop = asyncio.get_running_loop()
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -609,35 +611,32 @@ class CodexClient:
 
     async def close(self) -> None:
         self.closed = True
-        await self.t.close()
-        if self._reader:
-            self._reader.cancel()
+        try:
+            await self.t.close()
+        finally:
+            if self._reader:
+                self._reader.cancel()
+                await asyncio.gather(self._reader, return_exceptions=True)
 
 
-# One app-server per command line, on the event loop that started it.
-_CLIENTS: dict[tuple[str, ...], CodexClient] = {}
-_LOCKS: dict[tuple[str, ...], tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+_Key = tuple[asyncio.AbstractEventLoop, tuple[str, ...], str | None]
+_CLIENTS: dict[_Key, CodexClient] = {}
+_LOCKS: dict[_Key, asyncio.Lock] = {}
 
 
 async def shared_client(
     argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None = None
 ) -> CodexClient:
-    loop = asyncio.get_running_loop()
-    key = tuple(argv)
-    if key not in _LOCKS or _LOCKS[key][0] is not loop:
-        _LOCKS[key] = (loop, asyncio.Lock())
-    async with _LOCKS[key][1]:
+    key = asyncio.get_running_loop(), tuple(argv), cwd
+    async with _LOCKS.setdefault(key, asyncio.Lock()):
         client = _CLIENTS.get(key)
-        if client is not None and not client.closed and client.loop is loop:
+        if client is not None and not client.closed:
             return client
-        if transport_factory is not None:
-            transport = transport_factory(argv, cwd)
-        else:
-            transport = ProcessTransport(argv, cwd)
-        if hasattr(transport, "start"):
-            await transport.start()
+        transport = (transport_factory or ProcessTransport)(argv, cwd)
         client = CodexClient(transport)
         try:
+            if hasattr(transport, "start"):
+                await transport.start()
             await client.start()
             await verify_no_mcp(client, disabled_mcp_servers(argv))
         except BaseException:
@@ -648,11 +647,9 @@ async def shared_client(
 
 
 async def close_all() -> None:
-    """Stop every app-server this process started (tests, shutdown)."""
-    for key, client in list(_CLIENTS.items()):
-        _CLIENTS.pop(key, None)
-        await client.close()
-    _LOCKS.clear()
+    """Stop the app-servers owned by this loop, including their readers."""
+    detach(_LOCKS)
+    await asyncio.gather(*(c.close() for c in detach(_CLIENTS)), return_exceptions=True)
 
 
 # ------------------------------------------------------------------------ provider
