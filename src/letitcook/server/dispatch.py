@@ -15,6 +15,7 @@ from ..capture.ring import shows_after
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..instant import TargetChanged
 from ..act.keys import normalize_key
 from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
@@ -278,6 +279,8 @@ class WireSink(Executor):
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
+        if self.instant and self.instant.gesture and cmd.verb != "release":
+            await s.wait_layout()
         bound = self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS
         point = cmd.activation if not self.releasing() and s.elements.expected else None
         if bound or point:
@@ -637,9 +640,24 @@ class SessionBrain(Brain):
             del self._clock_updates[cmd_id]
 
     async def _turn(self, turn):
-        result = await super()._turn(turn)
+        s = self.executor.s
+        self._turn_scope = s.input_scope()
+        try:
+            if turn == 1 and self.pointed:
+                await s.wait_layout()
+            result = await super()._turn(turn)
+        except TargetChanged as exc:
+            self.killswitch.trigger(str(exc))
+            return 0, True
         await self.report_updates()
         return result
+
+    async def _retry_ready(self, delay, frame, target):
+        # Even identical pixels can belong to a new foreground session.
+        ready = await super()._retry_ready(delay, frame, target)
+        if ready and self._turn_scope != self.executor.s.input_scope():
+            raise TargetChanged()
+        return ready
 
     async def run(self, task):
         result = await super().run(task)

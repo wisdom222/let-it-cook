@@ -147,6 +147,11 @@ class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
 
+class TargetChanged(InstantError):
+    def __init__(self):
+        super().__init__("Target changed. Please ask again.")
+
+
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | scroll | press | click | type | repeat | element | read

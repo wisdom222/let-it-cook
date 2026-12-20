@@ -220,6 +220,156 @@ def test_point_maps_into_current_image_and_is_not_reused(monkeypatch):
     assert "User pointed at" not in seen[1]
 
 
+@pytest.mark.parametrize(
+    "words",
+    ["click here", "scroll down", "What does this do?", "press tab", "Read this label", "Read the status label"],
+)
+@pytest.mark.parametrize(
+    "change", ["crop", "display", "windows", "queued", "planning", "same", "late", "late-crop", "missing"]
+)
+def test_speech_cannot_reinterpret_a_point_on_another_view(tmp_path, monkeypatch, words, change):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            planner = FakeProvider(script='done "explained"\n')
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            s = sim.session
+            meta = dict(region=[-128, 32, 128, 96], display=7, windows=1, scale=2)
+            sim.frame(LABEL)
+            await sim.receive("media.frame.meta", seq=s.ring.seq, **meta)
+
+            def update():
+                sim.frame(LABEL)
+                new = meta | {"changed_rect": []}
+                if change in ("crop", "queued", "planning", "late-crop"):
+                    new["region"] = [-132, 32, 128, 96]
+                if change == "display":
+                    new["display"] += 1
+                if change == "windows":
+                    new["windows"] += 1
+                if change in ("late", "late-crop", "missing"):
+                    frame = s.ring.newest()
+                    del frame.meta["meta_received"], frame.meta["captured"]
+                    return new
+                s.ring.newest().meta.update(new)
+
+            async def recognize(*_):
+                nonlocal pending
+                if change == "planning":
+                    asyncio.get_running_loop().call_soon(update)
+                elif change != "queued":
+                    pending = update()
+                return words
+
+            pending = None
+            s.transcribe = recognize
+            s.audio.extend(b"\x00\x10\x00\xf0" * 40)
+            await sim.receive("input.audio.end", pointer=dict(x=-100, y=80))
+            if change == "queued":
+                update()
+            await s.transcription
+            if pending and change != "missing":
+                await asyncio.sleep(0.005)
+                await sim.receive("media.frame.meta", seq=s.ring.seq, **pending)
+            await s.job
+            if change not in ("same", "late") and words not in ("press tab", "Read the status label"):
+                assert not planner.calls and not sim.lines and not sim.data("say")
+                assert "Target changed" in sim.data("error")[-1]["message"]
+                assert "InstantError" not in sim.data("error")[-1]["message"]
+            elif words.startswith("Read"):
+                assert sim.data("say") == [{"text": "Ready"}]
+            elif words == "press tab":
+                assert sim.lines == ["press tab"]
+            elif words == "What does this do?":
+                assert "User pointed at 28 48" in planner.calls[0]["messages"][1].content
+            else:
+                assert len(sim.lines) == 1 and " 28 48" in sim.lines[0]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["same", "moved", "missing", "superseded", "stop"])
+def test_a_jpeg_before_dispatch_needs_its_own_layout(tmp_path, monkeypatch, change):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            meta = dict(region=[0, 0, 128, 96], scale=2, windows=1)
+            await sim.receive("media.frame.meta", seq=s.ring.seq, **meta)
+            s.cfg.stt = "fake:scroll down"
+            s.target_app = None
+            emit, posted = s.emit, asyncio.Event()
+
+            def jpeg():
+                s.media(HEADER.pack(1, 0.2, s.ring.seq + 1) + s.ring.newest().jpeg)
+
+            async def inject(kind, **data):
+                if kind == "computer.label.updated" and data["label"] == "Working":
+                    jpeg()
+                    posted.set()
+                await emit(kind, **data)
+
+            s.emit = inject
+            await s.listen(VOICE, point=dict(x=40, y=50))
+            task = s.job
+            async with asyncio.timeout(1):
+                await posted.wait()
+                seq = s.ring.seq
+                if change == "superseded":
+                    jpeg()
+                if change == "stop":
+                    await s.stop()
+                if change != "missing":
+                    if change == "moved":
+                        meta["windows"] = 2
+                    await sim.receive("media.frame.meta", seq=seq, **meta)
+                if change != "stop":
+                    await task
+                else:
+                    assert task.done()
+            assert sim.lines == (["scroll 40 50 0 360"] if change == "same" else [])
+            assert not s.ring._waiters
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_planner_retry_cannot_reuse_a_point_after_switching_away_and_back(tmp_path, monkeypatch, changed):
+    from test_routines import app
+    from test_unreadable_reply_retry import PARSE, Planner, ProviderError
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.target_app = None
+            s.cfg.stt = "fake:What is this?"
+            state = dict(held=[], pointer=dict(x=40, y=50))
+            await sim.receive("client.state", frontmost_app="FixtureApp", **state)
+            await sim.receive("media.frame.meta", seq=s.ring.seq, region=[0, 0, 128, 96])
+
+            class Retry(Planner):
+                async def stream(self, messages, **kw):
+                    if changed and not self.calls:
+                        await sim.receive("client.state", frontmost_app="Other", **state)
+                        await sim.receive("client.state", frontmost_app="FixtureApp", **state)
+                    async for line in super().stream(messages, **kw):
+                        yield line
+
+            planner = Retry(ProviderError(PARSE), 'done "verified"\n')
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            await s.listen(VOICE, point=dict(x=40, y=50))
+            await s.job
+            assert "User pointed at 40 50" in planner.calls[0]["messages"][1].content
+            assert len(planner.calls) == (1 if changed else 2)
+            assert sim.lines == ([] if changed else ['done "verified"'])
+            if changed:
+                assert sim.data("error")[-1]["code"] == "stopped"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("bad", [True, "2", None, float("inf"), float("nan"), 10**500])
 def test_a_malformed_point_or_region_cannot_become_a_pixel(bad):
     frame = Frame(b"", 200, 100, 0, meta=dict(display=1))

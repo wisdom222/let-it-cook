@@ -39,7 +39,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import key_vendor, split_spec
 from ..capture.gate import scroll_changed
-from ..capture.ring import FrameRing
+from ..capture.ring import META_GRACE_S, FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
@@ -291,6 +291,7 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
+        self._has_frame_meta = False
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore(next_id=_task_ids.__next__)
         self.mode = "dry-run"
@@ -679,7 +680,7 @@ class Session:
                 or self.state.get("held")
                 or scope != self.instant_target()
             ):
-                raise instant.InstantError("Target changed. Please ask again.")
+                raise instant.TargetChanged()
 
     async def review_search(self, term, text):
         with self.input_review("search"):
@@ -767,7 +768,10 @@ class Session:
 
     def listen(self, pcm, early=None, point=None, request_id=None):
         # Bind at release, before create_task can yield to another client.state.
-        return self._listen(pcm, early, point, request_id, self.input_scope())
+        scope, layout = self.instant_target()
+        if point and layout:
+            point = dict(point, layout=layout)
+        return self._listen(pcm, early, point, request_id, scope)
 
     async def _listen(self, pcm, early, point, request_id, scope):
         try:
@@ -784,7 +788,7 @@ class Session:
                 await self.stop()
                 return
             if not self.same_input(scope, self.input_scope()):
-                raise instant.InstantError("Target changed. Please ask again.")
+                raise instant.TargetChanged()
             if await self.local_memory(text, request_id):
                 return
             if self.mode != "guide" and instant.needs_restatement(text):
@@ -874,7 +878,7 @@ class Session:
                         f.meta["captured"] = float(cap)
                     # The JPEG comes first: until this arrives, _settle
                     # cannot tell whether the frame says when it was captured.
-                    f.meta["meta_received"] = True
+                    f.meta["meta_received"] = self._has_frame_meta = True
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -1407,7 +1411,13 @@ class Session:
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
         if point and user and not routine:
-            b.pointed = lambda frame: instant.pointer_in_frame(point["x"], point["y"], frame, self.displays)
+            target = self.instant_target(point)
+
+            def locate(frame):
+                self.check_target(target)
+                return instant.pointer_in_frame(point["x"], point["y"], frame, self.displays)
+
+            b.pointed = locate
         self._turn_until = self._memory_until = math.inf
         self._skip_history = not (self.memory or b.cfg.guide)
         self.job = asyncio.create_task(self.plan(b, t, routine, routine_only))
@@ -1619,9 +1629,27 @@ class Session:
         except TimeoutError:
             return None
 
-    def instant_target(self):
+    def instant_target(self, point=None):
+        if point and "layout" in point:
+            return self.input_scope(), point["layout"]  # at speech release, before transcription
         frame = self.ring.newest()
         return self.input_scope(), frame.layout if frame and self.frame_ready(frame) else None
+
+    async def wait_layout(self):
+        """A Mac sends the JPEG just before its crop. Never substitute an older complete frame."""
+        f = self.ring.newest()
+        if self._has_frame_meta and f and not f.meta.get("meta_received"):
+            if not await self.ring.wait_for(
+                lambda f: f.seq == self.ring.seq and f.meta.get("meta_received"), META_GRACE_S, newest=True
+            ):
+                raise instant.TargetChanged()
+
+    def check_target(self, target):
+        original, layout = target
+        current, latest = self.instant_target()
+        if not self.same_input(original, current) or (layout and layout != latest):
+            raise instant.TargetChanged()
+        return current, latest
 
     async def verify_scroll(self, brain, base, cmd):
         """The Mac can acknowledge an ignored wheel event or send the pixels before the ack."""
@@ -1666,13 +1694,16 @@ class Session:
         self.mode = mode or self.mode
         t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
+        if not intent.gesture and (intent.kind != "read" or intent.text):
+            point = None
         targeted = (
-            intent.gesture
+            point
+            or intent.gesture
             or (self.mode == "drive" and intent.kind not in ("open", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
         if targeted and target is None:
-            target = self.instant_target()
+            target = self.instant_target(point)
         bound = self.elements.latest if intent.table else None
         binding = bound, self.table_layout(bound)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target, binding))
@@ -1695,16 +1726,14 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Let it Cook needs Screen Recording to act.")
-                if target:
-                    original, layout = target
-                    current, latest = self.instant_target()
-                    if not self.same_input(original, current) or (layout and layout != latest):
-                        raise instant.InstantError("Target changed. Please ask again.")
-                    b.executor.instant_target = current, latest  # check again after any safety decision
                 reading = intent.kind == "read"
+                if point:
+                    await self.wait_layout()
                 if reading or intent.table:
                     table = await self.synced_table()
-                    frame = self.ring.newest() or frame
+                frame = self.ring.newest() or frame
+                if target:
+                    b.executor.instant_target = self.check_target(target)  # recheck after any safety decision
                 px = instant.pointer_in_frame(point["x"], point["y"], frame, self.displays) if point else None
                 if point and px is None and intent.gesture:
                     raise instant.InstantError("The pointer left the shared view. Point again.")
