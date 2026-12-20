@@ -12,6 +12,7 @@ _SKIP = frozenset(
     "to is in of by at on as an or be do go your me my our if all so we will would could should this has it "
     "the and for are you can please about open show find get use prefer like always that from "
     "what how with into want need tell help remember page again last previous check read search list look up mode "
+    "lower raise increase decrease reduce higher down "
     "change adjust switch export set turn today tomorrow yesterday week month recent details saved latest "
     "monday tuesday wednesday thursday friday saturday sunday weekend "
     "where who which why when have had was did see new create make add another next current now "
@@ -24,7 +25,7 @@ _SKIP = frozenset(
 # Remove filler before taking adjacent pairs. Otherwise the last character
 # of a polite request can join the first character of an unrelated subject.
 _FILLER = re.compile(
-    r"查看|[显顯]示|[上下本这這][周週月]|[周週]末|[今明昨]天|怎[么麼][样樣]|[预預][报報]"
+    r"查看|[显顯]示|[上下本这這][周週月]|[周週]末|[今明昨]天(?![气氣])|怎[么麼][样樣]|[预預][报報]"
     r"|麻[烦煩]|[请請]?[帮幫]我|我想要?|[这這那][个個段条條次份些张張篇]|(?:查|看|找)一下"
     r"|(?:[周週]|星期|礼拜|禮拜)(?:[一二三四五六]|日(?![历曆])|天(?![气氣]))|(?:添加|新增)新?|的"
 )
@@ -34,11 +35,12 @@ _TOPICS = {
     for group in (
         ("calendar", "calendars", "日历", "日曆", "行事曆"),
         ("caption", "captions", "subtitle", "subtitles", "字幕"),
+        ("project", "projects", "项目", "項目", "專案"),
         ("weather", "天气", "天氣"),
         ("mail", "email", "emails", "邮件", "郵件"),
         ("reminder", "reminders", "提醒"),
-        ("volume", "音量"),
-        ("brightness", "亮度"),
+        ("volume", "音量", "louder", "quieter"),
+        ("brightness", "亮度", "brighter", "dimmer"),
         ("dark mode", "深色", "暗色"),
         ("light mode", "浅色", "淺色"),
         ("receipt", "receipts"),
@@ -53,8 +55,24 @@ _TOPICS = {
 # "北京天气" share a topic, but the accidental pair "京天" is not a place.
 _HAN_TOPIC = re.compile("(" + "|".join(k for k in _TOPICS if not k.isascii()) + ")")
 _SUBJECTS = frozenset(_TOPICS.values())
+# Distinguish volume controls from storage and unrelated audio requests.
+_NON_AUDIO = {"disk", "drive", "partition", "mount", "unmount", "storage", "statistics", "sales", "trading"}
+_SOUND_WORDS = {"sound", "audio", "声音", "聲音"}
+_LEVELS = _SOUND_WORDS | {"volume", "brightness"}
+# A conflicting request has no usable terms and cannot stand for “do that”.
+_AMBIGUOUS = frozenset()
+_UP = re.compile(
+    r"\b(?:increase|raise|higher|louder|brighter|(?<!look )up)\b|[调調开開][大高]|[提升]高|上[调調]|增大|[大高响響]一?[点點些]"
+)
+_DOWN = re.compile(
+    r"\b(?:decrease|reduce|lower|quieter|dimmer|down)\b|[调調开開][小低]|降低|下[调調]|[减減]小|[小低轻輕]一?[点點些]"
+)
+_SOUND_TARGET = re.compile(
+    r"(?:(?:(?:can|could|would) you )?(?:please )?(?:(?:turn|make) )?(?:(?:my|the|system) ){0,2}(?:audio|sound)(?: level| a bit)?"
+    r"|[请請]?(?:稍微)?把? *(?:系[统統])?[声聲]音 *[再要]? *一?[点點些]?[儿兒]?(?:好[吗嗎])?)"
+)
 # These requests often carry a place or project as a second keyword.
-_SPECIFIC = {"weather", "calendar", "budget", "invoice"}
+_SPECIFIC = {"weather", "calendar", "budget", "invoice", "project"}
 # Keep repetitions distinct from questions asking for an explanation.
 _REPEAT = re.compile(
     r"(?:(?:please|can you|could you) )?(?:again|do (?:it|that) (?:again|one more time)|repeat(?: it| that)?"
@@ -176,7 +194,21 @@ def _terms(text):
     words = {m[1] or m[0] for m in _WORDS.finditer(text)} - _SKIP
     if "weather" in words:
         words.difference_update(("forecast", "report"))
-    return {_TOPICS.get(w, w) for w in words}
+    words = {_TOPICS.get(w, w) for w in words}
+    if "volume" in words and (not words.isdisjoint(_NON_AUDIO) or re.search(r"\bvolume\s+of\b", text)):
+        words.remove("volume")
+    if not words.isdisjoint(_LEVELS):
+        higher, lower = _UP.search(text), _DOWN.search(text)
+        if (higher and lower) or re.search(r"\b(?:not|don['’]?t|never)\b|不[要必用]|[别別勿]", text):
+            return _AMBIGUOUS
+        if higher or lower:
+            direction = "↑" if higher else "↓"
+            if not words.isdisjoint(_SOUND_WORDS):
+                # Only treat sound as volume when the remaining words identify that control.
+                rest = (_UP if higher else _DOWN).sub(" ", text.rstrip(".。!！?？"))
+                return {"volume", direction} if _SOUND_TARGET.fullmatch(" ".join(rest.split())) else _AMBIGUOUS
+            words.add(direction)
+    return words
 
 
 def _slot(text):
@@ -282,15 +314,19 @@ class Recall:
         # The subject of "a report of disk usage" matters more than
         # "report". A generic head alone must not pull in another topic.
         if len(words) > 1 and " of " in q.lower():
-            words -= set(re.findall(r"\b(report|volume|summary|list|status|title|name) of\b", q.lower()))
+            words -= set(re.findall(r"\b(report|summary|list|status|title|name) of\b", q.lower()))
         # A request may appear in both sources. Prefer its latest actual
         # answer and compare topics before applying either result limit.
         subjects = words & _SUBJECTS
+        opposite = "↓" if "↑" in words else "↑" if "↓" in words else None
         prior, matches = {}, {}
 
         def match(key, terms):
             shared = words & terms
-            if subjects and shared.isdisjoint(subjects) and not terms.isdisjoint(_SUBJECTS):
+            # A broad topic can match details. A narrower query should not add a new topic.
+            if subjects and (shared.isdisjoint(subjects) or (subjects < words and not (terms & _SUBJECTS) <= subjects)):
+                return 0
+            if opposite in terms:
                 return 0
             # Two different places or projects sharing only the category
             # are a poor match, even when only one old task is available.
@@ -315,7 +351,7 @@ class Recall:
         if repeat or _FOLLOW.search(q):
             if interrupted or (history and _mentions_name(history[-1][0])):
                 return "", [], math.inf
-            if not prior and previous:
+            if not prior and previous and not subjects and words is not _AMBIGUOUS:
                 prior[previous[0].casefold()] = previous
         seen = {q.casefold(), *prior}
         ranked = []
@@ -323,6 +359,8 @@ class Recall:
         for tag, age, text, terms, deadline in self.index:
             if now >= deadline or (key := text.casefold()) in seen:
                 continue
+            if tag == "preference" and opposite:
+                continue  # An explicit direction supersedes defaults.
             if tag == "language":
                 score = 20
             elif tag == "name":
@@ -333,6 +371,11 @@ class Recall:
                 continue
             else:
                 score = match(key, terms) if tag == "task" else len(words & terms)
+            if score and tag == "preference" and subjects:
+                # A general tool preference can still match in full, e.g. “I use Safari”.
+                details = _terms(key)
+                if subjects.isdisjoint(details) and not details <= words:
+                    continue
             if score:
                 ranked.append((score, tag != "task", -age, text, deadline))
                 seen.add(key)

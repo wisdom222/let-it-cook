@@ -629,6 +629,21 @@ The `similar` sample has three project budgets, three cities and three preferenc
 
 The first attempt after tuning Similar scored 24/36 on Overlap. For example, 南京天气 and 北京天气 shared the incidental pair 京天. Splitting common topics before forming character pairs removes this match. The final Similar fixture also corrects one expected result. A question about Nanjing’s calendar should leave out the Nanjing weather. Both sets informed the rules. They test context selection only, with small additional CPU cost. Unusual place names, implicit references or an ambiguous modifier can still cause missing or unwanted matches.
 
+### When only one earlier task is available
+
+On the same Mac, we built the planner’s private hints with a language preference and one earlier task, either saved or in the conversation. Each path used 1,372 synthetic pairs covering places, weather and Mac controls. Freefall accepted plain memory text. Let it Cook used its structured snapshot. The table shows medians across all six run orders. Token totals use `o200k_base` on the hints alone.
+
+| Build and source | Relevant included / 212 | Unrelated included / 1,160 | Bytes | Tokens | p50 / p95 µs |
+|---|---:|---:|---:|---:|---:|
+| Freefall 67d3757, saved | 212 | 1,160 | 411,280 | 88,092 | 13.4 / 45.0 |
+| 2ee42d1, saved | 171 | 815 | 390,336 | 82,002 | 29.9 / 64.3 |
+| Revised, saved | 212 | 0 | 360,280 | 74,892 | 30.9 / 64.3 |
+| Freefall 67d3757, conversation | 212 | 1,160 | 785,836 | 182,412 | 14.5 / 47.4 |
+| 2ee42d1, conversation | 179 | 859 | 672,458 | 153,908 | 37.8 / 73.7 |
+| Revised, conversation | 212 | 0 | 417,520 | 89,506 | 38.3 / 73.6 |
+
+The first revision missed 21 pairs and included two unrelated ones per path. We used those errors to refine the [topic rules](../tests/test_task_topics.py), including the boundary between 昆明 and 天气. Another 1,245 pairs still missed four matches for “打开声音大点”. These are development results. No images, model calls or user data were involved. Median CPU time for conversation hints was 14 / 37 / 37.5 µs, with peak process memory around 41–43 MiB. The change adds 43 runtime lines.
+
 ### Preparing the scoped snapshot on macOS
 
 A separate Swift 6.4.4 release-mode test compared the memory store at commit 57a205f with validation on write and reload. Each store held the same 12 preferences and 12 tasks in one scope. Half the entries were in Chinese. The test alternated the order of the two implementations inside one process, discarded ten warm-up pairs per case and compared sorted JSON before and after the writes. The initial 1,293 bytes and the two subsequent snapshots matched exactly. Synthetic data and temporary private directories were used throughout.
