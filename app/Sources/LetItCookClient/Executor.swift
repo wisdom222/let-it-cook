@@ -495,10 +495,12 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
-        let t = clock.now()
+        let t = clock.now(), before = postedCount
         do {
             let guardLaunch: (() -> Bool)? = launch == nil ? nil : { [unowned self] in self.targetPID(at: nil) == pid }
             try postAll(planned, to: .process(pid), beforeKey: guardLaunch)
+        } catch PostError.windowChanged where postedCount != before {
+            return ExecOutcome(ok: false, error: "action_unverified", via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch is TargetLeftFront {
             return fail("target_changed")
         } catch let refused as RefusedKeys {

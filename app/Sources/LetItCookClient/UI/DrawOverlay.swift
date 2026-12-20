@@ -323,18 +323,7 @@ public final class DrawOverlayController {
     public static func window(at p: CGPoint, excluding pid: pid_t = ProcessInfo.processInfo.processIdentifier)
         -> (id: UInt32, origin: CGPoint, pid: pid_t)?
     {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] else { return nil }
-        for w in list {
-            guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  let owner = w[kCGWindowOwnerPID as String] as? pid_t, owner != pid,
-                  ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
-                  let b = w[kCGWindowBounds as String] as? NSDictionary,
-                  let r = CGRect(dictionaryRepresentation: b), r.contains(p),
-                  let id = w[kCGWindowNumber as String] as? UInt32 else { continue }
-            return (id, r.origin, owner)
-        }
-        return nil
+        AppWindow.visible().first { $0.pid != pid && $0.frame.contains(p) }.map { ($0.id, $0.frame.origin, $0.pid) }
     }
 
     static func origin(of window: UInt32) -> CGPoint? {

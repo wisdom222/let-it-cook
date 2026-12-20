@@ -18,10 +18,12 @@ public protocol EventPoster: AnyObject {
 public enum PostError: Error, CustomStringConvertible, Equatable {
     case createFailed(String)
     case noPostAccess
+    case windowChanged
     public var description: String {
         switch self {
         case .createFailed(let k): return "could not create \(k) event"
         case .noPostAccess: return "no permission to post events (Accessibility)"
+        case .windowChanged: return "off_target_window: the background window moved or closed"
         }
     }
 }
@@ -38,7 +40,8 @@ public final class RecordingPoster: EventPoster {
 public final class CGEventPoster: EventPoster {
     let source: CGEventSource?
     /// Last position we sent to each target, used for button events without coordinates.
-    var lastPoint: [PostTarget: CGPoint] = [:]
+    private var pointer: [PostTarget: (point: CGPoint, window: CGWindowID?)] = [:]
+    private var pressed: (target: PostTarget, id: CGWindowID)?
 
     public init() {
         source = CGEventSource(stateID: .privateState)
@@ -53,22 +56,9 @@ public final class CGEventPoster: EventPoster {
     static let windowUnderPointer = CGEventField(rawValue: 91)!
     static let windowThatCanHandle = CGEventField(rawValue: 92)!
 
-    /// The target app's on-screen window under `p`, else its frontmost normal window.
+    /// A point in the gap between two windows has no recipient.
     public static func windowID(pid: pid_t, at p: CGPoint) -> CGWindowID? {
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
-        var fallback: CGWindowID?
-        for w in info {
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                let id = w[kCGWindowNumber as String] as? CGWindowID,
-                let b = w[kCGWindowBounds as String] as? [String: CGFloat]
-            else { continue }
-            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return id }
-            if fallback == nil { fallback = id }
-        }
-        return fallback
+        AppWindow.visible(pid: pid).first { $0.frame.contains(p) }?.id
     }
 
     func tag(_ ev: CGEvent, flags: UInt64) {
@@ -76,7 +66,7 @@ public final class CGEventPoster: EventPoster {
         ev.flags = CGEventFlags(rawValue: flags)
     }
 
-    func deliver(_ ev: CGEvent, _ target: PostTarget) {
+    var deliver: (CGEvent, PostTarget) -> Void = { ev, target in
         switch target {
         case .system: ev.post(tap: .cghidEventTap)
         case .process(let pid): ev.postToPid(pid)
@@ -92,11 +82,29 @@ public final class CGEventPoster: EventPoster {
     }
 
     func currentPoint(_ target: PostTarget) -> CGPoint {
-        if let p = lastPoint[target] { return p }
+        if let p = pointer[target] { return p.point }
         return CGEvent(source: nil)?.location ?? .zero
     }
 
     private var downStrokes: [String: KeyStroke] = [:]
+    var windowAt: (pid_t, CGPoint) -> CGWindowID? = windowID
+
+    /// AppKit sends a whole drag and the release to the window that received
+    /// mouseDown. Only a new press can acquire a different window.
+    private func window(_ kind: OSEvent.Kind, at p: CGPoint, target: PostTarget) throws -> CGWindowID? {
+        guard case .process(let pid) = target else { return nil }
+        if kind == .mouseDrag || kind == .mouseUp {
+            guard let down = pressed, down.target == target else { throw PostError.windowChanged }
+            if kind == .mouseUp { pressed = nil }
+            return down.id
+        }
+        guard let id = windowAt(pid, p) else { throw PostError.windowChanged }
+        if kind == .mouseDown {
+            guard pressed == nil, pointer[target]?.window == id else { throw PostError.windowChanged }
+            pressed = (target, id)
+        }
+        return id
+    }
 
     public func post(_ e: OSEvent, to target: PostTarget) throws {
         lazy var point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
@@ -118,7 +126,8 @@ public final class CGEventPoster: EventPoster {
             if e.kind == .mouseDown || e.kind == .mouseUp {
                 ev.setIntegerValueField(.mouseEventClickState, value: Int64(e.clickState))
             }
-            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
+            let window = try window(e.kind, at: point, target: target)
+            if let wid = window {
                 // Events posted to a process skip the window server's hit test;
                 // without a window number AppKit cannot route the click.
                 ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
@@ -126,7 +135,7 @@ public final class CGEventPoster: EventPoster {
             }
             tag(ev, flags: e.flags)
             deliver(ev, target)
-            lastPoint[target] = point
+            pointer[target] = (point, window)
         case .keyDown, .keyUp:
             // Character keys follow the user's layout (AZERTY code 0 is "q").
             guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),

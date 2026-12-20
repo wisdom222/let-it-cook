@@ -1,6 +1,29 @@
 import CoreGraphics
 import Foundation
 
+/// Visible document windows in front-to-back order. Drive's obstruction
+/// check separately includes panels, banners and higher window levels.
+struct AppWindow {
+    let id: CGWindowID
+    let pid: pid_t
+    let frame: CGRect
+
+    static func visible(pid: pid_t? = nil, in rows: NSArray? = nil) -> some Sequence<AppWindow> {
+        // Bridge only the rows we visit. A point lookup stops on the first match.
+        let list = rows ?? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as NSArray? ?? []
+        return list.lazy.compactMap { item -> AppWindow? in
+            guard let row = item as? NSDictionary, let owner = row[kCGWindowOwnerPID] as? pid_t,
+                  owner > 0, pid == nil || pid == owner, row[kCGWindowIsOnscreen] as? Bool != false,
+                  row[kCGWindowLayer] as? Int == 0, (row[kCGWindowAlpha] as? Double ?? 1) > 0,
+                  let id = row[kCGWindowNumber] as? CGWindowID, id != kCGNullWindowID,
+                  let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),
+                  r.size.width > 0, r.size.height > 0, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
+            else { return nil }
+            return AppWindow(id: id, pid: owner, frame: r)
+        }
+    }
+}
+
 /// Let it Cook's own windows as the drive-mode click check sees them. AppKit
 /// state lives on the main thread, but commands run on the input queue, and
 /// `ClientSession.halt` waits on that queue from main, so the check cannot
@@ -13,9 +36,9 @@ public enum OwnWindows {
     /// Record whether window `number` ignores mouse events right now.
     public static func set(_ number: Int, ignoresMouseEvents: Bool) {
         guard number > 0 else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        if ignoresMouseEvents { clickThrough.insert(number) } else { clickThrough.remove(number) }
+        lock.withLock {
+            if ignoresMouseEvents { clickThrough.insert(number) } else { clickThrough.remove(number) }
+        }
     }
 
     /// Parts of click-through windows that still take clicks (Quartz global
@@ -23,15 +46,11 @@ public enum OwnWindows {
     /// as the pointer reaches it. Each `source` (the pill, the drawings)
     /// keeps its own list.
     public static func setTakingClicks(_ rects: [CGRect], source: String = "pill") {
-        lock.lock()
-        defer { lock.unlock() }
-        takingClicks[source] = rects
+        lock.withLock { takingClicks[source] = rects.isEmpty ? nil : rects }
     }
 
     public static func snapshot() -> (clickThrough: Set<Int>, takingClicks: [CGRect]) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (clickThrough, takingClicks.keys.sorted().flatMap { takingClicks[$0] ?? [] })
+        lock.withLock { (clickThrough, takingClicks.keys.sorted().flatMap { takingClicks[$0] ?? [] }) }
     }
 
     /// The drawing layer's windows and whether frames may show them
@@ -41,15 +60,13 @@ public enum OwnWindows {
     private static var drawVisible = true
 
     public static func setDrawWindows(_ ids: [UInt32], visible: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        drawWindows = ids
-        drawVisible = visible
+        lock.withLock {
+            drawWindows = ids
+            drawVisible = visible
+        }
     }
 
     public static func drawLayer() -> (ids: [UInt32], visible: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (drawWindows, drawVisible)
+        lock.withLock { (drawWindows, drawVisible) }
     }
 }

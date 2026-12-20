@@ -633,14 +633,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// On-screen normal windows of one process, Quartz global points.
     static func windowBounds(pid: pid_t) -> [CaptureSource.Bounds] {
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
-        return info.compactMap { w in
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
-            return (Double(b["X"] ?? 0), Double(b["Y"] ?? 0), Double(b["Width"] ?? 0), Double(b["Height"] ?? 0))
-        }
+        AppWindow.visible(pid: pid).map { ($0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height) }
     }
 
     /// The pure part of emit() for target-app capture: black out everything

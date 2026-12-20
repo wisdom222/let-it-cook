@@ -391,6 +391,12 @@ In an isolated Swift build, synthetic Accessibility fields counted focus and sum
 
 We also tested held keys and mismatched process IDs with simulated controls. The previous executor treated 2,400 modified clicks, Returns and Escapes as plain Accessibility actions. The revised one preserved the planned events and flags in all 2,400. All 700 commands with a foreign focus, hit or parent stopped before reading that control or posting input. In a separate test of numbered fields, 1,600 attempts to focus or press a text field with an unknown or different focus stopped without reporting success or clicking again. These counts cover repeated variations in a test harness, not independent app sessions.
 
+### Window routing
+
+Across 12,000 synthetic stacks, overlay placement, background pointing and capture masking agreed with the expected visible windows, including gaps, transparent windows and invalid geometry. For one eight-step background drag, recording the mouse events showed two window lookups instead of eleven. The button went up in the window that received the press even when a second window moved in front. A second click in a double-click stopped if the window changed.
+
+For timing we copied a real Window Server record for an off-display test window, changing the owner of nonmatching rows. In an optimized Swift build, finding the target in row 25 of 48 took 84.9 µs before and 5.5 µs after switching to lazy lookup. In row 2 of 2 it took 4.8 and 1.5 µs. These are medians of 14 alternating batches and exclude the system query and event delivery. Building rows as Swift dictionaries instead changes the cost of conversion and can favor the earlier implementation.
+
 ### Reading real Mac controls
 
 The release clients for Freefall 4ddb9ab, [Let it Cook be6e9e3](https://github.com/wisdom222/let-it-cook/commit/be6e9e3642721bb983326239925acd73380dc08c) and the revised client read the same local test windows through Accessibility. The first three cases used FixtureApp. The fourth used an AppKit window with 120 synthetic controls, including five password fields. Each block discarded two warm-ups and timed 32 reads. Three rounds rotated the order and repeated it in reverse, for 192 reads per build per window. The table gives median / p95 milliseconds to produce the numbered table.

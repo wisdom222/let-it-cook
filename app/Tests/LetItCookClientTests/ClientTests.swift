@@ -626,6 +626,63 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         return r
     }
 
+    @Test func visibleDocumentWindowsPreserveOrderAndRejectInvalidBounds() {
+        var hidden = row(42, layer: 0, -40, -8, 30, 80, number: 10)
+        hidden[kCGWindowIsOnscreen as String] = false
+        var incomplete = hidden
+        incomplete[kCGWindowIsOnscreen as String] = true
+        incomplete[kCGWindowBounds as String] = ["Width": 100, "Height": 50]
+        let rows = [hidden, incomplete, row(42, layer: 0, 50, 50, -100, 80, number: 11),
+                    row(42, layer: 0, 0, .infinity, 80, 90, number: 12),
+                    row(42, layer: 0, 0, 20, 80, 90, alpha: 0, number: 13),
+                    row(42, layer: 3, 0, 20, 80, 90, number: 14),
+                    row(41, layer: 0, -40, -8, 30, 80, number: 15),
+                    row(42, layer: 0, -40, -8, 30, 80, alpha: 0.5, number: 16),
+                    row(42, layer: 0, 0, 0, 100, 80, number: 17)] as NSArray
+        #expect(AppWindow.visible(in: rows).map(\.id) == [15, 16, 17])
+        let owned = AppWindow.visible(pid: 42, in: rows)
+        #expect(owned.first { $0.frame.contains(CGPoint(x: -40, y: -8)) }?.id == 16)
+        #expect(owned.first { $0.frame.contains(CGPoint(x: -10, y: 0)) } == nil)
+    }
+
+    @Test(arguments: ["gap", "before", "between", "drag", "cancel", "stable"])
+    func backgroundGesturesStayWithTheWindowThatReceivedMouseDown(change: String) {
+        let poster = CGEventPoster()
+        var queries = 0, types = [CGEventType](), ids = [Int64]()
+        poster.windowAt = { _, _ in
+            queries += 1
+            if change == "gap" { return nil }
+            if change == "before" && queries > 1 { return 102 }
+            return change == "stable" || queries <= 2 ? 101 : 102
+        }
+        poster.deliver = { event, target in
+            #expect(target == .process(.max))
+            let id = event.getIntegerValueField(CGEventPoster.windowUnderPointer)
+            #expect(id == event.getIntegerValueField(CGEventPoster.windowThatCanHandle))
+            ids.append(id)
+            types.append(event.type)
+        }
+        let e = Executor(mode: .background, poster: poster)
+        e.boundTarget = { ProcessIdentity(pid: .max, startSec: 1, startUsec: 0) }
+        e.targetAlive = { _ in true }
+        e.preferAX = false
+        e.interruption = { change == "cancel" && types.contains(.leftMouseDragged) ? .moved : nil }
+        let m = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        let drag = change == "drag" || change == "cancel"
+        let result = e.execute(line(drag ? "drag 10 10 400 400" : "double 10 10"), mapping: m)
+        #expect(ids.allSatisfy { $0 == 101 } && e.held.isEmpty)
+        switch change {
+        case "gap": #expect(!result.ok && types.isEmpty)
+        case "before": #expect(!result.ok && types == [.mouseMoved])
+        case "between":
+            #expect(result.error == "action_unverified" && types == [.mouseMoved, .leftMouseDown, .leftMouseUp])
+        case "drag", "cancel":
+            #expect(result.ok == (change == "drag") && queries == 2 && types.last == .leftMouseUp)
+            #expect(types.filter { $0 == .leftMouseDragged }.count == (change == "drag" ? 8 : 2))
+        default: #expect(result.ok && queries == 3 && types.count == 5)
+        }
+    }
+
     /// Every layer counts: a floating panel, banner, Dock or menu from
     /// another app over the target takes the click, so the point is refused.
     @Test func clickStackCountsWindowsOnEveryLayer() {
