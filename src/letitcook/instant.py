@@ -1,6 +1,7 @@
 """Instant commands: a small English, Spanish and Chinese grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    switch to <known app>      -> open "<name>" when the Mac can verify activation
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -98,31 +99,12 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+_SHORTCUT_KEYS = {"back": "[", "forward": "]", "find": "f", "reload": "r", "new_tab": "t", "undo": "z"}
+BROWSER_ONLY = frozenset(_SHORTCUT_KEYS) - {"undo"}
 # Browser names (macOS localizedName), lowercased.
 _BROWSER_NAMES = frozenset(
-    {
-        "chrome",
-        "edge",
-        "arc",
-        "orion",
-        "zen",
-        "zen browser",
-        "duckduckgo",
-        "librewolf",
-        "tor browser",
-        "mullvad browser",
-        "waterfox",
-        "floorp",
-        "vivaldi",
-        "sigmaos",
-        "dia",
-        "comet",
-        "thorium",
-        "yandex",
-        "whale",
-        "naver whale",
-    }
+    "chrome|edge|arc|orion|zen|zen browser|duckduckgo|librewolf|tor browser|mullvad browser|waterfox|floorp|"
+    "vivaldi|sigmaos|dia|comet|thorium|yandex|whale|naver whale".split("|")
 )
 # Families with channels and editions: "Google Chrome Canary", "Firefox
 # Developer Edition", "Safari Technology Preview", "Microsoft Edge Beta".
@@ -138,10 +120,6 @@ def is_browser(app: str | None) -> bool:
         return False
     name = app.strip().lower().removesuffix(".app").strip()
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
-
-
-def _shortcut_keys(name: str) -> tuple[str, ...]:
-    return "cmd", {"back": "[", "forward": "]", "find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
 
 
 _REPEAT = re.compile(
@@ -212,15 +190,32 @@ _CHINESE = {
         "go back": "返回上一页 返回上一頁",
         "go forward": "前进一页 前進一頁",
         "reload": "刷新页面 刷新頁面 重新整理頁面",
-        "open Finder": "打开访达 打開訪達",
-        "open Notes": "打开备忘录 打開備忘錄",
-        "open Calendar": "打开日历 打開日曆 打開行事曆",
-        "open Calculator": "打开计算器 打開計算器 打開計算機",
-        "open Mail": "打开邮件 打開郵件",
-        "open System Settings": "打开系统设置 打開系統設置 打開系統設定",
     }.items()
     for phrase in alternatives.split()
 }
+# Exact app names only. A switch must never open a file, address or folder.
+_MAC_APPS = {
+    alias.lower(): app
+    for app, alternatives in {
+        "Safari": "",
+        "Xcode": "",
+        "Firefox": "",
+        "Google Chrome": "Chrome",
+        "Finder": "访达 訪達",
+        "Notes": "备忘录 備忘錄",
+        "Calendar": "日历 日曆 行事曆",
+        "Calculator": "计算器 計算器 計算機",
+        "Mail": "邮件 郵件",
+        "TextEdit": "文本编辑 文字編輯",
+        "System Settings": "系统设置 系統設置 系統設定",
+        "Reminders": "提醒事项 提醒事項",
+        "Preview": "预览 預覽",
+        "Messages": "信息 訊息",
+        "Photos": "照片",
+    }.items()
+    for alias in (app, *alternatives.split())
+}
+_SWITCH = re.compile(r"(?:switch\s+to\s+(?:the\s+)?|切[换換]到\s*)([\w ]{1,60}?)(?:\s+app)?", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_CLICK = r"(?:点击|點擊|按一下)"
 
@@ -395,6 +390,7 @@ def match(
     last_scroll: tuple[float, int, int] | None = None,
     now: float | None = None,
     app: str | None = None,
+    activate: bool = False,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -411,19 +407,18 @@ def match(
     request = _request(text)
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    if activate and (m := _SWITCH.fullmatch(request.rstrip("。！.!"))):
+        if name := _MAC_APPS.get(m[1].lower()):
+            return Intent("open", text=name)
     if request and "\u3400" <= request[0] <= "\u9fff":
         zh = request.rstrip("。！.!")
-        if zh.startswith("開啟"):
-            zh = "打開" + zh[2:]
         if zh.startswith(("输入", "輸入")):
             if not (literal := _quoted(zh[2:])):
                 return None
             return Intent("type", text=literal) if literal.isprintable() and len(literal) <= MAX_TYPE_CHARS else None
-        if m := re.fullmatch(r"打[开開]\s*(Safari|Finder|Xcode|Notes|Mail|Calendar|Chrome|Firefox)", zh, re.I):
-            request = "open " + m[1]
-        elif zh in _CHINESE:
-            request = _CHINESE[zh]
-        else:
+        if zh.startswith(("打开", "打開", "開啟")) and (name := _MAC_APPS.get(zh[2:].strip().lower())):
+            return Intent("open", text=name)
+        if not (request := _CHINESE.get(zh)):
             return None
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
@@ -473,7 +468,7 @@ def match(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup))
+            return Intent("press", keys=("cmd", _SHORTCUT_KEYS[m.lastgroup]))
 
     if verb == "type" and rest:
         q = _quoted(rest)

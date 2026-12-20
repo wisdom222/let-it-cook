@@ -308,6 +308,10 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = LetItCook.capabilities
+        if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
+           config.captureMode == .screen, config.targetApp == nil {
+            c.append("open.active")
+        }
         if config.ownerToken != nil, config.localRetry != nil { c.append(EventType.speechLocal) }
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
         if config.ownerToken != nil, events.memoryReview != nil { c.append(EventType.memoryReview) }

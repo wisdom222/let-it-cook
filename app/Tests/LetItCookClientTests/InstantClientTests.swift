@@ -28,6 +28,73 @@ import Testing
         return e
     }
 
+    @MainActor @Test func activatingAnAppRequiresUnrestrictedDriveWithConsentAndAnOwner() {
+        var cfg = SessionConfig()
+        func enabled() -> Bool { ClientSession(config: cfg).capabilities.contains("open.active") }
+        cfg.mode = .drive
+        cfg.captureMode = .screen
+        #expect(!enabled())
+        cfg.driveConsent = true
+        #expect(!enabled())
+        cfg.ownerToken = ""
+        #expect(!enabled())
+        cfg.ownerToken = "fixture"
+        #expect(enabled())
+        cfg.driveConsent = false
+        #expect(!enabled())
+        cfg.driveConsent = true
+        cfg.targetApp = "FixtureApp"
+        #expect(!enabled())
+        cfg.targetApp = nil
+        cfg.captureMode = .app
+        #expect(!enabled())
+        cfg.captureMode = .screen
+        for mode in InputMode.allCases where mode != .drive {
+            cfg.mode = mode
+            #expect(!enabled())
+        }
+    }
+
+    @Test func workspaceReplyMustMatchTheBundleAndReachTheFront() {
+        let e = executor(.drive, opens: Opens())
+        let path = "/Applications/Fixture.app"
+        let url = URL(fileURLWithPath: path)
+        e.launchWait = 0
+        for pid in [0, -1, e.ownPID, 4242] {
+            #expect(!e.confirmLaunch(path: path, bundle: url, pid: pid, activate: true))
+        }
+        #expect(!e.confirmLaunch(path: path, bundle: nil, pid: 3131, activate: true))
+        #expect(!e.confirmLaunch(path: "/Applications/Other.app", bundle: url, pid: 3131, activate: true))
+        var checks = 0
+        e.frontmostPID = { checks += 1; return checks == 1 ? 3131 : 4242 }
+        e.launchWait = 1
+        #expect(e.confirmLaunch(path: path, bundle: url, pid: 4242, activate: true))
+        #expect(checks == 2)
+        checks = 0
+        e.interruption = { checks == 1 ? .stopping : nil }
+        #expect(!e.confirmLaunch(path: path, bundle: url, pid: 4242, activate: true))
+        #expect(checks == 1 && e.postedCount == 0)
+    }
+
+    @Test func backgroundLaunchVerifiesBindingWithoutTakingFocus() {
+        let e = executor(.background, opens: Opens())
+        let path = "/Applications/Fixture.app"
+        e.frontmostPID = { Issue.record("Background should never wait for the foreground"); return nil }
+        func verified() -> Bool {
+            e.confirmLaunch(path: path, bundle: URL(fileURLWithPath: path), pid: 4242, activate: false)
+        }
+        #expect(verified())
+        e.boundTarget = { nil }
+        #expect(!verified())
+        e.targetAlive = { _ in true }
+        e.boundTarget = { ProcessIdentity(pid: 4343, startSec: 1, startUsec: 0) }
+        #expect(!verified())
+        e.boundTarget = { ProcessIdentity(pid: 4242, startSec: 1, startUsec: 0) }
+        #expect(verified())
+        e.targetAlive = { _ in false }
+        #expect(!verified())
+    }
+
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
         let opens = Opens()
         for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),

@@ -17,6 +17,7 @@ from letitcook.commands import Command, Rejected, parse_line
 from letitcook.config import Config
 from letitcook.safety.gate import SafetyGate
 from letitcook.server import Hub
+from letitcook.server.dispatch import MissingKey
 from letitcook.server.session import HEADER
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
@@ -81,10 +82,52 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
     ],
 )
 def test_grammar_matches(text, kind, extra):
-    m = instant.match(text)  # cmd zoom; ctrl off macOS (test_platform.py)
+    m = instant.match(text)
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
+
+
+@pytest.mark.parametrize(
+    "text, app",
+    [
+        ("switch to safari", "Safari"),
+        ("Please switch to the Calendar app.", "Calendar"),
+        ("Switch to Chrome!", "Google Chrome"),
+        ("切换到访达", "Finder"),
+        ("请切换到计算器。", "Calculator"),
+        ("請切換到備忘錄", "Notes"),
+        ("切换到 Xcode", "Xcode"),
+    ],
+)
+def test_switch_needs_an_explicit_app_and_activation_support(text, app):
+    assert instant.match(text) is None
+    assert instant.match(text, activate=True) == instant.Intent("open", text=app)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "switch to dark mode",
+        "switch to email",
+        "switch to ~/Documents",
+        "switch to Safari and Mail",
+        "switch to Safari.com",
+        "switch to Notes instead of Mail",
+        "switch to the last window",
+        "切换到邮件然后发送",
+        "切换到浏览器",
+        "切换到下一页",
+        "切换到 Safari，打开网站",
+        "不要切换到访达",
+    ],
+)
+def test_switch_never_opens_a_guess_or_part_of_a_task(text):
+    assert instant.match(text, activate=True) is None
+
+
+def test_switching_tabs_still_navigates_in_place():
+    assert instant.match("switch to the next tab", activate=True) == instant.match("next tab")
 
 
 @pytest.mark.parametrize(
@@ -306,7 +349,7 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", *, capabilities=(), **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -318,6 +361,7 @@ async def client(mode="dry-run", **cfg):
                 "session.create",
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
+                capabilities=list(capabilities),
                 drive_consent=True,
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
@@ -389,6 +433,67 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
     assert net.calls == []
     assert statistics.median(to_command) < 50
     assert statistics.median(to_ack) < 50
+
+
+@pytest.mark.parametrize("voice", [False, True])
+@pytest.mark.parametrize("error", [None, "action_unverified", "open_timeout"])
+def test_switch_waits_for_the_mac_and_never_retries(monkeypatch, voice, error):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["open.active"], stt="fake:switch to safari") as (ws, s):
+            if voice:
+                # The fake recognizer returns three words per second.
+                await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 14400)
+                await send(ws, "input.audio.end")
+            else:
+                await send(ws, "input.text.append", text="切换到 Safari")
+            assert (await until(ws, "computer.safety.finished"))["outcome"] == "allow"
+            (command,) = (await until(ws, "computer.commands"))["cmds"]
+            assert command["line"] == 'open "Safari"' and command["mode"] == "drive"
+            assert not s.job.done()
+            await ack(ws, command, ok=not error, error=error)
+            await asyncio.wait_for(s.job, 1)
+            if error:
+                warning = (await until(ws, "error", code="instant"))["message"]
+                assert "may have gone through" in warning and "Safari" not in warning
+            result = await until(ws, "task.updated", state="stopped" if error else "done")
+            assert result["outcome"] == ("stopped" if error else "completed")
+            assert not s.pending and len(s.acted) <= 1
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize(
+    "case", ["background", "dry-run", "external", "legacy", "private", "target", "mcp", "replay", "planner", "compound"]
+)
+def test_no_direct_switch_outside_a_user_request_in_full_drive(monkeypatch, case):
+    net = NoNetwork(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def run():
+        async with client("drive", capabilities=["open.active"]) as (_, s):
+            if case == "external":
+                s.owner = False
+            if case == "legacy":
+                s.capabilities.clear()
+            if case == "private":
+                s.capture_mode = "app"
+            if case == "target":
+                s.target_app = "Mail"
+            with pytest.raises(MissingKey):
+                await s.start(
+                    "switch to Safari and Mail" if case == "compound" else "switch to Safari",
+                    mode=case if case in ("background", "dry-run") else None,
+                    user=case != "mcp",
+                    key="history" if case == "replay" else None,
+                    provider=s.cfg.provider if case == "planner" else None,
+                )
+            assert not s.acted and s.job is None
+
+    asyncio.run(run())
+    assert not net.calls
 
 
 def test_instant_runs_through_gate_and_mode(monkeypatch):

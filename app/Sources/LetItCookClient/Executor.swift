@@ -79,6 +79,7 @@ public final class Executor {
     // open must never send its next keys to the window in front.
     private enum Launch { case app(NSRunningApplication), pending(String?) }
     private var launch: Launch?
+    private var activatedName: String?
     var launchWait = 2.0
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
@@ -741,17 +742,27 @@ public final class Executor {
         }
         if failed { return "open_failed" }
         if case .folder = target { return nil }
-        if !activate, let opened {
-            guard opened.processIdentifier > 0, opened.processIdentifier != self.ownPID, !opened.isTerminated else {
-                return "no_target_app"
-            }
-            if case .app(let path) = target,
-               opened.bundleURL?.standardizedFileURL.path != URL(fileURLWithPath: path).standardizedFileURL.path {
-                return "target_changed"
-            }
-            self.launch = .app(opened)
+        guard let opened else {
+            if case .app = target { return "action_unverified" }
+            return nil
         }
+        let pid = opened.processIdentifier
+        if case .app(let path) = target {
+            guard self.confirmLaunch(path: path, bundle: opened.bundleURL, pid: pid, activate: activate),
+                  !opened.isTerminated else { return "action_unverified" }
+            if activate { self.activatedName = opened.localizedName }
+        } else if !activate && (pid <= 0 || pid == self.ownPID || opened.isTerminated) {
+            return "no_target_app"
+        }
+        if !activate { self.launch = .app(opened) }
         return nil
+    }
+
+    /// Workspace can finish before the app comes to the front. Only wait on the input queue.
+    func confirmLaunch(path: String, bundle: URL?, pid: pid_t, activate: Bool) -> Bool {
+        guard pid > 0, pid != ownPID, bundle?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path,
+              !interrupted, !activate || waitFrontmost(pid, timeout: launchWait) else { return false }
+        return !interrupted && (boundTarget == nil || capturedApp?.pid == pid)
     }
 
     /// Set by the session. Missing capture identity must never select a default browser.
@@ -820,6 +831,7 @@ public final class Executor {
             return fail("target_changed")
         }
         if retarget { lastPID = nil; launch = .pending(nil) }
+        activatedName = nil
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         if retarget, case .app(let app) = launch {
             lastPID = app.processIdentifier
@@ -834,10 +846,7 @@ public final class Executor {
             if let pid = path.flatMap(runningPID), pid > 0, pid != ownPID { lastPID = pid }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
-            observed["opened_app"] = app.localizedName
-        }
+        observed["opened_app"] = activatedName
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
 
@@ -1019,8 +1028,8 @@ public final class Executor {
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
     }
 
-    func waitFrontmost(_ pid: pid_t) -> Bool {
-        let deadline = clock.now() + frontmostWait
+    func waitFrontmost(_ pid: pid_t, timeout: Double? = nil) -> Bool {
+        let deadline = clock.now() + (timeout ?? frontmostWait)
         while !interrupted {
             if frontmostPID() == pid { return true }
             guard clock.now() < deadline else { break }

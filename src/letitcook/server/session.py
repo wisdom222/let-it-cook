@@ -237,6 +237,7 @@ def delivery_warning(brain):
         "input_unverified",
         "replacement_unverified",
         "action_unverified",
+        "open_timeout",
         "search_press_failed",
         "no acknowledgement",
     )
@@ -1296,14 +1297,13 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
-        self.validate_mode(mode or self.mode)
+        mode = mode or self.mode
+        self.validate_mode(mode)
         last, self.last_scroll = self.last_scroll, None
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
-            if routine and (
-                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-            ):
+            if routine and (not self.private_capture or routine.target != self.target_app or mode == "guide"):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         if routine_only:
             if not routine or not 2 <= len(routine.steps) <= 12 or any(step.action == "plan" for step in routine.steps):
@@ -1317,34 +1317,38 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            scroll = (
-                last[1]
-                if user and last and (mode or self.mode) == self.mode and last[0] == self.scroll_target()
-                else None
+            scroll = last[1] if user and last and mode == self.mode and last[0] == self.scroll_target() else None
+            activate = (
+                user
+                and self.owner
+                and mode == "drive"
+                and self.capture_mode == "screen"
+                and not self.target_app
+                and "open.active" in self.capabilities
             )
-            intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app)
+            intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app, activate=activate)
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
-                if not intent and (mode or self.mode) != "guide":
+                if not intent and mode != "guide":
                     # Match a candidate without blocking the socket that delivers its AX update.
                     intent = instant.named(text, self.current_table(pending=True))
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user, point=point)
-        if not routine and user and (mode or self.mode) in ("background", "drive") and is_repeat(text):
+        if not routine and user and mode in ("background", "drive") and is_repeat(text):
             # A saved title can help answer a question. It is not proof of
             # what just ran, particularly after a reconnect or an interruption.
             recent = self.history
-            if self._interrupted or not recent or not is_subject(recent[-1]) or (mode and mode != self.mode):
+            if self._interrupted or not recent or not is_subject(recent[-1]) or mode != self.mode:
                 await self.emit("error", code="instant", message="Please say the full request to repeat it.")
                 return
         if not routine_only:
             self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode):
             raise DryRunOnly()
         previous = self.mode
-        self.mode = mode or self.mode
+        self.mode = mode
         try:
             b = self.brain(
                 provider,
