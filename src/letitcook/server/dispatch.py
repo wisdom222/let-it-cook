@@ -622,7 +622,7 @@ class SessionBrain(Brain):
             result = await super()._turn(turn)
         except TargetChanged as exc:
             self.killswitch.trigger(str(exc))
-            return 0, True
+            return 0
         await self.report_updates()
         return result
 

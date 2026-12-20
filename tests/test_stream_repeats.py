@@ -186,6 +186,217 @@ def test_rejection_closes_stream_and_does_not_wait_for_another_token():
 
 
 @pytest.mark.parametrize(
+    "reason", ["denied", "dispatch", "dispatch_cancel", "user", "replan", "open", "read", "cancel", "refused"]
+)
+def test_ending_a_turn_does_not_require_another_model_token(reason):
+    from letitcook.decide.fake import FakeDecider
+    from letitcook.providers.base import ProviderError
+    from letitcook.types import Frame
+
+    async def check():
+        decider = FakeDecider({"risk": 4, "needs_replan": 1})
+        brain, provider, backend, _ = _live(
+            "", decider=decider, max_turns=1, replan_check=reason == "replan", private_drive=reason == "refused"
+        )
+        brain.gate.live = True
+        closed = []
+
+        async def stalled(*args, **kwargs):
+            try:
+                if reason == "denied":
+                    yield "hold shift\npress cmd+delete\n"
+                elif reason == "refused":
+                    yield "hold shift\npress cmd+tab\n"
+                elif reason.startswith("dispatch"):
+                    yield "click 1 1\n"
+                elif reason == "replan":
+                    brain.ring.push(Frame(b"dialog", 1280, 831, brain.clock.now()))
+                elif reason == "user":
+                    asyncio.get_running_loop().call_soon(brain.interrupt, "user takeover")
+                elif reason == "read":
+                    raise TimeoutError("provider timeout")
+                elif reason == "cancel":
+                    asyncio.get_running_loop().call_soon(job.cancel)
+                await asyncio.Future()
+            finally:
+                closed.append(True)
+
+        def cannot_open(*args, **kwargs):
+            raise ProviderError("stream unavailable")
+
+        async def cannot_dispatch(*args, **kwargs):
+            if reason == "dispatch_cancel":
+                raise asyncio.CancelledError
+            raise ValueError("dispatch failed")
+
+        if reason.startswith("dispatch"):
+            brain._dispatch = cannot_dispatch
+        provider.stream = cannot_open if reason == "open" else stalled
+        before = asyncio.all_tasks()
+        job = asyncio.create_task(brain.run("test"))
+        async with asyncio.timeout(1) as deadline:
+            if reason in ("cancel", "dispatch_cancel"):
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            else:
+                result = await job
+                if reason in ("dispatch", "open", "read"):
+                    assert result.status == "error" and bool(result.failed_model) == (reason != "dispatch")
+                elif reason == "denied":
+                    assert result.status == "stopped"
+                elif reason == "refused":
+                    assert result.status == "max_turns" and not brain.gate.held
+                else:
+                    assert result.status == "max_turns" and brain.interrupted.is_set()
+        assert not deadline.expired()
+        assert closed == ([] if reason == "open" else [True])
+        assert not asyncio.all_tasks() - before and not brain.ring._waiters and not brain._reads
+        expected = [("key_down", "shift"), ("key_up", "shift")] if reason in ("refused", "denied") else []
+        assert [(e.kind, e.key) for e in backend.posted] == expected
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("reason", ["user", "user_cancel", "cancel_user", "cleanup", "provider"])
+def test_interrupted_reply_never_confirms_an_old_done_or_swallows_cancellation(reason):
+    async def check():
+        brain, provider, backend, _ = _live("", verify_done=False, max_turns=1)
+
+        async def stream(*args, **kwargs):
+            yield 'done "old"\n'
+            while not brain.timings:
+                await asyncio.sleep(0)
+            if reason == "cancel_user":
+                job.cancel()
+            if reason == "provider":
+                raise asyncio.CancelledError
+            brain.interrupt("user takeover")
+            if reason == "user_cancel":
+                job.cancel()
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                if reason == "cleanup":
+                    job.cancel()
+
+        provider.stream = stream
+        job = asyncio.create_task(brain.run("review"))
+        async with asyncio.timeout(1) as deadline:
+            if reason == "user":
+                result = await job
+                assert result.status == "stopped" and result.summary != "old"
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+        assert not deadline.expired() and not backend.posted
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("finish", ["eof", "token"])
+@pytest.mark.parametrize("owner", ["user", "caller"])
+def test_cancelled_transport_cannot_finish_a_buffered_command(finish, owner):
+    async def check():
+        brain, provider, backend, _ = _live("", max_turns=1)
+
+        async def stream(*args, **kwargs):
+            yield 'type "late"'
+            if owner == "user":
+                brain.interrupt("user takeover")
+            else:
+                asyncio.get_running_loop().call_soon(job.cancel)
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                if finish == "token":
+                    yield "\n"
+
+        provider.stream = stream
+        job = asyncio.create_task(brain.run("test"))
+        if owner == "user":
+            assert (await asyncio.wait_for(job, 1)).commands == 0
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(job, 1)
+        assert not brain.confirmed and not backend.posted
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "when", ["unchanged", "settled", "verifying", "early", "early_cleanup", "early_stall", "stalled_check"]
+)
+def test_takeover_during_completion_never_verifies_or_repeats_a_finished_action(when):
+    async def run():
+        brain, provider, backend, _ = _live("", max_turns=3)
+        verifying = asyncio.Event()
+        attempts = []
+
+        async def stream(*args, **kwargs):
+            attempts.append(True)
+            if len(attempts) == 1:
+                yield "click 10 10\n"
+                if not when.startswith("early"):
+                    yield 'done "old"\n'
+            else:
+                try:
+                    verifying.set()
+                    await asyncio.Future()
+                finally:
+                    if when == "early_cleanup":
+                        brain.interrupt("user takeover")
+
+        async def settle():
+            if when in ("settled", "unchanged"):
+                brain.interrupt("user takeover")
+            return when == "unchanged"
+
+        async def completion(*args):
+            if when.startswith("early"):
+                await verifying.wait()
+            if when in ("early", "verifying"):
+                brain.interrupt("user takeover")
+            elif when in ("stalled_check", "early_stall"):
+                asyncio.get_running_loop().call_soon(brain.interrupt, "user takeover")
+                await asyncio.Future()
+            elif when != "early_cleanup":
+                pytest.fail("reviewed the old screen after a takeover")
+            return 1.0
+
+        provider.stream, brain._settle, brain._completion = stream, settle, completion
+        result = await brain.run("test")
+        assert result.status == "stopped" and result.verified_p is None and not brain._reads
+        assert len(attempts) == (2 if when.startswith("early") else 1) and _clicks(backend) == 1
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+def test_a_replan_releases_shift_before_the_next_model_request():
+    async def run():
+        brain, provider, backend, _ = _live("", max_turns=2, verify_done=False)
+        attempts = []
+
+        async def stream(*args, **kwargs):
+            attempts.append((brain.gate.held_keys(), list(brain.executor.held.keys)))
+            if len(attempts) == 1:
+                yield "hold shift\n"
+                while not backend.posted:
+                    await asyncio.sleep(0)
+                brain.interrupt("needs_replan")
+                await asyncio.Future()
+            else:
+                yield 'done "reviewed"\n'
+
+        provider.stream = stream
+        result = await brain.run("review")
+        assert result.status == "done" and result.summary == "reviewed"
+        assert attempts == [(set(), []), (set(), [])]
+        assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "shift"), ("key_up", "shift")]
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+@pytest.mark.parametrize(
     "tail, mode",
     [
         ("click 99999 8", {}),

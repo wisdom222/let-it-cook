@@ -13,7 +13,7 @@ import asyncio
 import re
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO
 
@@ -353,6 +353,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self._reads: set[asyncio.Timeout] = set()
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -456,6 +457,7 @@ class Brain:
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self.interrupted.set()
+        self._end_reads()
         self._log("interrupt", reason=reason)
 
     def add_utterance(self, text: str) -> None:
@@ -1566,8 +1568,28 @@ class Brain:
             and self.clock.now() < self._deadline
         )
 
-    async def _turn(self, turn: int) -> tuple[int, bool]:
-        """Run one planner turn. Returns (#commands, stopped_early)."""
+    def _end_reads(self) -> None:
+        # Wake the planner and any overlapping verifier. Never cancel dispatch
+        # while waiting for a Mac acknowledgement or moving a drag back.
+        for limit in self._reads:
+            if limit.when() is None:
+                limit.reschedule(0)
+
+    @asynccontextmanager
+    async def _reading_plan(self):
+        limit = asyncio.timeout(None)
+        try:
+            async with limit:
+                self._reads.add(limit)
+                yield limit
+        except TimeoutError:
+            if not limit.expired():
+                raise  # a provider timeout
+        finally:
+            self._reads.discard(limit)
+
+    async def _turn(self, turn: int) -> int:
+        """Run one planner turn and count its commands."""
         self.draw_budget.new_turn()
         start = self.ring.newest()
         if self.elements:
@@ -1579,7 +1601,7 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         if self._stopping() or self.clock.now() >= self._deadline or (self.frame_ready and not self.frame_ready(start)):
-            return 0, True  # an accessibility read or target decision can outlast the request
+            return 0  # an accessibility read or target decision can outlast the request
         # A newer screenshot may have arrived during either read.
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
@@ -1672,14 +1694,17 @@ class Brain:
         n_cmds = 0
 
         async def dispatcher() -> None:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    return
-                cmd, timing, assessment, plan = item
-                if self._hold is not None:
-                    await self._hold.wait()  # an overlapped step_done may still end the task
-                await self._dispatch(cmd, timing, frame, assessment, plan)
+            try:
+                while item := await queue.get():
+                    cmd, timing, assessment, plan = item
+                    if self._hold is not None:
+                        await self._hold.wait()  # an overlapped step_done may still end the task
+                    await self._dispatch(cmd, timing, frame, assessment, plan)
+                    if self._stopping() or self._refused_turn or self._stroke_capped:
+                        self._end_reads()
+            except BaseException:
+                self._end_reads()  # dispatcher errors also stop the provider
+                raise
 
         assessments = []
         disp_task = asyncio.create_task(dispatcher())
@@ -1708,7 +1733,7 @@ class Brain:
             options = {"allow_retry": allow_retry} if getattr(self.provider, "supports_retry_check", False) else {}
             return aiter(self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens, **options))
 
-        stream = request()
+        stream = None
         line_start: float | None = None
         stopped = broken = done_queued = False
 
@@ -1749,75 +1774,85 @@ class Brain:
                 if p.verb == "done":
                     done_queued = True
 
-        guard = StreamGuard()
+        guard, eof = StreamGuard(), object()
+        reader = asyncio.current_task()
         try:
-            while True:
-                try:
-                    raw_chunk = await anext(stream)
-                except ReplyCut:
-                    if not n_cmds and not self._stopping():
-                        raise  # no progress, do not send the same screen again
-                    broken = True
-                    self.feedback.append("Output token limit reached. Only complete lines ran. Check the new screen.")
-                    break
-                except StopAsyncIteration:
-                    if guard.missing:
+            async with self._reading_plan() as reading:
+                stream = request()
+                while True:
+                    try:
+                        raw_chunk = await anext(stream)
+                    except ReplyCut:
+                        if not n_cmds and not self._stopping():
+                            raise  # no progress, do not send the same screen again
                         broken = True
-                        self._log("stream_gap", turn=turn, waiting=guard.missing)
-                        self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
-                    elif not guard.text.strip() and not self._stopping():
-                        raise ProviderError("the planner returned no text") from None
-                    else:
-                        handle(parser.flush(), self.clock.now(), line_start)
-                    break
-                except Exception as exc:
-                    if guard or guard.missing or n_cmds:
-                        raise
-                    unreadable = unreadable_reply(exc)
-                    if unreadable and parse_retry:
-                        raise ProviderError(
-                            "the model server could not read the model's reply twice in a row, so the task "
-                            f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
-                        ) from None
-                    delay = 0 if unreadable else retry_delay(exc)
-                    if delay is None or not await allow_retry(delay):
-                        raise
-                    if unreadable:
-                        parse_retry = True
-                        note = "Your last reply could not be read by the model server. Answer in plain command lines without XML or tool markup."
-                        messages = [messages[0], Message("user", f"{context}\n{note}")]
-                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=delay)
-                    self.print(f"model call failed ({error_text(exc, limit=200)}); retrying once")
-                    stream = request()
-                    continue
-                now = self.clock.now()
-                if self.frame_ready and not self.frame_ready(frame):
-                    self.killswitch.trigger("screen capture paused during planning")
-                if self.killswitch.stopped or self.interrupted.is_set():
-                    stopped = True
-                    break
-                # Each part of the reply once, in order: a repeated or
-                # reordered chunk, or a retried reply, never runs a line twice.
-                chunk = guard.feed(raw_chunk)
-                if guard.diverged is not None:
-                    self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
-                    self._log("stream_diverged", turn=turn, why=guard.diverged)
-                    self.feedback.append(
-                        "Your reply started over with different lines after some had already run. "
-                        "Look at the new screenshot and plan from there."
-                    )
-                    broken = True
-                    break
-                if not chunk:
-                    continue
-                if line_start is None and chunk.strip():
-                    line_start = now
-                if parsed := parser.feed(chunk):
-                    handle(parsed, now, line_start)
-                    if broken:
+                        self.feedback.append(
+                            "Output token limit reached. Only complete lines ran. Check the new screen."
+                        )
                         break
-                if "\n" in chunk:
-                    line_start = now if parser.buffer.strip() else None
+                    except StopAsyncIteration:
+                        raw_chunk = eof  # a cancelled transport can report a clean EOF
+                    except Exception as exc:
+                        if guard or guard.missing or n_cmds:
+                            raise
+                        unreadable = unreadable_reply(exc)
+                        if unreadable and parse_retry:
+                            raise ProviderError(
+                                "the model server could not read the model's reply twice in a row, so the task "
+                                f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
+                            ) from None
+                        delay = 0 if unreadable else retry_delay(exc)
+                        if delay is None or not await allow_retry(delay):
+                            raise
+                        if unreadable:
+                            parse_retry = True
+                            note = "Your last reply could not be read by the model server. Answer in plain command lines without XML or tool markup."
+                            messages = [messages[0], Message("user", f"{context}\n{note}")]
+                        self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=delay)
+                        self.print(f"model call failed ({error_text(exc, limit=200)}); retrying once")
+                        stream = request()
+                        continue
+                    if reader.cancelling():
+                        raise asyncio.CancelledError  # the transport may have swallowed a stop
+                    now = self.clock.now()
+                    if self.frame_ready and not self.frame_ready(frame):
+                        self.killswitch.trigger("screen capture paused during planning")
+                    if self._stopping() or reading.when() is not None:
+                        stopped = True
+                        break
+                    if raw_chunk is eof:
+                        if guard.missing:
+                            broken = True
+                            self._log("stream_gap", turn=turn, waiting=guard.missing)
+                            self.feedback.append("Part of the reply was lost. Lines after the gap did not run.")
+                        elif not guard.text.strip():
+                            raise ProviderError("the planner returned no text")
+                        else:
+                            handle(parser.flush(), now, line_start)
+                        break
+                    # Each part of the reply once, in order: a repeated or
+                    # reordered chunk, or a retried reply, never runs a line twice.
+                    chunk = guard.feed(raw_chunk)
+                    if guard.diverged is not None:
+                        self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
+                        self._log("stream_diverged", turn=turn, why=guard.diverged)
+                        self.feedback.append(
+                            "Your reply started over with different lines after some had already run. "
+                            "Look at the new screenshot and plan from there."
+                        )
+                        broken = True
+                        break
+                    if not chunk:
+                        continue
+                    if line_start is None and chunk.strip():
+                        line_start = now
+                    if parsed := parser.feed(chunk):
+                        handle(parsed, now, line_start)
+                        if broken:
+                            break
+                    if "\n" in chunk:
+                        line_start = now if parser.buffer.strip() else None
+            stopped |= reading.expired()
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1871,12 +1906,11 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
-        if n_cmds == 0 and not broken:
+        if not n_cmds and not broken and not stopped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
-        # The dispatcher may have stopped after the provider's last chunk.
-        return n_cmds, stopped or self.killswitch.stopped
+        return n_cmds
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -2103,14 +2137,15 @@ class Brain:
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
-        if self._frames_held_now():
+        if self._stopping() or self._frames_held_now():
             return None  # the newest frame may be stale; the turn waits for a fresh one
         frame = self.ring.newest()
         if frame is None:
             return None
         if self._app_check():
             return 0.0
-        return await self._completion(frame, "everything the task asks for is complete.")
+        async with self._reading_plan():
+            return await self._completion(frame, "everything the task asks for is complete.")
 
     async def _completion(self, frame: Frame, summary: str) -> float | None:
         text = f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame)
@@ -2135,6 +2170,10 @@ class Brain:
         return await self._completion(frame, summary)
 
     # -------------------------------------------------------------------- run
+    def _release_input(self) -> None:
+        if released := self.executor.release_all():
+            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
@@ -2146,9 +2185,7 @@ class Brain:
                 return await self._run(task)
             except BaseException:
                 await self._let_go_bounded("run ended with an error or a cancel")
-                released = self.executor.release_all()
-                if released:
-                    self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                self._release_input()
                 raise
             finally:
                 if self._watchers:
@@ -2177,21 +2214,22 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
-        result = RunResult("max_turns")
+        # An interrupted completion check must never retry the same action.
+        # Only exhausting the loop normally counts as max_turns.
+        result = RunResult("stopped")
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
-                result.status = "stopped"
-                result.summary = self.killswitch.reason or "stopped"
                 break
             if self.clock.now() >= self._deadline:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
-                await self._let_go_before_exit("interrupted")
-                released = self.executor.release_all()
-                if released:
-                    self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                self._response = self._last_mutating_cmd = None
+                await self._let_go_before_exit("interrupted", keys=True)
+                self._release_input()
+                if self.gate.held or self.killswitch.stopped:
+                    break
                 self.print("interrupted: waiting for the user to be idle for 1.5 s")
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
@@ -2202,7 +2240,6 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
-            early = None
             if (
                 self._response is not None
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
@@ -2213,7 +2250,6 @@ class Brain:
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
-                early = asyncio.create_task(self._early_done())
             self._response = None
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -2222,39 +2258,44 @@ class Brain:
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
-            turn_task = asyncio.create_task(self._turn(turn))
-            if early is not None:
+            turn_task = None
+            if self._hold is not None:
+                turn_task = asyncio.create_task(self._turn(turn))
                 try:
-                    p = await early
+                    p = await self._early_done()
                 except BaseException:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if self._stopping() or (p is not None and p >= self.cfg.early_done_threshold):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
-                    self._log("early_done", turn=turn, p=p)
+                    turn -= 1  # that planner turn was abandoned before it acted
+                    if self._stopping():
+                        break
+                    self._log("early_done", turn=turn + 1, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
                     break
                 self._hold.set()
                 self._hold = None
             try:
-                n, stopped = await turn_task
+                result.commands += await (turn_task or self._turn(turn))
             except Exception as exc:
                 if self._stopping():
-                    result.status, result.summary = "stopped", self.killswitch.reason or "interrupted"
                     break
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
-            result.commands += n
-            if self.killswitch.stopped:  # also when a line stopped it after the stream ended
-                result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
-                break
+            if self._stopping():
+                if self.killswitch.stopped or not self.interrupted.is_set() or self._done_summary is not None:
+                    break
+                # Re-plan an unfinished turn from a fresh observation.
+                if self._after_repeat(changes0, result):
+                    break
+                continue
             if (
                 self.cfg.guide
                 and self._showed
@@ -2278,7 +2319,14 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                p = None
+                async with self._reading_plan():
+                    unchanged = (self.cfg.verify_done or acted) and await self._settle()
+                    if not unchanged and self.cfg.verify_done and not self._stopping():
+                        p = await self._verify_done(summary)
+                if self._stopping():
+                    break
+                if unchanged:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2296,7 +2344,6 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -2331,14 +2378,18 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            if self._response is not None:
+                async with self._reading_plan():
+                    await self._settle()
             if self._after_repeat(changes0, result):
                 break
+        else:
+            result.status = "max_turns"
+        if result.status == "stopped":
+            result.summary = self.killswitch.reason or "interrupted"
         result.turns = turn
         await self._let_go_before_exit(f"run ended: {result.status}")
-        released = self.executor.release_all()
-        if released:
-            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        self._release_input()
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())

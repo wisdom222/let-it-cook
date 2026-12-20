@@ -14,6 +14,7 @@ import json
 import pytest
 
 from letitcook.decide.fake import FakeDecider
+from letitcook.providers.fake import FakeProvider
 from test_background_recovery import planner, refuse
 from test_server import DELETE, ack, client, send, until
 
@@ -59,6 +60,46 @@ async def approve_then_refuse(ws):
     first = (await until(ws, "computer.commands"))["cmds"][0]
     assert first["line"] == DELETE
     await refuse(ws, first, "element_disabled")
+
+
+@pytest.mark.parametrize("decline", [True, False])
+def test_a_refusal_can_stop_or_replan_while_the_model_is_silent(monkeypatch, decline):
+    seen, closed = [], []
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kwargs):
+            seen.append(messages[-1].content)
+            if len(seen) == 1:
+                try:
+                    yield (DELETE if decline else "press cmd+l") + "\n"
+                    await asyncio.Future()
+                finally:
+                    closed.append(True)
+            else:
+                assert closed == [True]
+                yield 'done "checked"\n'
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("letitcook.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.95}))
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="review the selection")
+            if decline:
+                await answer(ws, False)
+                assert await to_the_end(ws, 2) == ("stopped", [], 0)
+                assert len(seen) == 1
+            else:
+                (first,) = (await until(ws, "computer.commands"))["cmds"]
+                assert first["line"] == "press cmd+l"
+                await refuse(ws, first, "no_target_app")
+                assert await to_the_end(ws, 2) == ("done", ['done "checked"'], 0)
+                assert len(seen) == 2 and "press cmd+l did not run (no_target_app)" in seen[1]
+            assert closed == [True]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("step_done", [0.95, 0.1])
