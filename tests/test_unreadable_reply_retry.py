@@ -135,7 +135,7 @@ def test_network_and_parse_errors_share_one_retry(parse_first):
 
 
 @pytest.mark.parametrize(
-    "reason", ["stop", "interrupted", "hold", "target", "deadline", "keys", "app", "clear", "speech"]
+    "reason", ["stop", "interrupted", "hold", "target", "deadline", "keys", "app", "clear", "speech", "cursor"]
 )
 def test_waiting_to_retry_can_never_resend_to_a_different_target_or_after_stop(reason):
     async def check():
@@ -145,6 +145,8 @@ def test_waiting_to_retry_can_never_resend_to_a_different_target_or_after_stop(r
         brain.notes_app = lambda: "Fixture"
         if reason == "keys":
             brain.gate.held.add("shift")
+        if reason == "cursor":
+            brain.cursor = lambda: (20, 50)
         call = asyncio.create_task(brain.run("open the report"))
         while not brain.provider.calls and not call.done():
             await asyncio.sleep(0)
@@ -158,6 +160,8 @@ def test_waiting_to_retry_can_never_resend_to_a_different_target_or_after_stop(r
             brain.ring.set_held(False)
         if reason == "target":
             brain.ring.push(Frame(b"other display", 1920, 1080, brain.clock.now()))
+        if reason == "cursor":
+            brain.cursor = lambda: (90, 70)
         if reason == "app":
             brain.notes_app = lambda: "Other app"
         if reason == "clear":

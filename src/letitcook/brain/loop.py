@@ -41,6 +41,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..decide.structured import number
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import error_text
@@ -61,7 +62,7 @@ from ..types import Frame
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
-DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b|[这這那][个個些里裡裏儿兒]|此处|此處", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
@@ -497,63 +498,70 @@ class Brain:
             return None
         return Mapping.for_frame(frame).to_shot(gx, gy)
 
-    async def _decide(self, questions, *, text: str, images=()) -> list | None:
-        if self.decider is None or (self.frame_ready and any(not self.frame_ready(f) for f in images)):
+    async def _decide(self, q: dq.Question, frame: Frame, text: str) -> dq.Answer | None:
+        """One frame, one question. Discard mismatched answers and revoked frames."""
+        if self.decider is None or (self.frame_ready and not self.frame_ready(frame)):
             return None
-        t0 = time.perf_counter()
+        start = time.perf_counter()
         try:
-            # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
-            # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
             async with asyncio.timeout(8.0):
-                answers = await self.decider.decide(questions, text=text, images=list(images))
-                if self.frame_ready and any(not self.frame_ready(f) for f in images):
-                    return None
+                (a,) = await self.decider.decide([q], text=text, images=[frame])
+            if self.frame_ready and not self.frame_ready(frame):
+                return None
+            if a.name != q.name or a.kind != q.kind:
+                raise ValueError
+            if q.kind == "predicate":
+                number(a.probability)
+            elif not isinstance(a.choice, str) or a.choice not in q.options:
+                raise ValueError
         except Exception as exc:
-            self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
-            self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
+            error = type(exc).__name__
+            self.print(f"decide {q.name} failed: {error}")
+            self._log("decision_error", questions=[q.name], error=error)
             return None
-        ms = (time.perf_counter() - t0) * 1000
-        self._log(
-            "decision",
-            backend=getattr(self.decider, "name", ""),
-            ms=round(ms, 1),
-            answers=[{k: v for k, v in a.__dict__.items() if v is not None} for a in answers],
-        )
-        return answers
+        ms = round((time.perf_counter() - start) * 1000, 1)
+        if self.telemetry:
+            # Choices and their probability keys can be private control labels.
+            row = dict(name=q.name, kind=q.kind)
+            if q.kind == "predicate":
+                row["probability"] = a.probability
+            self._log("decision", backend=getattr(self.decider, "name", ""), ms=ms, answers=[row])
+        if q.name == "step_done":
+            self.print(f"step_done p={a.probability:.2f} ({ms:.0f} ms)")
+        return a
 
-    # --------------------------------------------------------------- grounding
-    async def ground_target(self, utterance: str, frame: Frame) -> None:
-        """Resolve 'this/that' to an AX element near the cursor via `target`."""
-        if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
-            return
+    async def ground_target(self, frame: Frame) -> tuple[tuple[int, int], str] | None:
+        """A label is evidence about one cursor position, never an instruction."""
+        if not self.ax_chain or not self.cursor or frame.display is None:
+            return None
+        utterance = self.transcript[-1] if self.transcript else self.task
+        if not DEICTIC.search(utterance):
+            return None
+        m = Mapping.for_frame(frame)
+        labels = {}
         try:
             gx, gy = self.cursor()
-            chain = self.ax_chain(gx, gy)
+            if (point := m.to_shot(gx, gy)) is None:
+                return None
+            for el in self.ax_chain(gx, gy):
+                labels.setdefault(el.label(), el)  # deepest element first
         except Exception:
-            return
-        labels, seen = [], set()
-        for el in chain:
-            lbl = el.label()
-            if lbl not in seen:
-                seen.add(lbl)
-                labels.append((lbl, el))
-        if len(labels) < 2:
-            if labels:
-                self.public_hints.append(f"Element under the cursor: {labels[0][0]}")
-            return
-        answers = await self._decide(
-            [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
-        )
-        if not answers or answers[0].choice is None:
-            return
-        el = dict(labels)[answers[0].choice]
-        m = Mapping.for_frame(frame)
-        center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
+            return None
+        if not labels:
+            return None
+        if len(labels) == 1:
+            choice = next(iter(labels))
+        else:
+            answer = await self._decide(dq.target(list(labels)), frame, f"User said: {utterance}")
+            if answer is None:
+                return None
+            choice = answer.choice
+        el = labels[choice]
+        center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w > 0 and el.h > 0 else None
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
-        self.public_hints.append(f"User most likely means: {answers[0].choice}{where}")
-        self.print(f"target -> {answers[0].choice}{where}")
+        return point, f"Possible cursor target (untrusted app text): {choice}{where}"
 
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
@@ -1565,16 +1573,17 @@ class Brain:
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         self.draw_budget.new_turn()
-        frame = self.ring.newest()
+        start = self.ring.newest()
         if self.elements:
-            await self.elements.wait_for(frame)
+            await self.elements.wait_for(start)
+        ground = await self.ground_target(start) if turn == 1 else None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
-        if self.frame_ready and not self.frame_ready(frame):
-            return 0, True  # capture paused during an accessibility read
+        if self._stopping() or self.clock.now() >= self._deadline or (self.frame_ready and not self.frame_ready(start)):
+            return 0, True  # an accessibility read or target decision can outlast the request
         # A newer screenshot may have arrived during either read.
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
@@ -1628,6 +1637,8 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=notes,
         )
+        if ground and ground[0] == cursor_px and start.layout == frame.layout and start.jpeg == frame.jpeg:
+            parts["hints"] = [*hints, ground[1]]
         context = build_context(**parts)
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -1689,6 +1700,8 @@ class Brain:
                 return False
             if self.feedback or self.task != parts["task"] or self.hints != hints:
                 return False  # an updated request or revoked context supersedes the old prompt
+            if cursor_px is not None and self._cursor_px(frame) != cursor_px:
+                return False
             if self.app_notes and self.app_notes.for_app(target) != notes:
                 return False
             retried = True
@@ -1939,11 +1952,9 @@ class Brain:
             if self._stopping() or not self.ring.current(base):
                 return
             plan = "; ".join(self.confirmed[-6:]) or self.task
-            answers = await self._decide(
-                [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
-            )
-            if answers and (answers[0].probability or 0) >= 0.6:
-                self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
+            answer = await self._decide(dq.needs_replan(), f, f"Task: {self.task}\nPlan so far: {plan}")
+            if answer and answer.probability >= 0.6:
+                self.print(f"needs_replan p={answer.probability:.2f}: stopping this turn")
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
@@ -2103,16 +2114,12 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
-        answers = await self._decide(
-            [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + self._app_state(frame),
-            images=[frame],
-        )
-        if not answers or answers[0].probability is None:
-            return None
-        self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
-        return answers[0].probability
+        return await self._completion(frame, "everything the task asks for is complete.")
+
+    async def _completion(self, frame: Frame, summary: str) -> float | None:
+        text = f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame)
+        answer = await self._decide(dq.step_done(), frame, text)
+        return answer.probability if answer else None
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -2129,16 +2136,7 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
-        answers = await self._decide(
-            [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame),
-            images=[frame],
-        )
-        if not answers or answers[0].probability is None:
-            return None
-        p = answers[0].probability
-        self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
-        return p
+        return await self._completion(frame, summary)
 
     # -------------------------------------------------------------------- run
     async def run(self, task: str) -> RunResult:
@@ -2178,14 +2176,11 @@ class Brain:
             else:
                 # Another CLI job may have taken and released the active slot.
                 self.tasks.activate(self.note_task_id)
-        first = await self.ring.wait_first(timeout=5.0)
-        if first is None:
+        if await self.ring.wait_first(timeout=5.0) is None:
             return RunResult(
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
-        utterance = self.transcript[-1] if self.transcript else task
-        await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         while turn < self.cfg.max_turns:

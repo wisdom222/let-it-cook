@@ -1,12 +1,15 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from letitcook.act.ax import AXElement
 from letitcook.act.executor import Executor
 from letitcook.act.quartz import DryRunBackend
 from letitcook.brain import Brain, BrainConfig, timing_table
 from letitcook.capture.ring import FrameRing
 from letitcook.clock import SessionClock
+from letitcook.decide.base import Answer
 from letitcook.decide.fake import FakeDecider
 from letitcook.providers.fake import FakeProvider
 from letitcook.safety.gate import SafetyGate
@@ -51,6 +54,76 @@ def test_target_decider_sees_the_newest_frame():
     decide.assert_awaited_once()
     assert decider.calls[0]["questions"] == ["target"]
     assert decide.await_args.kwargs["images"] == [newest]
+
+
+@pytest.mark.parametrize("text", ["Explain this", "解释一下这里", "這個有什麼用？"])
+@pytest.mark.parametrize("case", ["single", "same", "screen", "moved", "outside", "invalid", "malformed"])
+def test_target_hint_only_describes_the_original_point_on_the_first_turn(text, case, tmp_path):
+    from letitcook.telemetry import Telemetry
+
+    brain, provider, _, decider = make(["wait 1\n", 'done "ok"\n'], verify_done=False)
+    button = AXElement("AXButton", "Private name", x=40, y=20, w=20, h=20)
+    other = AXElement("AXWindow", "Document")
+    duplicate = AXElement("AXButton", button.title, x=0, y=0, w=400, h=200)
+    brain.cursor = lambda: (-50 if case == "outside" else 50, 30)
+    seen, logs = [], []
+    brain.print = logs.append
+    brain.ax_chain = lambda x, y: seen.append((x, y)) or [button, duplicate] + ([] if case == "single" else [other])
+
+    async def resolve(questions, **kwargs):
+        assert questions[0].options == [button.label(), other.label()]
+        if case == "screen":
+            brain.ring.push(Frame(b"different", 1280, 831, brain.clock.now(), display=DISPLAY))
+        if case == "moved":
+            brain.cursor = lambda: (90, 20)
+        choice = {"invalid": "not an option", "malformed": []}.get(case, button.label())
+        return [Answer("target", "choice", choice=choice, probabilities={button.label(): 1.0})]
+
+    decider.decide = resolve
+    brain.telemetry = Telemetry(tmp_path, brain.clock)
+    try:
+        assert asyncio.run(brain.run(text)).status == "done"
+    finally:
+        brain.telemetry.close()
+    first, second = (c["messages"][1].content for c in provider.calls)
+    assert seen == ([] if case == "outside" else [(50, 30)])
+    assert (button.title in first) == (case in ("single", "same"))
+    if case == "same":
+        assert "42 25" in first
+    assert button.title not in second + brain.telemetry.path.read_text() + str(logs)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Answer("step_done", "predicate", probability=value)
+        for value in (True, -0.1, 1.1, float("nan"), float("inf"), "0.9")
+    ]
+    + [Answer("needs_replan", "predicate", probability=1), Answer("step_done", "choice", probability=1)],
+)
+def test_invalid_completion_reply_cannot_verify_the_task(answer):
+    brain, *_ = make('done "ready"\n', dry_run=False)
+
+    async def decide(*args, **kwargs):
+        return [answer]
+
+    brain.decider.decide = decide
+    result = asyncio.run(brain.run("check the label"))
+    assert result.status == "unverified" and result.verified_p is None
+
+
+def test_stop_during_target_selection_prevents_the_next_model_request():
+    brain, provider, backend, decider = make("click 5 5\n")
+    brain.cursor = lambda: (50, 30)
+    brain.ax_chain = lambda *_: [AXElement("AXButton", "Save"), AXElement("AXWindow", "Editor")]
+
+    async def stop(*args, **kwargs):
+        brain.killswitch.trigger("stop")
+        return [Answer("target", "choice", choice="Button 'Save'")]
+
+    decider.decide = stop
+    assert asyncio.run(brain.run("Explain this")).status == "stopped"
+    assert not provider.calls and not backend.posted
 
 
 def test_commands_dispatch_while_model_is_still_streaming():
@@ -294,8 +367,6 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
 
 
 def test_missing_step_done_probability_is_unverified():
-    from letitcook.decide.base import Answer
-
     class NoProbability(FakeDecider):
         async def decide(self, questions, **kwargs):
             return [Answer("step_done", "predicate")]
