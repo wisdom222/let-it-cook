@@ -240,4 +240,129 @@ import LetItCookCore
         session.captureStartFailed(current, error: failure, permitted: true)
         #expect(session.capturing && errors.isEmpty)
     }
+
+    private func starting(target: Bool) async -> ClientSession {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureMode = target ? .app : .screen
+        cfg.targetApp = target ? "PrivateTestTarget" : nil
+        let s = verifiedSession(config: cfg, poster: RecordingPoster())
+        s.executor.frontmostPID = { getpid() }
+        s.readingFocus = true
+        s.readingElements = true
+        s.capturer = ScreenCapturer(options: cfg.capture, clock: s.clock) { _ in }
+        if target { s.capturer?.bound = ProcessIdentity.of(getpid()) }
+        s.capturing = true
+        let c = s.connection
+        let socket = URLSession.shared.webSocketTask(with: c.url)
+        c.task = socket
+        c.urlSession(.shared, webSocketTask: socket, didOpenWithProtocol: nil)
+        await drainCallbacks()
+        return s
+    }
+
+    private func frame(_ s: ClientSession, _ n: UInt32 = 1) {
+        s.sendFrame(CapturedFrame(jpeg: Data([1]), seq: n, ts: s.clock.now(), width: 128, height: 96,
+                                  display: FlightDispatchTests.display))
+    }
+
+    @Test(arguments: [false, true])
+    func firstRequestFollowsItsViewAndOnlyTheLatestTable(target: Bool) async throws {
+        let s = await starting(target: target)
+        defer { s.close() }
+        var sent = [Envelope]()
+        s.connection.sentTap = { if $0.type != EventType.clientState { sent.append($0) } }
+        s.sendText("Click Search", replay: target)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+        #expect(sent.isEmpty && s.inputUnfinished && s.acceptsTakeover)
+        frame(s)
+        if target {
+            frame(s, 2)
+            let mapping = try #require(s.latest)
+            s.publishTable(seq: 1, mapping: mapping, entries: [], truncated: false)
+            #expect(!sent.contains { $0.type == EventType.inputTextAppend })
+            s.publishTable(seq: 2, mapping: mapping, entries: [], truncated: false)
+            #expect(sent.dropLast().last?.data["unchanged"]?.bool == true)
+        }
+        #expect(sent.last?.type == EventType.inputTextAppend)
+        #expect(sent.last?.data["replay"]?.bool == (target ? true : nil))
+        #expect(!s.inputUnfinished)
+        frame(s, 3)
+        #expect(sent.filter { $0.type == EventType.inputTextAppend }.count == 1)
+    }
+
+    @Test(arguments: ["close", "stop", "interrupt", "audio", "replace", "app", "back", "hold", "new", "paused", "live", "ended"])
+    func lateViewCannotReviveInitialText(_ reason: String) async {
+        let s = await starting(target: false)
+        defer { s.close() }
+        var sent = [String]()
+        s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent.append($0.data["text"]?.string ?? "") } }
+        s.sendText("Press A")
+        switch reason {
+        case "close": s.close()
+        case "stop": s.userStop(); s.resumeInput()
+        case "interrupt": s.userInput(.interrupt)
+        case "audio": s.beginAudio()
+        case "replace": s.capturer = nil
+        case "paused": s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"]))
+        case "live": s.startLive()
+        case "ended": s.capturer?.stop()
+        case "app": s.executor.frontmostPID = { nil }
+        case "back":
+            s.executor.frontmostPID = { nil }
+            s.publishState()
+            s.executor.frontmostPID = { getpid() }
+        case "hold": s.heldFrames(.noBounds, since: 0)
+        default: s.sendText("Press B")
+        }
+        frame(s)
+        #expect(sent == (reason == "new" ? ["Press B"] : []))
+        #expect(!s.inputUnfinished && s.executor.postedCount == 0)
+    }
+
+    @Test func initialDeadlineDoesNotReplayDeliveredOrWithdrawnText() async throws {
+        let pending = await starting(target: true)
+        let acted = await starting(target: true)
+        let stopped = await starting(target: true)
+        defer { pending.close(); acted.close(); stopped.close() }
+        var sent = [String]()
+        for s in [acted, stopped, pending] {
+            s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent.append($0.data["text"]?.string ?? "") } }
+        }
+        acted.sendText("Click Search")
+        frame(acted)
+        acted.publishTable(seq: 1, mapping: try #require(acted.latest), entries: [], truncated: false)
+        stopped.sendText("discard")
+        stopped.userStop()
+        pending.capturer?.bound = nil
+        pending.sendText("Open PrivateTestTarget")
+        #expect(sent == ["Click Search"] && pending.inputUnfinished)
+        await FlightDispatchTests().waitUntil(4) { !pending.inputUnfinished }
+        #expect(sent == ["Click Search", "Open PrivateTestTarget"] && stopped.stopped)
+    }
+
+    @Test(arguments: ["lost", "moved", "different", "behind", "first"])
+    func firstNamedControlStaysWithItsView(_ change: String) async throws {
+        let s = await starting(target: true)
+        defer { s.close() }
+        if change == "first" { s.capturer?.bound = nil }
+        if change == "behind" { s.executor.frontmostPID = { nil } }
+        s.sendText("Click Search")
+        if change == "first" { s.capturer?.bound = ProcessIdentity.of(getpid()) }
+        frame(s)
+        var sent = 0
+        s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent += 1 } }
+        switch change {
+        case "lost": s.capturer?.bound = nil
+        case "different": s.executor.frontmostPID = { nil }
+        case "moved":
+            s.latest = Mapping(shotW: 150, shotH: 100, display: FlightDispatchTests.display)
+            frame(s, 2)
+        default: break
+        }
+        s.publishTable(seq: s.lastFrameSeq, mapping: try #require(s.latest), entries: [], truncated: false)
+        #expect(sent == (["first", "behind"].contains(change) ? 1 : 0))
+        #expect(!s.inputUnfinished)
+    }
 }

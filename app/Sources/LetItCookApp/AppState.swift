@@ -64,15 +64,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
-struct PendingText: Equatable, ExpressibleByStringLiteral {
-    var text: String
-    var replay = false
-    init(text: String, replay: Bool = false) {
-        self.text = text
-        self.replay = replay
-    }
-    init(stringLiteral value: String) { self.init(text: value) }
-}
+typealias PendingText = InputTextAppend
 
 /// History bookkeeping: brain events land on the record of their own run.
 enum TaskBook {
@@ -1011,7 +1003,7 @@ final class AppState: ObservableObject {
 
     /// A request queued for one target or mode cannot authorize a different one.
     private func withdrawPending() {
-        if draft.isEmpty, demo != .running, let last = pendingText.last, !last.replay {
+        if draft.isEmpty, demo != .running, let last = pendingText.last, last.replay != true {
             draft = last.text
         }
         failPending("Settings changed. Check the new session and try again.")
@@ -1108,9 +1100,6 @@ final class AppState: ObservableObject {
             self.brainSession = created.session
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
-            let queued = self.pendingText
-            self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1121,10 +1110,14 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            let queued = self.pendingText
+            self.pendingText.removeAll()
+            self.session?.sendText(queued)
         }
         s.events.disconnected = { why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self = current() else { return }
+            if why == ClientSession.startCancelled { self.stop(); return }
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1171,6 +1164,7 @@ final class AppState: ObservableObject {
         }
         s.events.error = { e in
             guard let self = current() else { return }
+            if e.code == "stale_text", self.demo == .running { self.failPending(e.message) }
             if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -1219,7 +1213,7 @@ final class AppState: ObservableObject {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(PendingText(text: t, replay: replay))
+            pendingText.append(PendingText(text: t, replay: replay ? true : nil))
             if status != .connecting { connect() }
         }
         draft = ""
@@ -1279,7 +1273,8 @@ final class AppState: ObservableObject {
         wantsLive = false
         discardMemoryCard()
         discardQuote()
-        pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if status == .connecting { disconnect() }
+        if demoTaskID == nil { failPending("Stopped") } else { pendingText.removeAll() }
         if session == nil { abortMicrophone() }
         session?.userStop()
     }

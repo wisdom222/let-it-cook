@@ -280,6 +280,12 @@ The revised launcher waits for the service to report both listeners ready and fo
 
 In a separate test a simulated Live provider took 300 ms to connect. A real Unix-socket WebSocket sent Stop during that wait. Across two blocks of 12 trials, [fcfeacf](https://github.com/wisdom222/let-it-cook/commit/fcfeacf) reported Live on after Stop in all 24 trials, with median waits of 302.4 and 302.3 ms for the off acknowledgement. [c22f48b](https://github.com/wisdom222/let-it-cook/commit/c22f48b) had no late activations and medians of 0.141 and 0.127 ms. This measures local cancellation while connecting.
 
+### First typed request
+
+A loopback test connected the Swift client to the Python service and submitted a request for a Search button immediately after the handshake. The harness supplied a gray frame, a synthetic private-app control table and a dry-run acknowledgement. The 600 requests per build were split evenly across English, simplified Chinese and traditional Chinese. Half the trials sent two frames and an unchanged table update. At [1e629e5](https://github.com/wisdom222/let-it-cook/commit/1e629e5), all 600 reached the service before the table and failed for lack of a planner key. Waiting on the Mac for the matching table produced exactly one `press #1` for each request. No planner ran. Weak references showed zero remaining clients or capturers after each run.
+
+For the command-line startup path, a second test varied the first frame delay from 1 to 143 ms, followed by a control read taking half as long and a one-second heartbeat. All 24 trials per build returned the correct command. From the connected callback to sending the text, the median fell from 1,574 to 75 ms and p95 from 1,576 to 230 ms. The previous client always scheduled a 1.5-second wait. The new client keeps that deadline only as a fallback when capture or controls are delayed. These are synthetic startup measurements. They exclude real screen capture, speech, inference and application response time.
+
 ### Connection reuse
 
 The Mac WebSocket client at 3f996d6 held onto all 96 connection objects after 48 client closes and 48 server closes. A local echo service and weak Swift references measured this after releasing each client and draining the run loop. Finishing each URLSession with its socket reduced that count to zero. All 96 messages came back in both runs. A separate check repeated a connection before its handshake finished. Each of 32 replacements received one reply. Another 32 failed handshakes left no live clients.

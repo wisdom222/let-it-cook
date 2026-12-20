@@ -132,7 +132,7 @@ public final class ClientSession {
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
-            (planning || busy || !executor.held.isEmpty)
+            (firstText != nil || planning || busy || !executor.held.isEmpty)
     }
     private var _capturer: ScreenCapturer?
     var capturer: ScreenCapturer? {
@@ -154,7 +154,7 @@ public final class ClientSession {
             guard latest == nil || (oldValue != nil && oldValue != latest) else { return }
             generationLock.withLock { geometry &+= 1 }
             history = FrameHistory(staleMs: config.staleMs)
-            clearPoint()
+            clearPendingInput()
             tables.removeAll()
             pendingElements = nil
             lastFocus = nil
@@ -184,7 +184,7 @@ public final class ClientSession {
     var inFlight: WireCommand?
     /// Input this session started and has not finished: a command queued or
     /// running, or a key or mouse button still held. Stop clears all of it.
-    public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
+    public var inputUnfinished: Bool { firstText != nil || inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
     public private(set) var live: LiveState?
@@ -281,7 +281,7 @@ public final class ClientSession {
     public func stopSpeaking() {
         discardAudioRetry()
         pendingLookup = nil
-        clearPoint()
+        clearPendingInput()
         speaker?.stop()
         resetLiveCaption()
     }
@@ -317,6 +317,7 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public static let inputRequired = "Drive requires Input Monitoring"
+    package static let startCancelled = "Stopped before connecting"
 
     func inputUnavailable() {
         guard config.mode == .drive else {
@@ -389,6 +390,7 @@ public final class ClientSession {
     }
 
     private func revokeConnection() {
+        firstText = nil
         generation = UUID()
         stopped = true
         brainVerified = false
@@ -632,7 +634,7 @@ public final class ClientSession {
         if type == EventType.liveStart {
             discardAudioRetry()
             guard brainVerified else { return }
-            clearPoint()
+            clearPendingInput()
             liveRequest = event.id
         }
         if type == EventType.inputAudioEnd, let take = retryAudio {
@@ -653,6 +655,7 @@ public final class ClientSession {
 
     public func resumeInput() {
         guard brainVerified else { return }
+        cancelFirstText()
         if stopped { resumedAt = clock.now() }
         stopped = false
         tap?.resetKillSwitch()
@@ -661,10 +664,53 @@ public final class ClientSession {
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
+        sendText([InputTextAppend(text: text, replay: replay ? true : nil)])
+    }
+
+    // The brain matches named controls as soon as it receives the request.
+    // Wait on the Mac, where neither capture nor AX needs the socket reader.
+    private var firstText: (requests: [InputTextAppend], timeout: DispatchWorkItem)? {
+        didSet { oldValue?.timeout.cancel() }
+    }
+
+    package func sendText(_ requests: [InputTextAppend]) {
+        guard !requests.isEmpty, brainVerified else { return }
         resumeInput()
         stopSpeaking()
         if capturer != nil { publishState() }
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil), lookup: !replay)
+        let ready = latest != nil && (config.targetApp == nil || tables.latest != nil)
+        if capturing, !stopped, framesHeld == nil, !ready {
+            let timeout = DispatchWorkItem { [weak self] in self?.sendFirstText() }
+            firstText = (requests, timeout)
+            // A request to open the selected app can precede its first window.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: timeout)
+        } else {
+            appendText(requests)
+        }
+    }
+
+    private func sendFirstText() {
+        guard firstText != nil else { return }
+        guard capturer?.stopped == false, !config.isPrivate || latest == nil || executor.capturedApp != nil else {
+            cancelFirstText()
+            return
+        }
+        publishState()  // a foreground change can withdraw the request
+        guard let requests = firstText?.requests, !stopped else { return }
+        firstText = nil
+        appendText(requests)
+    }
+
+    private func cancelFirstText() {
+        guard firstText != nil else { return }
+        firstText = nil
+        events.error(ErrorEvent(code: "stale_text", message: "Request stopped before the first view"))
+    }
+
+    private func appendText(_ requests: [InputTextAppend]) {
+        for request in requests where !stopped {
+            send(EventType.inputTextAppend, request, lookup: request.replay != true)
+        }
     }
 
     var microphoneKind: MediaFrame.Kind {
@@ -691,7 +737,7 @@ public final class ClientSession {
 
     public func beginAudio() {
         discardAudioRetry()
-        clearPoint()
+        clearPendingInput()
         centerScroll = true
         if brainVerified, !stopped, live == nil, config.ownerToken != nil, config.localRetry != nil {
             retryAudio = AudioRetry()
@@ -736,7 +782,7 @@ public final class ClientSession {
     var windowAt: (CGPoint) -> AppWindow? = { AppWindow.at($0) }
 
     public func beginPointing(at p: CGPoint = Displays.pointer) {
-        clearPoint()
+        clearPendingInput()
         guard !stopped, framesHeld == nil, let map = latest, map.toShot(p.x, p.y) != nil,
               let w = windowAt(p), let owner = ProcessIdentity.of(w.pid) else { return }
         if !canPoint(to: owner) { return }
@@ -744,7 +790,8 @@ public final class ClientSession {
         overlay?.model.anchor = p
     }
 
-    private func clearPoint() {
+    private func clearPendingInput() {
+        cancelFirstText()
         pin = nil
         centerScroll = false
         generationLock.withLock { submitted = nil }
@@ -761,7 +808,7 @@ public final class ClientSession {
     public func cancelAudio() {
         discardAudioRetry()
         pendingLookup = nil
-        clearPoint()
+        clearPendingInput()
         if canCancelAudio {
             send(EventType.inputAudioCancel, [String: String]())
         } else {
@@ -779,7 +826,7 @@ public final class ClientSession {
             data["pointer"] = ClientState.Point(x: pin.point.x, y: pin.point.y)
         }
         let accepted = centerScroll || !data.isEmpty, saved = pin
-        clearPoint()
+        clearPendingInput()
         if accepted { generationLock.withLock { submitted = (id, saved, .now + .seconds(30)) } }
         send(EventType.inputAudioEnd, data, lookup: true, id: id)
     }
@@ -810,6 +857,7 @@ public final class ClientSession {
         let entry = NamedRoutine(name: UUID().uuidString, plan: plan)
         var input = InputTextAppend(text: "run " + entry.name)
         input.routine_only = true
+        cancelFirstText()
         send(EventType.routinesSet, ["routines": [entry]])
         send(EventType.inputTextAppend, input)
         send(EventType.routinesSet, ["routines": [NamedRoutine]()])
@@ -952,6 +1000,7 @@ public final class ClientSession {
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
+        if config.targetApp == nil { sendFirstText() }
     }
 
     // MARK: element tables (ax.elements)
@@ -1000,6 +1049,7 @@ public final class ClientSession {
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen, !stopped, mapping == latest, acceptsFrame(seq), history.contains(seq) else { return }
+        defer { if seq == lastFrameSeq { sendFirstText() } }
         let size = [mapping.shotW, mapping.shotH]
         if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
             send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
@@ -1043,6 +1093,7 @@ public final class ClientSession {
     }
 
     private func pauseCapture() {
+        cancelFirstText()
         // Before the first frame, the selected app may still need to launch.
         if lastFrameSeq > 0 { heldFrames(.captureStopped, since: clock.now()) }
     }
@@ -1080,6 +1131,10 @@ public final class ClientSession {
     }
 
     private func invalidateFront() {
+        if firstText != nil, config.targetApp == nil || (config.mode == .drive && frontRevision != 0) {
+            cancelFirstText()
+            overlay?.model.showError("Front app changed. Try again.")
+        }
         generationLock.withLock { frontRevision &+= 1 }
         if config.targetApp == nil {
             lastFocus = nil
@@ -1180,6 +1235,7 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
+                if l.label == "Paused" { cancelFirstText() }
                 if l.label == "Paused" || l.label == "Listening" {
                     takeoverPending = false
                     halt(nack: nil)
@@ -1714,6 +1770,11 @@ public final class ClientSession {
     }
 
     public func userStop() {
+        if !brainVerified, connection.task != nil {
+            close()
+            events.disconnected(Self.startCancelled)
+            return
+        }
         stopped = true
         halt(nack: .escape)
         pauseCapture()
@@ -1722,7 +1783,7 @@ public final class ClientSession {
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
         generation = UUID()
-        if scope != nil { clearPoint() }  // an earlier task can finish while the user is speaking
+        if scope != nil { clearPendingInput() }  // an earlier task can finish while the user is speaking
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

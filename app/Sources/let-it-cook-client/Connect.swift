@@ -64,15 +64,12 @@ enum Connect {
         }
         s.events.connected = { c in
             log("session.created \(c.session) brain=\(c.brain ?? "?") provider=\(c.provider ?? "?") decider=\(c.decider ?? "?")")
-            if let text = args.options["text"] {
-                // Give capture a moment so the brain has a frame to plan on.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("input.text.append \"\(text)\""); s.sendText(text) }
-            }
             if args.flags.contains("live") || args.options["live-provider"] != nil {
                 log("live.start \(args.options["live-provider"] ?? "(brain default)")")
                 log("The command-line client shares the screen only. Open Live in the Mac app to use a microphone.")
                 s.startLive(provider: args.options["live-provider"])
             }
+            if let text = args.options["text"] { s.sendText(text) }
         }
         s.events.liveState = { l in log("live \(l.on ? "on" : "off") \(l.provider ?? "")\(l.fps.map { " fps=\($0)" } ?? "")\(l.error.map { " error=\($0)" } ?? "")") }
         s.events.liveTranscript = { t in if t.final == true { log("\(t.role): \"\(t.text)\"") } }

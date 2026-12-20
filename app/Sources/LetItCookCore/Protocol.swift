@@ -389,10 +389,11 @@ public struct InputNack: Codable, Equatable, Sendable {
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
-public struct InputTextAppend: Codable, Equatable, Sendable {
+public struct InputTextAppend: Codable, Equatable, Sendable, ExpressibleByStringLiteral {
     public var text: String
     public var replay: Bool?
     public var routine_only: Bool? = nil
+    public init(stringLiteral value: String) { self.init(text: value) }
     public init(text: String, replay: Bool? = nil) {
         self.text = text
         self.replay = replay

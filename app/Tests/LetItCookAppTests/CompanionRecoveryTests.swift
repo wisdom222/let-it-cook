@@ -75,6 +75,48 @@ struct CompanionRecoveryTests {
         #expect(state.answerIsProblem && state.answer?.contains("connected to the brain again") == true)
     }
 
+    @Test(arguments: ["launch", "handshake", "escape", "view", "hold", "replay"])
+    func stopWhileStartingDoesNotLeaveARequestOrASpinner(_ phase: String) {
+        let (state, starts, _) = app()
+        state.status = .connecting
+        state.pendingText = ["scroll down", PendingText(text: "replay", replay: true)]
+        state.demo = .running
+        state.forcedMode = .dryRun
+        let s = session(state)
+        defer { s.close() }
+        s.capturing = true
+        s.capturer = ScreenCapturer(options: CaptureOptions(), clock: s.clock)
+        s.readingFocus = true
+        s.executor.frontmostPID = { getpid() }
+        var sent = [Envelope]()
+        s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent.append($0) } }
+        switch phase {
+        case "launch": state.session = nil
+        case "handshake", "escape":
+            s.brainVerified = false
+            s.connection.task = URLSession.shared.webSocketTask(with: s.connection.url)
+        default:
+            if phase == "replay" { s.capturing = false }
+            s.events.connected(SessionCreated(session: "started"))
+            if phase == "replay" {
+                #expect(sent.count == 2 && sent.first?.data["replay"] == nil && sent.last?.data["replay"]?.bool == true)
+                return
+            }
+            #expect(s.inputUnfinished && state.pendingText.isEmpty)
+        }
+        switch phase {
+        case "hold": s.heldFrames(.noBounds, since: 0)
+        case "escape": s.userInput(.killAll)
+        default: state.stop()
+        }
+        if ["launch", "handshake", "escape"].contains(phase) {
+            s.events.connected(SessionCreated(session: "late"))
+            #expect(state.status == .off && state.session == nil && s.connection.task == nil)
+        }
+        #expect(state.demo != .running && state.forcedMode == nil)
+        #expect(state.pendingText.isEmpty && !s.inputUnfinished && sent.isEmpty && starts() == 0)
+    }
+
     @Test(arguments: [false, true])
     func inputPermissionLossDoesNotRetry(_ connected: Bool) {
         let (state, starts, _) = app()
