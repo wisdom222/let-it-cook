@@ -62,7 +62,7 @@ public struct CaptureOptions: Sendable {
 }
 
 /// Continuous ScreenCaptureKit capture of one display, change-gated by
-/// SCFrameStatus plus a cheap luma diff, downscaled, JPEG, session-clock
+/// SCFrameStatus plus a color sample grid, downscaled, JPEG, session-clock
 /// timestamped, with strictly increasing sequence numbers.
 public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public let options: CaptureOptions
@@ -590,13 +590,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         framesSeen += 1
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
-        let grid = CVPixelBufferGetBaseAddress(pb).map {
-            FrameGate.grid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
+        let changed: [Int]?
+        do {
+            guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return }
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            guard let bytes = CVPixelBufferGetBaseAddress(pb) else { return }
+            changed = gate.feed(bytes: bytes, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
         }
-        CVPixelBufferUnlockBaseAddress(pb, .readOnly)
-        guard let grid else { return }
-        let changed = gate.feed(grid, width: w, height: h)
         // Refresh the AX table even when the grid missed a small edit.
         if changed != nil || forWrite || captured == lastSnapshot || now - lastSent >= options.heartbeat {
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)

@@ -1068,14 +1068,12 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         var gate = FrameGate()
         let w = 64, h = 40
         var pixels = [UInt8](repeating: 128, count: w * h * 4)
-        func grid() -> [UInt8] { pixels.withUnsafeBytes { FrameGate.grid(bytes: $0.baseAddress!, width: w, height: h, bytesPerRow: w * 4) } }
-        #expect(gate.feed(grid(), width: 1280, height: 800) == [0, 0, 1280, 800])  // first frame: all
-        #expect(gate.feed(grid(), width: 1280, height: 800) == nil)  // unchanged
+        #expect(gate.feed(pixels, width: w, height: h) == [0, 0, w, h])  // first frame: all
+        #expect(gate.feed(pixels, width: w, height: h) == nil)  // unchanged
         // paint the bottom-right quarter white
         for y in 20..<40 { for x in 32..<64 { let o = (y * w + x) * 4; pixels[o] = 255; pixels[o + 1] = 255; pixels[o + 2] = 255 } }
-        let r = gate.feed(grid(), width: 1280, height: 800)
-        #expect(r != nil)
-        #expect(r![0] >= 600 && r![1] >= 380)
+        let r = gate.feed(pixels, width: w, height: h)
+        #expect(r == [32, 20, 32, 20])
     }
 
     @Test func frameGateSeesAFewTypedCharacters() {
@@ -1084,13 +1082,12 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let w = 872, h = 576
         var gate = FrameGate()
         var pixels = [UInt8](repeating: 240, count: w * h * 4)
-        func grid() -> [UInt8] { pixels.withUnsafeBytes { FrameGate.grid(bytes: $0.baseAddress!, width: w, height: h, bytesPerRow: w * 4) } }
-        _ = gate.feed(grid(), width: w, height: h)
-        #expect(gate.feed(grid(), width: w, height: h) == nil)
+        _ = gate.feed(pixels, width: w, height: h)
+        #expect(gate.feed(pixels, width: w, height: h) == nil)
         for stroke in 0..<3 {
             for y in 130..<150 { for x in (60 + stroke * 8)..<(62 + stroke * 8) { let o = (y * w + x) * 4; pixels[o] = 20; pixels[o + 1] = 20; pixels[o + 2] = 20 } }
         }
-        let r = gate.feed(grid(), width: w, height: h)
+        let r = gate.feed(pixels, width: w, height: h)
         #expect(r != nil)
         // Overlaps the strokes (some 2 px strokes fall between sample points) and stays small.
         if let r { #expect(r[0] <= 78 && r[0] + r[2] >= 60 && r[1] <= 150 && r[1] + r[3] >= 130 && r[2] < 60 && r[3] < 40) }

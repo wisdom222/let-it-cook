@@ -419,23 +419,26 @@ class LiveAgent:
                 prev = f, thumb
 
     def _frame_update(self, f: Frame, prev: tuple[Frame, Image.Image] | None) -> tuple[Frame, str, Image.Image] | None:
-        """Retain a small grayscale reference, never a full decoded screen between sends."""
+        """Compare color at reduced JPEG resolution. Crop from the original masked frame."""
         same = prev and f.layout == prev[0].layout
         if same and f.jpeg == prev[0].jpeg:
             return None
         with Image.open(BytesIO(f.jpeg)) as source:
-            img = source if source.mode == "RGB" else source.convert("RGB")
-            w = 160
-            h = max(1, min(1280, round(img.height * w / img.width)))
-            thumb = img.convert("L").resize((w, h))
-            if not same:
-                return f, "", thumb
-            box = ImageChops.difference(prev[1], thumb).point(lambda v: 255 if v > 24 else 0).getbbox()
-            if box is None:
-                return None
-            x0, y0, x1, y1 = box
-            if not self.backend.prefers_crops or (x1 - x0) * (y1 - y0) / (w * h) >= self.crop_below:
-                return f, "", thumb
+            # Constrain the longer edge so portraits use the same JPEG reduction.
+            source.draft("RGB", (192, 1) if source.width >= source.height else (1, 192))
+            thumb = source.convert("RGB")
+        thumb.thumbnail((400, 400))
+        thumb.info.clear()
+        if not same or thumb.size != prev[1].size:
+            return f, "", thumb
+        box = ImageChops.difference(prev[1], thumb).point(lambda v: 255 if v > 24 else 0).getbbox()
+        if box is None:
+            return None
+        x0, y0, x1, y1 = box
+        w, h = thumb.size
+        if not self.backend.prefers_crops or (x1 - x0) * (y1 - y0) / (w * h) >= self.crop_below:
+            return f, "", thumb
+        with Image.open(BytesIO(f.jpeg)) as img:
             sx, sy = img.width / w, img.height / h
             x0, y0 = max(0, int(x0 * sx) - 24), max(0, int(y0 * sy) - 24)
             x1, y1 = min(img.width, int(x1 * sx) + 25), min(img.height, int(y1 * sy) + 25)

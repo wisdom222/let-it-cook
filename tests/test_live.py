@@ -292,7 +292,7 @@ def test_live_heartbeat_skips_decode_but_a_new_layout_always_sends_the_whole_fra
     agent.backend.prefers_crops = True
     base = Frame(jpeg(320, 160), 320, 160, 1, meta={"region": [10, 10, 320, 160]})
     _, _, thumb = agent._frame_update(base, None)
-    assert thumb.mode == "L" and thumb.size == (160, 80)
+    assert thumb.mode == "RGB" and max(thumb.size) <= 400
     current = Frame(base.jpeg, 320, 160, 2, meta=dict(base.meta))
     with monkeypatch.context() as patch:
         patch.setattr(Image, "open", lambda *_: pytest.fail("decoded an exact heartbeat"))
@@ -301,6 +301,40 @@ def test_live_heartbeat_skips_decode_but_a_new_layout_always_sends_the_whole_fra
         current.meta = base.meta | change
         sent, note, _ = agent._frame_update(current, (base, thumb))
         assert sent is current and not note
+
+
+@pytest.mark.parametrize("crops", [False, True])
+@pytest.mark.parametrize("mode", ["RGB", "L", "CMYK"])
+def test_live_keeps_color_changes_and_crops_the_original_mac_pixels(crops, mode):
+    from letitcook.capture.gate import encode_jpeg
+
+    agent = LiveAgent(None, FakeLiveBackend(), None, None)
+    agent.backend.prefers_crops = crops
+    size = (1279, 831)
+    icon = (1266, 819, *size)
+
+    def screen(color):
+        image = Image.new("RGB", size, "white")
+        image.paste(color, icon)
+        data = BytesIO()
+        image.convert(mode).save(data, "JPEG", quality=80)
+        return Frame(data.getvalue(), *size, 1, seq=3, meta={"region": [-500, 40, 640, 416], "scale": 2})
+
+    prev = screen("#ff0000" if mode != "L" else "black")
+    _, _, thumb = agent._frame_update(prev, None)
+    current = screen("#008200")
+    update = agent._frame_update(current, (prev, thumb))
+    assert update is not None
+    sent, note, _ = update
+    if not crops:
+        assert sent is current and not note
+        return
+    x, y, w, h = sent.meta["crop"]
+    assert (x + w, y + h) == size and x <= icon[0] and y <= icon[1]
+    assert w < 80 and h < 80 and "1279x831" in note and sent.seq == current.seq
+    assert sent.meta["region"] == current.meta["region"] and "crop" not in current.meta
+    with Image.open(BytesIO(current.jpeg)) as img:
+        assert sent.jpeg == encode_jpeg(img.convert("RGB").crop((x, y, *size)), 75)
 
 
 def test_live_retries_a_declined_crop_against_the_last_accepted_screen():

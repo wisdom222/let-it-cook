@@ -535,15 +535,19 @@ On a real Mac, ten lookups in each of FixtureApp's main window, popover and menu
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.
 
-The Live comparison now retains the accepted JPEG and a grayscale thumbnail. For a 1280 × 831 screen, the decoded reference holds 16,640 grayscale samples in place of 3,191,040 RGB channel values. This excludes the compressed bytes and transient buffers. A changed capture generation, display, region, scale or window count forces a full update.
+An earlier grayscale check matched Freefall 4ddb9ab on 1,008 synthetic inputs. Both could miss changes between colors of similar brightness. We tested 1,080 more pairs on six Mac buffer sizes, including portrait and narrow windows. Offscreen AppKit text, generated indicators, simulated window bounds and secure fields went through the Mac capture code. Both clients produced the same 2,160 masked JPEGs, forcing an idle heartbeat where necessary. Freefall and 8918355 shared the same sampling code.
 
-Against Freefall 4ddb9ab, 1,008 synthetic inputs (seven sizes, RGB, grayscale and CMYK JPEGs, full and crop backends, including rejected sends) produced matching skip decisions, image bytes, crop bounds and text for unchanged layouts. With crop support, 21 alternating batches of 18 frames after two warm-ups measured the following mean cost per frame, including the initial full image. These are local decode, comparison and crop times. They exclude capture, transport and model work.
+| Second frame, crop support enabled | Freefall 67d3757 | Let it Cook 8918355 | Color sampling |
+|---|---:|---:|---:|
+| Visible updates detected before heartbeat / 648 | 107 | 107 | 640 |
+| Detected including heartbeat / 648 | 108 | 108 | 648 |
+| Updates sent for noise, identical or masked content / 432 | 0 | 0 | 0 |
+| Receipt and comparison including crop, median / p95 ms | 2.21 / 3.81 | 1.12 / 2.13 | 0.57 / 1.83 |
+| JPEG update bytes | 107,364 | 107,364 | 7,474,049 |
 
-| 1280 × 831 sequence | Freefall median / p95 ms | Let it Cook median / p95 ms |
-|---|---:|---:|
-| Random edits | 3.20 / 3.79 | 2.38 / 2.95 |
-| Edits with every fourth frame repeated | 3.65 / 4.27 | 2.30 / 2.62 |
-| Same JPEG throughout | 3.00 / 3.27 | 0.123 / 0.138 |
+The eight delayed updates were one-pixel outlines. Detecting more changes costs more uploads. With whole frames the same 648 updates used 25,439,954 bytes. A separate replay through the OpenAI adapter with a simulated socket checked 432 crops and 144 declined sends. Every subsequent attempt used the last accepted view. No provider, real desktop or network was involved. These cases deliberately emphasize color changes.
+
+At 1280 × 800 the Mac retains 195,200 sample bytes, up from 40,960. Live keeps a 320 × 200 RGB reference alongside the accepted JPEG. In ten alternating runs per optimized build, the median time for a small edit fell from 64 to 54 µs and a full-screen change rose from 64 to 92 µs. The two checks together removed 12 runtime lines.
 
 ### Long Live sessions
 
