@@ -17,6 +17,28 @@ from letitcook.types import DisplayGeometry, Frame
 RETINA = Mapping(shot_w=1280, shot_h=831, origin_x=0, origin_y=0, width_pt=1512, height_pt=982)
 
 
+@pytest.mark.parametrize(
+    "held, line",
+    [
+        ([], "press control+cmd+q+a"),
+        (["rightcmd", "option"], "press escape"),
+        (["shift", "cmd"], "hold q"),
+        (["control"], 'type "q"'),
+        (["rightcmd"], 'type "x"'),
+    ],
+)
+def test_local_executor_refuses_session_controls_and_modified_text(held, line):
+    backend = DryRunBackend()
+    executor = Executor(backend, SessionClock(), live=True)
+    for key in held:
+        assert asyncio.run(executor.execute(parse_line("hold " + key), None)).injected
+    backend.posted.clear()
+    result = asyncio.run(executor.execute(parse_line(line), None))
+    assert result.error and not result.injected and not result.events
+    assert [(e.kind, e.key) for e in backend.posted] == [("key_up", key) for key in reversed(held)]
+    assert not executor.held.keys
+
+
 def test_failed_chord_releases_only_posted_keys():
     class Failing(DryRunBackend):
         def post(self, event):
@@ -192,6 +214,28 @@ def test_press_combo_flags_and_order():
     assert t_down.flags == MODIFIER_FLAGS["cmd"] | MODIFIER_FLAGS["shift"]
     assert t_down.keycode == KEY_CODES["t"]
     assert evs[-1].flags == 0
+
+
+def test_chord_releases_only_keys_it_pressed():
+    executor = Executor(DryRunBackend(), SessionClock(), live=True)
+
+    async def send(line):
+        result = await executor.execute(parse_line(line), None)
+        assert result.injected
+        return [(e.kind, e.key, e.flags) for e in result.events]
+
+    async def run():
+        cmd = MODIFIER_FLAGS["cmd"]
+        await send("hold cmd")
+        assert await send("press cmd+t") == [("key_down", "t", cmd), ("key_up", "t", cmd)]
+        assert await send("press a") == [("key_down", "a", cmd), ("key_up", "a", cmd)]
+        assert await send("release cmd") == [("key_up", "cmd", 0)]
+        await send("hold a")
+        assert await send("press a") == [("key_down", "a", 0)]
+        assert await send("release a") == [("key_up", "a", 0)]
+        assert not executor.held.keys
+
+    asyncio.run(run())
 
 
 def test_hold_applies_flags_to_clicks_and_release_all():

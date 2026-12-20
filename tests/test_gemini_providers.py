@@ -214,6 +214,9 @@ def test_grid_denormalize_points_and_bounds():
         ("press_key", {"key": "Enter"}, ["press return"]),
         ("press_key", {"key": "BackSpace"}, ["press delete"]),
         ("press_key", {"key": "+"}, ["press plus"]),
+        ("press_key", {"key": ","}, ["press comma"]),
+        ("press_key", {"key": "grave"}, ["press backtick"]),
+        ("hotkey", {"keys": "Meta_L+grave"}, ["press cmd+backtick"]),
         ("hotkey", {"keys": "cmd++"}, ["press cmd+plus"]),
         (
             "type_text_at",

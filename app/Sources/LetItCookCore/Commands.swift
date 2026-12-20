@@ -349,9 +349,8 @@ public enum CommandParser {
             if !inBounds(v[0], v[1]) { return bad("copy region starts outside screenshot") }
             return ok(.copyRegion(x: v[0], y: v[1], w: v[2], h: v[3]))
         case "press":
-            guard let first = tokens.first else { return bad("press needs KEY[+KEY]") }
-            let combo = rest.contains("+") ? Keys.parseCombo(rest.replacingOccurrences(of: " ", with: "")) : Keys.parseCombo(first)
-            guard let keys = combo else { return bad("unknown key in '\(rest)'") }
+            guard !rest.isEmpty else { return bad("press needs KEY[+KEY]") }
+            guard let keys = Keys.parseCombo(rest) else { return bad("unknown key in '\(rest)'") }
             return ok(.press(keys: keys))
         case "hold", "release":
             guard let first = tokens.first else { return bad("\(verb) needs KEY") }

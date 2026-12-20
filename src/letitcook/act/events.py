@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..commands import Command
-from .keys import KEY_CODES, MODIFIERS, flags_for
+from .keys import KEY_CODES, MODIFIER_FLAGS, MODIFIERS, flags_for
 from .mapping import Mapping
 
 
@@ -51,12 +51,8 @@ class HeldState:
     button: str | None = None
 
     @property
-    def modifiers(self) -> list[str]:
-        return [k for k in self.keys if k in MODIFIERS]
-
-    @property
     def flags(self) -> int:
-        return flags_for(self.modifiers)
+        return flags_for(self.keys)
 
     def describe(self) -> str:
         parts = list(self.keys)
@@ -136,19 +132,19 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
 
     if v == "press":
         keys = a["keys"]
-        mods = [k for k in keys if k in MODIFIERS]
-        mains = [k for k in keys if k not in MODIFIERS]
-        flags = f | flags_for(mods)
+        mods = [k for k in keys if k in MODIFIERS and k not in held.keys]
         evs = []
         acc = f
         for m in mods:
-            acc |= flags_for([m])
+            acc |= MODIFIER_FLAGS[m]
             evs.append(OSEvent("key_down", keycode=KEY_CODES[m], key=m, flags=acc))
-        for k in mains:
-            evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=flags))
-            evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=flags))
+        for k in keys:
+            if k not in MODIFIERS:
+                evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=acc))
+                if k not in held.keys:
+                    evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=acc))
         for m in reversed(mods):
-            acc &= ~flags_for([m]) | f
+            acc &= ~MODIFIER_FLAGS[m] | f
             evs.append(OSEvent("key_up", keycode=KEY_CODES[m], key=m, flags=acc))
         return evs
 

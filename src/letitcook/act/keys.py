@@ -5,6 +5,7 @@ Pure data, no pyobjc import, so the parser and tests can use it anywhere.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 
 # Contiguous runs of Apple's virtual key codes. Gaps are deliberately
 # unsupported. The full map and aliases are checked against Swift Keys.
@@ -78,9 +79,8 @@ def normalize_key(name: str) -> str | None:
 
 def parse_combo(combo: str) -> list[str] | None:
     """Resolve every component. A trailing double plus means the plus key."""
-    text = combo.strip()
-    parts = text.replace(" ", "").split("+")
-    if text.endswith("++"):
+    parts = combo.strip().split("+")
+    if len(parts) >= 3 and not parts[-1] and not parts[-2].strip():
         parts[-2:] = ["+"]
     keys = []
     for part in parts:
@@ -90,8 +90,40 @@ def parse_combo(combo: str) -> list[str] | None:
     return keys
 
 
-def flags_for(keys: list[str] | set[str]) -> int:
+_WIRE = {"+": "plus", ",": "comma", "`": "backtick"}
+
+
+def format_combo(keys: Iterable[str]) -> str:
+    """Name keys that double as command punctuation."""
+    return "+".join(_WIRE.get(k, k) for k in keys)
+
+
+def flags_for(keys: Iterable[str]) -> int:
     f = 0
     for k in keys:
         f |= MODIFIER_FLAGS.get(k, 0)
     return f
+
+
+# macOS applies the modifiers to each main key separately. Other letters
+# must never hide a session control, even if posted to just one process.
+_SESSION = {
+    flags_for(("cmd", "control")): {"q"},
+    flags_for(("cmd", "shift")): {"q"},
+    flags_for(("cmd", "option")): {"escape"},
+    flags_for(("cmd", "option", "shift")): {"q", "escape"},
+}
+_APP_ONLY = {
+    flags_for(("cmd",)): {"space", "tab", "f5"},
+    flags_for(("cmd", "option")): {"space", "d", "f5"},
+    flags_for(("cmd", "shift")): {"tab", "3", "4", "5"},
+    flags_for(("cmd", "shift", "control")): {"3", "4", "5"},
+    flags_for(("control",)): {"f2", "f3", "f8"},
+}
+
+
+def restricted_chord(keys: list[str], app_only: bool = False) -> bool:
+    flags = flags_for(keys) & ~MODIFIER_FLAGS["fn"]
+    return (flags in _SESSION and not _SESSION[flags].isdisjoint(keys)) or (
+        app_only and flags in _APP_ONLY and not _APP_ONLY[flags].isdisjoint(keys)
+    )

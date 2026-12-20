@@ -63,8 +63,8 @@ public enum Keys {
     /// "cmd+shift+t" -> ["cmd", "shift", "t"]; nil if any key is unknown.
     public static func parseCombo(_ combo: String) -> [String]? {
         let text = combo.trimmingCharacters(in: .whitespaces)
-        var parts = text.replacingOccurrences(of: " ", with: "").components(separatedBy: "+")
-        if text.hasSuffix("++") {
+        var parts = text.components(separatedBy: "+")
+        if parts.count >= 3, parts.last == "", parts[parts.count - 2].trimmingCharacters(in: .whitespaces).isEmpty {
             parts = Array(parts.dropLast(2)) + ["+"]
         }
         var keys: [String] = []

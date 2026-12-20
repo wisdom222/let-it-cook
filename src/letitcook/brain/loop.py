@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO
 
 from ..act.events import OSEvent
-from ..act.executor import Executor, ExecResult
+from ..act.executor import Executor, ExecResult, global_shortcut
 from ..act.focus import MacFrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..capture.ring import FrameRing
@@ -51,7 +51,6 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
-    _unside,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -225,43 +224,6 @@ class BrainConfig:
             background=mode == "background",
             **options,
         )
-
-
-# Match the Mac executor. Session controls reach loginwindow even when
-# posted to a single application. App-only input also excludes screenshots.
-SESSION_CHORDS = [
-    {"control", "cmd", "q"},
-    {"cmd", "shift", "q"},
-    {"cmd", "option", "shift", "q"},
-    {"cmd", "option", "escape"},
-    {"cmd", "option", "shift", "escape"},
-]
-APP_CHORDS = (
-    SESSION_CHORDS
-    + [
-        {"cmd", "space"},
-        {"cmd", "option", "space"},
-        {"cmd", "tab"},
-        {"cmd", "shift", "tab"},
-        {"cmd", "option", "d"},
-        {"cmd", "f5"},
-        {"cmd", "option", "f5"},
-        {"control", "f2"},
-        {"control", "f3"},
-        {"control", "f8"},
-    ]
-    + [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
-)
-
-
-def global_shortcut(cmd: Command, held=(), *, app_only=True) -> bool:
-    if cmd.verb not in ("press", "hold"):
-        return False
-    keys = cmd.args["keys"] if cmd.verb == "press" else [cmd.args["key"]]
-    chord = {_unside(k) for k in keys} - {"fn", "globe"}
-    blocked = APP_CHORDS if app_only else SESSION_CHORDS
-    # A stale key report must not hide a forbidden chord written in full.
-    return chord in blocked or bool(held) and chord | (set(held) - {"fn", "globe"}) in blocked
 
 
 private_drive_shortcut = global_shortcut

@@ -38,6 +38,8 @@ Right after a direct scroll, say “Again”, “A little more” or “再来�
 
 In **Drive** with the built-in service, share the whole screen without a target app and try “Switch to Safari” or “切换到访达”. For common Mac apps this skips planning and can launch the app if it’s closed. If the Mac can’t verify that the requested app came to the front, the shortcut stops. Check the app before trying again.
 
+For a keyboard shortcut, say “Press Command plus Shift plus T” or type “press cmd+shift+t”. Use “press plus” for the plus key itself. Lock, log out and Force Quit shortcuts are blocked.
+
 For a spoken two-step search like “Type Maple into the search field, then press the Search button”, check the spelling in the confirmation before choosing **Now**. In Private mode with the built-in service, choose **Edit…** to fix the term, then **Review**. Check the new spelling before choosing **Now**. If editing is unavailable, cancel and type the command. This check is on by default in Background and Drive with the Safety toggle enabled. It covers the supported English and Chinese forms, including short unquoted Chinese words. Other phrasings and Live can still go to the planner without a spelling check.
 
 In Private mode, point at a static label and say “Read this label” or “读一下这个标签”. You can also ask “What does the status label say?” when the app provides a matching accessible name. A unique readable value can be returned without a planner. Unsupported labels, sensitive values and ambiguous or missing targets stop the local read. Cloud transcription or spoken replies can still use the network if enabled.

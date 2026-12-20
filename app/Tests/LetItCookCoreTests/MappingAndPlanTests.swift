@@ -60,6 +60,15 @@ import Testing
         ])
     }
 
+    @Test func pressDoesNotReleasePreviouslyHeldKeys() throws {
+        var held = HeldState()
+        held.keys = ["cmd", "a"]
+        let events = try EventPlanner.plan(.press(keys: ["cmd", "a", "t"]), mapping: nil, held: &held)
+        #expect(events.map(\.key) == ["a", "t", "t"])
+        #expect(events.map(\.kind) == [.keyDown, .keyDown, .keyUp])
+        #expect(events.allSatisfy { $0.flags == Keys.flags(for: ["cmd"]) })
+    }
+
     @Test func holdMouseMakesMoveADrag() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))

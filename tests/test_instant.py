@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from letitcook import instant
+from letitcook.act.keys import ALIASES, KEY_CODES
 from letitcook.commands import Command, Rejected, parse_line
 from letitcook.config import Config
 from letitcook.safety.gate import SafetyGate
@@ -47,6 +48,15 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("zoom in", "press", dict(keys=("cmd", "="))),
         ("zoom out", "press", dict(keys=("cmd", "-"))),
         ("press cmd+t", "press", dict(keys=("cmd", "t"))),
+        ("press cmd++", "press", dict(keys=("cmd", "+"))),
+        ("press command + +", "press", dict(keys=("cmd", "+"))),
+        ("press plus", "press", dict(keys=("+",))),
+        ("press the + key", "press", dict(keys=("+",))),
+        ("press command plus t", "press", dict(keys=("cmd", "t"))),
+        ("press Command plus Shift plus T.", "press", dict(keys=("cmd", "shift", "t"))),
+        ("press control plus plus", "press", dict(keys=("control", "+"))),
+        ("press cmd+.", "press", dict(keys=("cmd", "."))),
+        ("press .", "press", dict(keys=(".",))),
         # Any whitespace after the verb, not just a literal space (#422):
         # pasted text with a tab or nonbreaking space is still this command.
         ("press\tcmd+t", "press", dict(keys=("cmd", "t"))),
@@ -74,6 +84,8 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("type\thello", "type", dict(text="hello")),
         ("type\u00a0hello", "type", dict(text="hello")),
         ("open Safari", "open", dict(text="Safari")),
+        ("Open Text Edit", "open", dict(text="TextEdit")),
+        ("open Chrome", "open", dict(text="Google Chrome")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
@@ -94,6 +106,9 @@ def test_grammar_matches(text, kind, extra):
         ("switch to safari", "Safari"),
         ("Please switch to the Calendar app.", "Calendar"),
         ("Switch to Chrome!", "Google Chrome"),
+        ("Switch to Text Edit.", "TextEdit"),
+        ("Switch to X Code", "Xcode"),
+        ("请切换到 Fire Fox", "Firefox"),
         ("切换到访达", "Finder"),
         ("请切换到计算器。", "Calculator"),
         ("請切換到備忘錄", "Notes"),
@@ -110,6 +125,10 @@ def test_switch_needs_an_explicit_app_and_activation_support(text, app):
     [
         "switch to dark mode",
         "switch to email",
+        "switch to node",
+        "switch to code",
+        "switch to sa fari",
+        "switch to fire",
         "switch to ~/Documents",
         "switch to Safari and Mail",
         "switch to Safari.com",
@@ -128,6 +147,26 @@ def test_switch_never_opens_a_guess_or_part_of_a_task(text):
 
 def test_switching_tabs_still_navigates_in_place():
     assert instant.match("switch to the next tab", activate=True) == instant.match("next tab")
+
+
+def test_every_key_survives_command_framing():
+    for name, key in ({k: k for k in KEY_CODES} | ALIASES).items():
+        intent = instant.match("press " + name)
+        assert intent == instant.Intent("press", keys=(key,)), name
+        (line,) = instant.plan(intent, 1, 1)
+        assert parse_line(line).args["keys"] == [key], line
+
+
+@pytest.mark.parametrize("keys", ["cmd+", "+t", "++", "cmd+++t", "cmd++q", "cmd+cmd+q", "x y", "command q a", "a cmd"])
+def test_no_partial_or_ambiguous_direct_chords(keys):
+    assert instant.match("press " + keys) is None
+
+
+def test_spoken_quit_still_requires_confirmation():
+    (line,) = instant.plan(instant.match("press command plus q"), 1, 1)
+    assert line == "press cmd+q"
+    gate = SafetyGate(decider=None, confirmations=False)
+    assert asyncio.run(gate.check(parse_line(line))).action == "confirm"
 
 
 @pytest.mark.parametrize(
@@ -433,6 +472,22 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
     assert net.calls == []
     assert statistics.median(to_command) < 50
     assert statistics.median(to_ack) < 50
+
+
+@pytest.mark.parametrize("chord", ["control plus command plus q", "option plus command plus escape", "cmd shift q"])
+def test_spoken_system_shortcuts_never_reach_the_mac(monkeypatch, chord):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", stt="fake:press " + chord) as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 24000)
+            await send(ws, "input.audio.end")
+            await until(ws, "error", code="instant")
+            await asyncio.wait_for(s.job, 1)
+            assert not s.acted and not s.pending and s.stopped
+
+    asyncio.run(run())
+    assert not net.calls
 
 
 @pytest.mark.parametrize("voice", [False, True])

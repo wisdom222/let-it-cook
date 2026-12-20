@@ -56,6 +56,13 @@ def test_lenient_forms():
     assert cmd("doubleclick 3 4").verb == "double"
 
 
+def test_press_requires_the_entire_chord():
+    for line in ["press a b", "press cmd t", "press cmd+e nd", "press cmd +", "press q, return"]:
+        assert isinstance(parse_line(line), Rejected), line
+    assert cmd("press cmd + +").args["keys"] == ["cmd", "+"]
+    assert cmd("press cmd+,").args["keys"] == ["cmd", ","]
+
+
 def test_prose_is_ignored():
     assert parse_line("I will open the browser now.") is None
     assert parse_line("Move the mouse to the search box") is None

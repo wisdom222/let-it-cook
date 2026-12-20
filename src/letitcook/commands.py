@@ -484,9 +484,9 @@ def parse_line(
         return Command(verb, {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
-        if not tokens:
+        if not rest:
             return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        combo = parse_combo(rest)
         if combo is None:
             return bad(f"unknown key in {rest!r}")
         return Command("press", {"keys": combo}, raw, index)

@@ -8,6 +8,16 @@ import Testing
         return nil
     }
 
+    @Test func pressRequiresTheEntireChord() {
+        for line in ["press a b", "press cmd t", "press cmd+e nd", "press cmd +", "press q, return"] {
+            #expect(rejected(line) != nil, "\(line)")
+        }
+        #expect(cmd("press cmd + +") == .press(keys: ["cmd", "+"]))
+        for name in ["plus", "backtick", "comma"] {
+            #expect(cmd("press " + name) == .press(keys: [Keys.aliases[name]!]))
+        }
+    }
+
     @Test func numericBounds() {
         #expect(rejected("wait " + String(repeating: "9", count: 500)) != nil)
         #expect(rejected("scroll 0 0 0 2147483648") != nil)

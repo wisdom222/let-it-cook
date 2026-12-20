@@ -254,6 +254,23 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(poster.log.contains { $0.0.kind == .keyDown })
     }
 
+    @Test func unrelatedKeyCannotHideARestrictedChordOrLeakAnEarlierKey() {
+        for (keys, expected) in [(["rightcmd", "rightcontrol", "q"], Executor.sessionChordRefused),
+                                 (["cmd", "option", "escape"], Executor.sessionChordRefused),
+                                 (["cmd", "tab"], Executor.appOnlyChordRefused)] {
+            let (e, poster) = executor(.background)
+            for chord in [["a"] + keys, keys + ["a"]] {
+                #expect(e.execute(.press(keys: chord), mapping: nil).error == expected)
+                #expect(poster.log.isEmpty)
+            }
+            #expect(e.execute(.hold(key: "a"), mapping: nil).ok)
+            let count = poster.log.count
+            #expect(e.execute(.press(keys: keys), mapping: nil).error == expected)
+            #expect(poster.log.count == count)
+            _ = e.releaseAll()
+        }
+    }
+
     @Test func aSessionChordBuiltFromHeldKeysIsStoppedBeforeItsLastKey() {
         let (e, poster) = privateDrive(front: { 42 })
         #expect(e.execute(.hold(key: "control"), mapping: nil).ok)

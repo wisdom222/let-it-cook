@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
-from ..act.keys import normalize_key
+from ..act.keys import format_combo, normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS, quote
 from .base import Frame, Message, ToolSpec
 from .gemini import GeminiProvider, _conversation
@@ -27,23 +27,17 @@ DEFAULT_SCROLL_MAGNITUDE = 300
 
 # Extra key aliases emitted by Gemini Computer Use (X11 / Playwright / W3C names)
 # mapped into canonical `letitcook.act.keys` names.
-_GEMINI_KEY_ALIASES: dict[str, str] = {
-    "control_l": "control",
-    "control_r": "rightcontrol",
-    "ctrl_l": "control",
-    "ctrl_r": "rightcontrol",
-    "shift_l": "shift",
-    "shift_r": "rightshift",
-    "alt_l": "option",
-    "alt_r": "rightoption",
-    "option_l": "option",
-    "option_r": "rightoption",
-    "super_l": "cmd",
-    "super_r": "rightcmd",
-    "meta_l": "cmd",
-    "meta_r": "rightcmd",
-    "command_l": "cmd",
-    "command_r": "rightcmd",
+_GEMINI_KEY_ALIASES = {
+    f"{name}_{side}": prefix + key
+    for key, names in {
+        "control": "control ctrl",
+        "shift": "shift",
+        "option": "alt option",
+        "cmd": "super meta command",
+    }.items()
+    for name in names.split()
+    for side, prefix in (("l", ""), ("r", "right"))
+} | {
     "caps_lock": "capslock",
     "arrow_left": "left",
     "arrow_right": "right",
@@ -56,7 +50,6 @@ _GEMINI_KEY_ALIASES: dict[str, str] = {
     "bracketleft": "[",
     "bracketright": "]",
     "apostrophe": "'",
-    "grave": "`",
     "audio_raise_volume": "volumeup",
     "audio_lower_volume": "volumedown",
     "audio_mute": "mute",
@@ -239,8 +232,8 @@ def action_to_lines(
         for key in keys:
             if not (name := normalize_gemini_key(key)):
                 return [_unsupported_say(action, "unknown key")]
-            normalized.append("plus" if name == "+" else name)
-        return [_KEY_ACTIONS.get(action, "press") + " " + "+".join(normalized)]
+            normalized.append(name)
+        return [_KEY_ACTIONS.get(action, "press") + " " + format_combo(normalized)]
 
     if action in {"wait", "wait_5_seconds"}:
         raw_sec = 5 if action == "wait_5_seconds" else data.get("seconds", 1)

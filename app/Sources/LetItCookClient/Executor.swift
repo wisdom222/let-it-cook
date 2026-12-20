@@ -179,38 +179,30 @@ public final class Executor {
         + "shortcuts); release them first"
     /// Chords loginwindow handles even when posted to one process (control+cmd+q
     /// posted to one pid locked a Mac): refused in every acting mode.
-    static let sessionChords: [Set<String>] = [
-        ["control", "cmd", "q"], ["cmd", "shift", "q"], ["cmd", "option", "shift", "q"],
-        ["cmd", "option", "escape"], ["cmd", "option", "shift", "escape"],
+    private static let sessionChords: [UInt64: Set<String>] = [
+        Keys.flags(for: ["cmd", "control"]): ["q"],
+        Keys.flags(for: ["cmd", "shift"]): ["q"],
+        Keys.flags(for: ["cmd", "option"]): ["escape"],
+        Keys.flags(for: ["cmd", "option", "shift"]): ["q", "escape"],
     ]
-    /// System shortcuts refused where keys go only to the shared app (Private
-    /// Drive, Background), whether or not posting to a process reaches the
-    /// system: app search, the app switcher, screenshots, the Dock, VoiceOver
-    /// and the keyboard focus keys (menu bar, Dock, status menus).
-    static let appOnlyChords: [Set<String>] = [
-        ["cmd", "space"], ["cmd", "option", "space"], ["cmd", "tab"], ["cmd", "shift", "tab"],
-        ["cmd", "option", "d"], ["cmd", "f5"], ["cmd", "option", "f5"],
-        ["control", "f2"], ["control", "f3"], ["control", "f8"],
-    ] + ["3", "4", "5"].flatMap { k -> [Set<String>] in [["cmd", "shift", k], ["cmd", "shift", "control", k]] }
-    /// The chord as compared: names normalized, right-hand modifiers as left,
-    /// fn and globe dropped (only control, cmd, option, shift and the main key count).
-    static func chordKeys(_ keys: [String]) -> Set<String> {
-        Set(keys.compactMap { name in
-            let k = Keys.normalize(name) ?? name.lowercased()
-            let base = k.hasPrefix("right") && k != "right" ? String(k.dropFirst(5)) : k
-            return base == "fn" || base == "globe" ? nil : base
-        })
-    }
-    /// Why these keys down together are never sent, or nil.
+    private static let appOnlyChords: [UInt64: Set<String>] = [
+        Keys.flags(for: ["cmd"]): ["space", "tab", "f5"],
+        Keys.flags(for: ["cmd", "option"]): ["space", "d", "f5"],
+        Keys.flags(for: ["cmd", "shift"]): ["tab", "3", "4", "5"],
+        Keys.flags(for: ["cmd", "shift", "control"]): ["3", "4", "5"],
+        Keys.flags(for: ["control"]): ["f2", "f3", "f8"],
+    ]
+    /// Each main key sees the same modifiers, even with another letter held.
     static func refusedChord(_ keys: [String], appOnly: Bool) -> String? {
-        let set = chordKeys(keys)
-        if sessionChords.contains(set) { return sessionChordRefused }
-        return appOnly && appOnlyChords.contains(set) ? appOnlyChordRefused : nil
+        let names = keys.map { Keys.codes[$0] != nil ? $0 : Keys.normalize($0) ?? $0 }
+        let flags = Keys.flags(for: names) & ~(Keys.modifierFlags["fn"] ?? 0)
+        if sessionChords[flags]?.isDisjoint(with: names) == false { return sessionChordRefused }
+        return appOnly && appOnlyChords[flags]?.isDisjoint(with: names) == false ? appOnlyChordRefused : nil
     }
     /// Keys go only to the shared app: Private Drive and Background.
     var keysStayInApp: Bool { mode == .background || (mode == .drive && targetApp != nil && restrictClicksToTarget) }
     /// cmd or control is down, so typed text would run shortcuts.
-    var shortcutModifierHeld: Bool { !Self.chordKeys(held.keys).isDisjoint(with: ["cmd", "control"]) }
+    var shortcutModifierHeld: Bool { Keys.flags(for: held.keys) & Self.shortcutFlags != 0 }
     static let shortcutFlags = (Keys.modifierFlags["cmd"] ?? 0) | (Keys.modifierFlags["control"] ?? 0)
     /// Private Drive: the shared app's pid once keys went to it.
     private(set) var keyPID: pid_t?

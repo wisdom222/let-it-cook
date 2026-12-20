@@ -33,7 +33,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from .act.keys import parse_combo
+from .act.keys import MODIFIERS, format_combo, parse_combo
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
@@ -195,25 +195,25 @@ _CHINESE = {
 }
 # Exact app names only. A switch must never open a file, address or folder.
 _MAC_APPS = {
-    alias.lower(): app
-    for app, alternatives in {
-        "Safari": "",
-        "Xcode": "",
-        "Firefox": "",
-        "Google Chrome": "Chrome",
-        "Finder": "访达 訪達",
-        "Notes": "备忘录 備忘錄",
-        "Calendar": "日历 日曆 行事曆",
-        "Calculator": "计算器 計算器 計算機",
-        "Mail": "邮件 郵件",
-        "TextEdit": "文本编辑 文字編輯",
-        "System Settings": "系统设置 系統設置 系統設定",
-        "Reminders": "提醒事项 提醒事項",
-        "Preview": "预览 預覽",
-        "Messages": "信息 訊息",
-        "Photos": "照片",
-    }.items()
-    for alias in (app, *alternatives.split())
+    alias.lower(): names[0]
+    for names in (
+        ("Safari",),
+        ("Xcode", "X Code"),
+        ("Firefox", "Fire Fox"),
+        ("Google Chrome", "Chrome"),
+        ("Finder", "访达", "訪達"),
+        ("Notes", "备忘录", "備忘錄"),
+        ("Calendar", "日历", "日曆", "行事曆"),
+        ("Calculator", "计算器", "計算器", "計算機"),
+        ("Mail", "邮件", "郵件"),
+        ("TextEdit", "Text Edit", "文本编辑", "文字編輯"),
+        ("System Settings", "系统设置", "系統設置", "系統設定"),
+        ("Reminders", "提醒事项", "提醒事項"),
+        ("Preview", "预览", "預覽"),
+        ("Messages", "信息", "訊息"),
+        ("Photos", "照片"),
+    )
+    for alias in names
 }
 _SWITCH = re.compile(r"(?:switch\s+to\s+(?:the\s+)?|切[换換]到\s*)([\w ]{1,60}?)(?:\s+app)?", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
@@ -384,6 +384,19 @@ def named(text, table, *, typed="") -> Intent | None:
     return None
 
 
+def _press(rest: str) -> Intent | None:
+    chord = " ".join(rest.lower().replace("’", "'").split()).removeprefix("the ")
+    if chord != "." and not chord.endswith((" .", "+.")):
+        chord = chord.removesuffix(".").removesuffix("!")
+    chord = re.sub(" keys?$", "", chord)
+    # A spoken "plus" between names is a separator. At the end it is a key.
+    chord = chord.replace(" +", "+").replace("+ ", "+").replace(" plus ", "+").replace(" ", "+")
+    keys = parse_combo("plus" if chord == "+" else chord)
+    if not keys or len(keys) > 5 or len(set(keys)) != len(keys) or any(k not in MODIFIERS for k in keys[:-1]):
+        return None
+    return Intent("press", keys=tuple(keys))
+
+
 def match(
     text: str,
     *,
@@ -448,14 +461,12 @@ def match(
     if not s:
         return None
     low = s.lower()
-    # Split the verb on any whitespace run, not just a literal space: pasted
-    # or dictated text may carry a tab or nonbreaking space after the verb
-    # ("press\tcmd+t"), which must not send the command to the model (#422).
-    verb_match = re.match(r"^(\S+)(?:\s+(.*))?$", s, re.S)
-    if verb_match is None:
-        return None
-    verb = verb_match.group(1).lower()
-    rest = (verb_match.group(2) or "").strip()
+    # Split once to preserve literal text, including tabs after the verb.
+    words = s.split(None, 1)
+    verb, rest = words[0].lower(), words[1] if len(words) > 1 else ""
+    if verb == "press":
+        raw = request.split(None, 1)  # the final period can itself be the key
+        return _press(raw[1]) if len(raw) == 2 else None
 
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
@@ -499,7 +510,7 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
-        return Intent("open", text=name)
+        return Intent("open", text=_MAC_APPS.get(name.lower(), name))
 
     m = _SCROLL.match(low)
     if m:
@@ -528,15 +539,6 @@ def match(
     if m:
         return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
 
-    if _ANOTHER_PAGE.match(low):
-        if last_scroll is not None and now is not None:
-            t, dx, dy = last_scroll
-            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-                return Intent("repeat", dx=dx, dy=dy)
-        if low.startswith("another") and "page" not in low and "screen" not in low:
-            return None  # a bare "another" means nothing without a scroll just before
-        return Intent("scroll", pages=1.0)
-
     m = _TAB.match(low)
     if m:
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
@@ -545,17 +547,6 @@ def match(
     m = _ZOOM.match(low)
     if m:
         return Intent("press", keys=("cmd", "=" if m.group(1) == "in" else "-"))
-
-    if verb == "press" and rest:
-        chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
-        chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("’", "'").replace("+", " ").split()
-        if not words or len(words) > 5:
-            return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
-            return None
-        return Intent("press", keys=tuple(keys))
 
     m = _CLICK.match(low)
     if m:
@@ -566,11 +557,13 @@ def match(
             return Intent("click", button="right")
         return Intent("click")
 
-    m = _REPEAT.match(low)
-    if m and last_scroll is not None and now is not None:
+    m, another = _REPEAT.match(low), _ANOTHER_PAGE.match(low)
+    if (m or another) and last_scroll is not None and now is not None:
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m and m.group(2) else 1.0)
+    if another and low.endswith(("page", "screen")):
+        return Intent("scroll", pages=1.0)
     return None
 
 
@@ -606,7 +599,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         n = intent.controls[0]
         return [f"type #{n} {quote(intent.text)}" if intent.text else f"press #{n}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        return ["press " + format_combo(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

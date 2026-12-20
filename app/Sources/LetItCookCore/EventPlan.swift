@@ -67,7 +67,7 @@ public struct HeldState: Equatable, Sendable {
     public init() {}
 
     public var modifiers: [String] { keys.filter(Keys.isModifier) }
-    public var flags: UInt64 { Keys.flags(for: modifiers) }
+    public var flags: UInt64 { Keys.flags(for: keys) }
     public var isEmpty: Bool { keys.isEmpty && button == nil }
 
     /// Names reported in `computer.input.nack.released`, e.g. ["shift", "mouse_left"].
@@ -147,18 +147,16 @@ public enum EventPlanner {
             }
             return evs
         case .press(let keys):
-            let mods = keys.filter(Keys.isModifier)
-            let mains = keys.filter { !Keys.isModifier($0) }
-            let all = f | Keys.flags(for: mods)
+            let mods = keys.filter { Keys.isModifier($0) && !held.keys.contains($0) }
             var evs: [OSEvent] = []
             var acc = f
             for m in mods {
                 acc |= Keys.flags(for: [m])
                 evs.append(OSEvent(.keyDown, key: m, flags: acc))
             }
-            for k in mains {
-                evs.append(OSEvent(.keyDown, key: k, flags: all))
-                evs.append(OSEvent(.keyUp, key: k, flags: all))
+            for k in keys where !Keys.isModifier(k) {
+                evs.append(OSEvent(.keyDown, key: k, flags: acc))
+                if !held.keys.contains(k) { evs.append(OSEvent(.keyUp, key: k, flags: acc)) }
             }
             for m in mods.reversed() {
                 acc &= ~Keys.flags(for: [m]) | f

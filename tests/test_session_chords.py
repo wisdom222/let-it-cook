@@ -42,6 +42,17 @@ def test_session_chords_are_system_shortcuts_on_macos(keys):
     assert private_drive_shortcut(press(keys)), keys
 
 
+@pytest.mark.parametrize("keys", SESSION_CHORDS + ["cmd+tab", "cmd+shift+4"])
+def test_an_extra_letter_cannot_hide_a_shortcut(keys):
+    assert global_shortcut(press("a+" + keys))
+    assert global_shortcut(press(keys + "+a"))
+    assert global_shortcut(press(keys), held=["a"])
+    *modifiers, main = press(keys).args["keys"]
+    assert global_shortcut(press(main), held=["a", *modifiers])
+    assert global_shortcut(press("a+rightctrl+rightcmd+q"), app_only=False)
+    assert not global_shortcut(press("a+cmd+tab"), app_only=False)
+
+
 @pytest.mark.parametrize(
     "keys", ["cmd+q", "ctrl+q", "cmd+option+q", "cmd+escape", "option+escape", "cmd+shift+t", "f5", "cmd+d", "fn+f2"]
 )

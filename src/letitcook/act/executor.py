@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -12,9 +11,18 @@ from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
 from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
+from .keys import MODIFIER_FLAGS, restricted_chord
 from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
+
+
+def global_shortcut(cmd: Command, held=(), *, app_only=True) -> bool:
+    if cmd.verb not in ("press", "hold"):
+        return False
+    keys = cmd.args["keys"] if cmd.verb == "press" else [cmd.args["key"]]
+    # A stale key report must not hide a forbidden chord written in full.
+    return restricted_chord(keys, app_only) or bool(held) and restricted_chord([*held, *keys], app_only)
 
 
 @dataclass
@@ -51,19 +59,22 @@ class Executor:
             # Only a client that sent the element table can act on its ids.
             res.error = "element commands need a client with an element table"
             return res
-        if cmd.verb == "open" and self.live:
-            # Opening apps and folders is done by the Let it Cook app client.
-            res.error = "open needs the Let it Cook app client"
-            return res
-        if cmd.verb == "copy" and self.live:
-            res.error = "copy needs the Let it Cook app client"
-            return res
+        if self.live:
+            if cmd.verb in ("open", "copy"):
+                res.error = f"{cmd.verb} needs the Let it Cook app client"
+                return res
+            if global_shortcut(cmd, self.held.keys, app_only=False) or (
+                cmd.verb == "type" and self.held.flags & (MODIFIER_FLAGS["cmd"] | MODIFIER_FLAGS["control"])
+            ):
+                self.release_all()
+                res.error = "system chord or text under a shortcut modifier refused"
+                return res
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            res.events = plan_events(cmd, mapping, HeldState(self.held.keys.copy(), self.held.button))
         except Exception as exc:
             res.error = str(exc)
             return res
