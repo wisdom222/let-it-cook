@@ -435,8 +435,12 @@ _ACTION_START = {p[:n] for p in (*_CHINESE, *_GESTURES) for n in (1, 2)} | set(
 
 def _action_phrase(s: str) -> bool:
     # Only used to pause a recording. A fragment must never authorize an action.
+    # A misheard verb can still leave an exact app or pointing target.
+    opening = re.match(r"(?:[帮幫]我)?[打大要展]?[开開][启啟]?", s)
     return bool(
         (len(s) <= 7 and (s[:2] in _ACTION_START or s.startswith(("点", "點", "按"))) and s.isalpha())
+        or (opening and s[opening.end() :].strip().lower() in _MAC_APPS)
+        or re.fullmatch(rf"[\u3400-\u9fff]{{1,3}}[击擊]{_HERE}|[去翻][上下]一{_PAGE}", s)
         or _SHORTCUT.fullmatch(s)
         or _BUTTON.fullmatch(s)
         or _FIELD.fullmatch(s)
