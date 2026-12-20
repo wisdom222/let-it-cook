@@ -61,32 +61,17 @@ enum DrawMetrics {
         }
     }
 
-    static func cardSize(_ text: String, icon: String?) -> CGSize {
-        // Padding 14 + 14 and a little slack (SwiftUI wraps a few points
-        // earlier than NSString measures); the icon sits in the header.
-        let extra: CGFloat = 28 + 8
-        let t = textSize(text, font: cardFont, width: cardWidth - extra)
-        return CGSize(width: min(cardWidth + 20, max(120, t.width + extra)), height: t.height + 22 + cardHeader)
-    }
-
-    static func answerEstimate(_ text: String) -> CGSize {
-        let t = textSize(text, font: NSFont.systemFont(ofSize: 13), width: answerWidth - 28)
-        return CGSize(width: answerWidth, height: min(answerMaxHeight, t.height + 60 + 8 * CGFloat(text.filter { $0 == "\n" }.count)))
-    }
-
-    /// Where a card or the answer sits, in global points.
-    static func cardRect(for item: DrawItem, bounds: CGRect) -> CGRect {
-        let text = item.spec.text ?? ""
-        if item.spec.shape == .answer {
-            let size = answerEstimate(text)
-            let target: CGRect? = item.isFreeAnswer ? nil
-                : (item.onElement ? item.place.rect : CGRect(origin: item.place.anchor, size: .zero))
-            return OverlayGeometry.placeCard(size: size, near: target, in: bounds)
+    /// Give a narrow card the full height beside the target, or scroll above/below it.
+    static func cardLimit(_ item: DrawItem, in area: CGRect) -> CGSize {
+        let width = item.spec.shape == .answer ? answerWidth : cardWidth
+        var limit = CGSize(width: min(area.width, width), height: min(area.height, answerMaxHeight))
+        if let target = item.cardTarget?.insetBy(dx: -14, dy: -14) {
+            let side = max(target.minX - area.minX, area.maxX - target.maxX)
+            let gap = max(target.minY - area.minY, area.maxY - target.maxY)
+            if side >= 240 { limit.width = min(limit.width, side.rounded(.down)) }
+            else if gap >= 96 { limit.height = min(limit.height, gap.rounded(.down)) }
         }
-        let size = cardSize(text, icon: item.spec.icon)
-        let a = item.place.anchor
-        return OverlayGeometry.placeCard(size: size, near: CGRect(origin: a, size: .zero).insetBy(dx: -1, dy: -1),
-                                         in: bounds, margin: 8, topInset: 8)
+        return limit
     }
 
     /// The close button of a drawing: its top-right corner.
@@ -165,6 +150,10 @@ extension DrawItem {
 
     var isCard: Bool { spec.shape == .card || spec.shape == .answer }
     var isFreeAnswer: Bool { spec.shape == .answer && spec.nums.isEmpty && spec.element == nil }
+    var cardTarget: CGRect? {
+        if isFreeAnswer { return nil }
+        return onElement ? place.rect : CGRect(origin: place.anchor, size: .zero)
+    }
 }
 
 /// Every drawing on one display, at one moment. Pure: the live overlay and
@@ -174,6 +163,7 @@ struct DrawLayerContent: View {
     let time: Double
     /// The display, in global points.
     let bounds: CGRect
+    var safe: CGRect?
     var hover: String?
     var reduceMotion = Theme.Motion.reduce
     var onDismiss: (String) -> Void = { _ in }
@@ -187,33 +177,36 @@ struct DrawLayerContent: View {
                 for item in items where !item.isCard {
                     DrawRenderer.draw(item, in: &ctx, time: time, bounds: bounds, hover: hover == item.id, reduce: reduceMotion)
                 }
-                for item in items where item.isCard && (item.spec.element != nil || !item.spec.nums.isEmpty) {
-                    DrawRenderer.connector(item, card: DrawMetrics.cardRect(for: item, bounds: bounds),
-                                           in: &ctx, time: time)
-                }
             }
             .allowsHitTesting(false)
             ForEach(items.filter(\.isCard)) { item in
-                let r = DrawMetrics.cardRect(for: item, bounds: bounds)
+                let area = safe ?? bounds.insetBy(dx: 16, dy: 16)
+                let limit = DrawMetrics.cardLimit(item, in: area)
                 let k = item.progress(at: time, reduceMotion: reduceMotion)
-                Group {
-                    if item.spec.shape == .answer {
-                        AnswerCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color,
-                                   onClose: { onDismiss(item.id) })
-                    } else {
-                        NoteCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color)
-                            .frame(width: r.width, alignment: .leading)
+                OverlayColumn(widthLimit: limit.width, frame: { size in
+                    OverlayGeometry.placeCard(size: size, near: item.cardTarget, in: area, margin: 0, topInset: 0)
+                        .offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+                }) {
+                    Group {
+                        if item.spec.shape == .answer {
+                            AnswerCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color,
+                                       limit: limit, onClose: { onDismiss(item.id) })
+                        } else {
+                            NoteCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color, limit: limit)
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { g in
+                        let r = g.frame(in: .named("draw")).offsetBy(dx: bounds.minX, dy: bounds.minY)
+                        if let target = item.cardTarget {
+                            DrawRenderer.connector(target, card: r, color: item.color)
+                                .offset(x: -r.minX, y: -r.minY).allowsHitTesting(false)
+                        }
+                        Color.clear.onChange(of: r, initial: true) { _, frame in onCardFrame(item.id, frame) }
+                    })
+                    .opacity(item.opacity(at: time))
+                    .scaleEffect(reduceMotion ? 1 : 0.96 + 0.04 * k, anchor: .topLeading)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { g in
-                    Color.clear.onChange(of: g.frame(in: .named("draw")), initial: true) { _, r in
-                        onCardFrame(item.id, r.offsetBy(dx: bounds.minX, dy: bounds.minY))
-                    }
-                })
-                .opacity(item.opacity(at: time))
-                .scaleEffect(reduceMotion ? 1 : 0.96 + 0.04 * k, anchor: .topLeading)
-                .offset(x: r.minX - bounds.minX, y: r.minY - bounds.minY)
             }
         }
         .coordinateSpace(name: "draw")
@@ -356,20 +349,16 @@ enum DrawRenderer {
     }
 
     /// A thin dashed line from a card to what it is about.
-    static func connector(_ item: DrawItem, card: CGRect, in c: inout GraphicsContext, time: Double) {
-        let target = item.onElement ? item.place.rect : CGRect(origin: item.place.anchor, size: .zero)
+    @ViewBuilder static func connector(_ target: CGRect, card: CGRect, color: Color) -> some View {
         let from = DrawGeometry.edgePoint(of: card, from: CGPoint(x: target.midX, y: target.midY),
                                           center: CGPoint(x: card.midX, y: card.midY))
         let to = DrawGeometry.edgePoint(of: target.insetBy(dx: -4, dy: -4), from: from,
                                         center: CGPoint(x: target.midX, y: target.midY))
-        guard hypot(to.x - from.x, to.y - from.y) > 12 else { return }
-        var path = Path()
-        path.move(to: from)
-        path.addLine(to: to)
-        var l = c
-        l.opacity = item.opacity(at: time) * 0.8
-        l.stroke(path, with: .color(item.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 4]))
-        l.fill(Path(ellipseIn: CGRect(x: to.x - 3, y: to.y - 3, width: 6, height: 6)), with: .color(item.color))
+        if hypot(to.x - from.x, to.y - from.y) > 12 {
+            Path { $0.move(to: from); $0.addLine(to: to) }
+                .stroke(color.opacity(0.8), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 4]))
+            Circle().fill(color.opacity(0.8)).frame(width: 6, height: 6).position(to)
+        }
     }
 }
 
@@ -407,6 +396,7 @@ struct NoteCard: View {
     let text: String
     let icon: String?
     let accent: Color
+    let limit: CGSize
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
@@ -414,13 +404,19 @@ struct NoteCard: View {
                 Text("Let it Cook").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
             }
             .frame(height: DrawMetrics.cardHeader - 4)
-            Text(text).font(Font(DrawMetrics.cardFont)).foregroundStyle(Theme.Palette.ink)
+            let words = Text(text).font(Font(DrawMetrics.cardFont)).foregroundStyle(Theme.Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }
+            }
+            .frame(maxHeight: max(0, limit.height - 22 - DrawMetrics.cardHeader))
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Let it Cook note: \(text)")
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+        .frame(minWidth: min(120, limit.width), alignment: .leading)
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 3).padding(.vertical, 8).padding(.leading, 4)
         }
@@ -434,6 +430,7 @@ struct AnswerCard: View {
     let text: String
     let icon: String?
     let accent: Color
+    let limit: CGSize
     var onClose: () -> Void = {}
     @ViewState private var copied = false
 
@@ -458,9 +455,9 @@ struct AnswerCard: View {
                 blocks
                 ScrollView(.vertical) { blocks }
             }
-            .frame(maxHeight: DrawMetrics.answerMaxHeight - 40)
+            .frame(maxHeight: max(0, limit.height - 40))
         }
-        .frame(width: DrawMetrics.answerWidth, alignment: .leading)
+        .frame(width: limit.width, alignment: .leading)
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture(perform: onClose)

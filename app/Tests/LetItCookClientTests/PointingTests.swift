@@ -41,6 +41,38 @@ import Testing
         #expect(m.pose.time == t)
     }
 
+    @Test func aHiddenBuddyIgnoresMouseMotionUntilItIsShown() {
+        let m = BuddyModel(), t = BuddyModel.now
+        m.visible = false
+        let p = m.pose
+        for i in 1...240 {
+            let cursor = CGPoint(x: point.x + CGFloat(i), y: point.y)
+            m.advance(pointer: cursor, now: t + Double(i) / 60, area: screen)
+        }
+        #expect(m.pose == p)
+        m.visible = true
+        for i in 1...180 { m.advance(pointer: point, now: t + 4 + Double(i) / 60, area: screen) }
+        #expect(m.pose.tip == BuddyModel.restTip(point, area: screen))
+    }
+
+    @Test func theIdleClockWakesForHiddenConfirmationsAndDrawings() throws {
+        let overlay = OverlayController(), m = overlay.model
+        m.visible = false
+        overlay.startClock()
+        defer { overlay.hide() }
+        let tick = try #require(overlay.timer)
+        tick.fire()
+        #expect(tick.fireDate.timeIntervalSinceNow > 3600)  // Core Foundation caps distantFuture.
+        m.requestConfirm(id: "c", summary: "Test", countdown: 1)
+        #expect(tick.fireDate.timeIntervalSinceNow <= 1 && !m.canRest)
+        m.answerConfirm(false)
+        tick.fire()
+        #expect(tick.fireDate.timeIntervalSinceNow > 3600)
+        let item = DrawItem(spec: DrawSpec(shape: .box), place: DrawPlacement(rect: screen), start: BuddyModel.now)
+        try overlay.drawing.store.add(item)
+        #expect(tick.fireDate.timeIntervalSinceNow <= 1)
+    }
+
     @Test func unchangedLabelsAndHiddenWorkDoNotWakeEveryScreen() {
         let m = BuddyModel()
         m.anchor = point
@@ -279,7 +311,7 @@ import Testing
             for y in [screen.minY, screen.maxY - 1, screen.midY] {
                 let target = CGPoint(x: x, y: y)
                 let tip = BuddyModel.restTip(target, area: screen)
-                let layout = CompanionLayout(center: CGPoint(x: tip.x + 13, y: tip.y + 13), safe: screen)
+                let layout = CompanionLayout(center: CGPoint(x: tip.x + 13, y: tip.y + 13), safe: screen, target: target)
                 for size in [CGSize(width: 272, height: 112), CGSize(width: 430, height: 34)] {
                     let rect = layout.frame(for: size)
                     #expect(screen.contains(rect))
@@ -287,6 +319,68 @@ import Testing
                 }
             }
         }
+    }
+
+    @Test func measuredConfirmationsAndCaptionsLeaveThePointClear() {
+        let safe = CGRect(x: -848, y: -184, width: 836, height: 334)
+        for offset in [394.0, 461, 546] {
+            let point = CGPoint(x: safe.minX + offset, y: safe.midY)
+            for tip in [point, BuddyModel.restTip(point, area: safe)] {
+                let center = CGPoint(x: tip.x + 13, y: tip.y + 13)
+                let layout = CompanionLayout(center: center, safe: safe, target: point)
+                for size in [CGSize(width: 272, height: 124), CGSize(width: min(435, layout.widthLimit), height: 160)] {
+                    let frame = layout.frame(for: size)
+                    #expect(layout.widthLimit >= 360)
+                    #expect(safe.contains(frame))
+                    #expect(!frame.insetBy(dx: -14, dy: -14).contains(point))
+                }
+            }
+        }
+    }
+
+    @Test func stopStaysInReachThenFollowingResumes() {
+        let m = BuddyModel()
+        var t = BuddyModel.now
+        m.set(state: .listening)
+        m.anchor = point
+        m.advance(pointer: point, now: t, area: screen)
+        m.anchor = nil
+        let start = m.pose.tip
+        let pill = CGRect(x: start.x + 31, y: start.y, width: 115, height: 26)
+        m.pillRect = pill
+        for i in 1...90 {
+            let f = min(Double(i) / 60, 1)
+            let cursor = CGPoint(x: point.x + f * (pill.maxX - 13 - point.x), y: point.y + f * (pill.midY - point.y))
+            t += 1.0 / 60
+            m.advance(pointer: cursor, now: t, area: screen)
+        }
+        #expect(m.pose.tip == start)
+        m.advance(pointer: CGPoint(x: screen.maxX - 10, y: screen.minY + 10), now: t + 0.02, area: screen)
+        #expect(m.pose.tip != start)
+    }
+
+    @Test func parkedBuddyReturnsAfterPointingAndDoesNotFollowAcrossDisplays() {
+        let m = BuddyModel()
+        var t = BuddyModel.now
+        m.followPointer = false
+        func settle(_ cursor: CGPoint) {
+            for _ in 0..<150 {
+                t += 1.0 / 60
+                m.advance(pointer: cursor, now: t, area: screen)
+            }
+        }
+        settle(point)
+        let home = m.pose.tip
+        #expect(screen.contains(home) && home.x > screen.maxX - 55 && home.y < screen.minY + 55)
+        m.anchor = point
+        settle(.zero)
+        #expect(m.pose.tip == BuddyModel.restTip(point, area: screen))
+        m.anchor = nil
+        settle(.zero)
+        #expect(m.pose.tip == home)
+        m.followPointer = true
+        settle(point)
+        #expect(m.pose.tip == BuddyModel.restTip(point, area: screen))
     }
 }
 

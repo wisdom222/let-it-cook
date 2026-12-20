@@ -10,6 +10,7 @@ import SwiftUI
 public final class BuddyModel: ObservableObject {
     public struct Pose: Equatable {
         public var tip: CGPoint = .zero
+        var focus: CGPoint?  // The point to keep visible, independent of input ownership.
         public var tilt: Double = 0
         public var scale: Double = 1
         public var breath: Double = 0  // 0...1
@@ -19,6 +20,7 @@ public final class BuddyModel: ObservableObject {
 
         mutating func land(at point: CGPoint) {
             tip = point
+            focus = nil
             trail = []
             tilt = 0
             scale = 1
@@ -123,7 +125,9 @@ public final class BuddyModel: ObservableObject {
     @Published public private(set) var ripple: (point: CGPoint, time: Double)?
 
     @Published public var anchor: CGPoint?
-    public var followPointer = true
+    @Published public var followPointer = true { didSet { if followPointer { parkedTip = nil } } }
+    package var parkedTip: CGPoint?
+    static func parked(in area: CGRect) -> CGPoint { CGPoint(x: area.maxX - 32, y: area.minY + 8) }
     var showsPill: Bool { confirm != nil || (visible && state != .idle && !labelText.isEmpty) }
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
@@ -359,6 +363,12 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Frame step
 
+    var canRest: Bool {
+        (!visible || parkedTip == pose.tip) && state == .idle && confirm == nil &&
+            bubble == nil && ink.isEmpty && ripple == nil && burstStart == nil &&
+            flight == nil && tracePath == nil && holdUntil == nil && pending == nil
+    }
+
     // Read the clock every tick. A still pose needs publishing only when time
     // changes something on screen, including ink and confirmations when hidden.
     private func needsTime(from old: Double, to t: Double, reduce: Bool) -> Bool {
@@ -390,6 +400,7 @@ public final class BuddyModel: ObservableObject {
             holdUntil = nil
             velocity = .zero
             p.land(at: Self.restTip(anchor, area: area))
+            p.focus = anchor
         } else if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
             flight = nil  // landed on the pen's start
             let done = t >= tr.start + tr.duration
@@ -402,26 +413,33 @@ public final class BuddyModel: ObservableObject {
         } else if let f = flight {
             let pz = f.pose(at: t)
             p.tip = pz.point
+            p.focus = nil
             p.tilt = pz.tilt
             p.scale = pz.scale
             p.trail = f.trail(at: t).enumerated().map { TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2) }
-        } else if pending == nil && followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
-            // Critically-damped-ish spring toward pointer + rest offset.
-            let target = Self.restTip(pointer, area: area)
+        } else if followPointer, showsPill, let pillRect, let focus = p.focus,
+                  pillRect.union(CGRect(origin: focus, size: .zero)).insetBy(dx: -8, dy: -8).contains(pointer) {
+            // Keep Stop still while the pointer crosses the gap. Only the pill accepts clicks.
+            velocity = .zero
+        } else if visible && pending == nil && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
+            if !followPointer, parkedTip == nil { parkedTip = area.map(Self.parked) }
+            let target = followPointer ? Self.restTip(pointer, area: area) : (parkedTip ?? p.tip)
             let k = 120.0, damp = 2 * sqrt(k) * 0.72
             let ax = k * (target.x - p.tip.x) - damp * velocity.x
             let ay = k * (target.y - p.tip.y) - damp * velocity.y
             velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
             if reduce || (hypot(target.x - p.tip.x, target.y - p.tip.y) < 0.05 && hypot(velocity.x, velocity.y) < 0.5) {
                 p.tip = target
+                p.focus = followPointer ? pointer : nil
                 velocity = .zero
             } else {
+                p.focus = nil
                 p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
             }
             p.trail = []
         }
         // idle breathing 2 s after the last state change
-        if !reduce, flight == nil, t - lastStateChange > 2 {
+        if visible, !reduce, flight == nil, t - lastStateChange > 2 {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0

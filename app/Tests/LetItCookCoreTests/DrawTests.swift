@@ -269,6 +269,15 @@ import Testing
         #expect(low.maxY <= 982 - 16)
     }
 
+    @Test func answerMovesAboveTheTargetWhenBothSidesAreTooNarrow() {
+        let display = CGRect(x: -650, y: -200, width: 620, height: 530)
+        let target = CGRect(x: -450, y: 258, width: 200, height: 30)
+        let size = CGSize(width: 380, height: 240)
+        let frame = OverlayGeometry.placeCard(size: size, near: target, in: display)
+        #expect(frame.size == size && display.contains(frame))
+        #expect(frame.maxY <= target.minY - 14)
+    }
+
     @Test func colours() {
         #expect(DrawColor.rgba("red")?.r == 1)
         #expect(DrawColor.rgba("#00ff00")! == (0, 1, 0, 1))

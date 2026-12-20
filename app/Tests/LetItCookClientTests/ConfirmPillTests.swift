@@ -42,6 +42,22 @@ import LetItCookCore
         #expect(m.showsPill)
     }
 
+    @MainActor @Test func retiringTheOverlayDeclinesEvenAHoveredRequestAndClearsHitAreas() {
+        let (m, b) = model()
+        let overlay = OverlayController(model: m)
+        let old = CGRect(x: -612, y: 100, width: 380, height: 42)
+        m.preview(to: old.origin, id: "c1")
+        m.pillRect = old
+        overlay.drawing.store.cardFrames["note"] = old
+        b.t += 1
+        m.hoverConfirm(true)
+        overlay.hide()
+        #expect(m.confirm == nil && m.pillRect == nil && !m.previewing)
+        #expect(overlay.drawing.store.cardFrames.isEmpty)
+        m.answerConfirm(true, source: .click)
+        #expect(b.answers.count == 1 && b.answers.first?.1 == false)
+    }
+
     @Test func editingASpokenSearchCanOnlyDeclineAndAskForFreshReview() {
         let (m, b) = model()
         var edits = [String]()

@@ -208,7 +208,15 @@ public final class DrawOverlayController {
     public let store: DrawingStore
     var panels: [OverlayPanel] = []
     private var hadDrawings = false
-    var displays: [DisplayGeometry] = [] { didSet { store.layout = nil; store.cardFrames.removeAll() } }
+    var displays: [DisplayGeometry] = [] {
+        didSet {
+            store.layout = nil
+            store.cardFrames.removeAll()
+            store.hover = nil
+            store.answerScreen = nil
+            OwnWindows.setTakingClicks([], source: "drawings")
+        }
+    }
     var lastTrack: Double = 0
     var tracking = false
     let trackQueue = DispatchQueue(label: "letitcook.draw.track")
@@ -232,24 +240,16 @@ public final class DrawOverlayController {
         NotificationCenter.default.post(name: Self.windowsChanged, object: nil)
     }
 
-    public func show() { rebuild() }
+    public func show() { rebuild(OverlayScreen.current) }
+    public func hide() { rebuild([]) }
 
-    public func hide() {
+    func rebuild(_ screens: [OverlayScreen]) {
         panels.forEach { $0.retire() }
-        panels.removeAll()
-        OwnWindows.setTakingClicks([], source: "drawings")
-        publish()
-    }
-
-    func rebuild() {
-        panels.forEach { $0.retire() }
-        displays = Displays.all()
-        let mainH = CGDisplayBounds(CGMainDisplayID()).height
-        panels = displays.map { d in
-            let bounds = OverlayGeometry.frame(of: d)
-            let host = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: bounds, controller: self))
-            return OverlayPanel(frame: OverlayGeometry.appKitFrame(of: d, mainHeight: mainH), bounds: bounds,
-                                capture: visibleToModel, drawings: self, host: host)
+        displays = screens.map(\.display)
+        panels = screens.map { screen in
+            let bounds = screen.display.bounds
+            let host = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: bounds, safe: screen.safe, controller: self))
+            return OverlayPanel(screen, capture: visibleToModel, drawings: self, host: host)
         }
         publish()
     }
@@ -375,10 +375,11 @@ public final class DrawOverlayController {
 struct DrawLayerView: View {
     @ObservedObject var store: DrawingStore
     let bounds: CGRect
+    var safe: CGRect?
     weak var controller: DrawOverlayController?
 
     var body: some View {
-        DrawLayerContent(items: store.items.filter { touches($0) }, time: store.now, bounds: bounds, hover: store.hover,
+        DrawLayerContent(items: store.items.filter { touches($0) }, time: store.now, bounds: bounds, safe: safe, hover: store.hover,
                          onDismiss: { [weak store] id in store?.dismiss(id: id) },
                          onCardFrame: { [weak store] id, r in
                              if let store, store.items.contains(where: { $0.id == id }) { store.cardFrames[id] = r }
@@ -388,7 +389,8 @@ struct DrawLayerView: View {
     func touches(_ it: DrawItem) -> Bool {
         if it.isCard {
             // A card belongs to the display of its anchor (or the pointer's, for an answer without one).
-            return (it.isFreeAnswer ? store.answerScreen : controller?.bounds(for: it.place.anchor)) == bounds
+            guard let target = it.cardTarget else { return store.answerScreen == bounds }
+            return controller?.bounds(for: CGPoint(x: target.midX, y: target.midY)) == bounds
         }
         return bounds.intersects(it.place.rect.insetBy(dx: -40, dy: -40)) || bounds.contains(it.place.anchor)
     }

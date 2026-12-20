@@ -33,6 +33,8 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | `/search` followed by a query | Review the words and choose Wikipedia or paid OpenAI search. Follow numbered links in an OpenAI answer or expand a source to compare the wording. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
+In **Settings → General → Idle position**, choose **Follow cursor** or **Top right**. The buddy pauses as you move toward Stop. Pointing and action previews still move it to the target. Hiding the buddy keeps confirmations available. If the display layout changes during a confirmation, the app declines it.
+
 **Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.
 
 Try “Scroll down half a page”, “Click the Search button”, “往下翻一页”, “向上滚动一点” or “点一下这里”. If speech recognition confuses “半页” and “半夜”, try “向下滚动半个屏幕” or “往上翻半個頁面”. A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.

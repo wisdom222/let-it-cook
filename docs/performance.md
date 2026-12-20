@@ -559,6 +559,12 @@ Direct spoken gestures also use the window under the pointer at the start of the
 
 ### Drawing and tracking
 
+Against [9b1ca10](https://github.com/wisdom222/let-it-cook/commit/9b1ca10316c17bf3857923aadf42d79a03157763), 17,442 of 89,964 synthetic caption and confirmation rectangles covered the point before, zero after. In 180 offscreen SwiftUI note and answer windows with four simulated display layouts, 52 cards covered the target and 14 extended beyond the display. The revised cards all fit the usable area and cleared the target. These fixtures had room to fit. Extremely small displays or large targets can still overlap.
+
+We moved a simulated pointer toward the center of Stop at five speeds with and without a caption, after pointing or settling normally. The original button moved out of reach at the intended destination in 570 of 600 trials. All 600 stayed put and resumed following after the pointer left. No clicks were posted. In a separate test with window presentation disabled, 48 layout changes declined the pending confirmation and 48 duplicate notifications preserved it.
+
+During about 1.05 seconds on the Mac run loop with no windows, the floating companion’s timer fired 63 times while following, 13 times while parked and once on hiding. It stayed asleep through the next idle hidden interval. The earlier clock fired 63 times in each interval. This measures callbacks only. Confirmations, drawings and listening resumed the clock. The overlay changes added 77 runtime lines.
+
 Over 3,600 simulated 60 Hz ticks, the stationary companion published 594 poses while working or paused, down from 3,600 at [5f56924](https://github.com/wisdom222/let-it-cook/commit/5f569249d39399793a1061e94fdf458a91d83072). Hidden work published zero. A spoken caption replaced every ten seconds used 712 poses. A transcript with a blinking caret used 797. Movement across displays still updated on every tick. These are model notifications, not measurements of power or rendering time.
 
 The [overlay tests](../app/Tests/LetItCookClientTests/PointingTests.swift) check the caption page, caret, fades and refusal at the deadline. In an offscreen SwiftUI window, the button bounds matched before and after the change at four corners and the center for two pages and after dismissal. A second build forced Reduce Motion for the same checks without changing system settings.

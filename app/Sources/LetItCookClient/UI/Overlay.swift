@@ -1,20 +1,35 @@
 import AppKit
 import Combine
+import LetItCookCore
 import SwiftUI
+
+/// Both overlay layers use the same display snapshot. Only the window frame is in AppKit coordinates.
+struct OverlayScreen: Equatable {
+    let display: DisplayGeometry
+    let frame, safe: CGRect
+
+    static var current: [Self] {
+        NSScreen.screens.compactMap { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            let display = Displays.geometry(for: id.uint32Value)
+            let visible = screen.visibleFrame
+            let safe = CGRect(x: display.x + visible.minX - screen.frame.minX, y: display.y + screen.frame.maxY - visible.maxY,
+                              width: visible.width, height: visible.height).insetBy(dx: 8, dy: 8)
+            return Self(display: display, frame: screen.frame, safe: safe)
+        }
+    }
+}
 
 /// Shared by the companion and drawings. Both pass clicks through outside
 /// their controls. Only the companion can take focus (for confirmations).
 final class OverlayPanel: NSPanel {
-    let bounds: CGRect
-    let safe: CGRect
+    let surface: OverlayScreen
     private weak var drawings: DrawOverlayController?
 
-    init(frame: CGRect, bounds: CGRect, safe: CGRect? = nil, capture: Bool,
-         drawings: DrawOverlayController? = nil, host: NSView) {
-        self.bounds = bounds
-        self.safe = safe ?? bounds
+    init(_ surface: OverlayScreen, capture: Bool, drawings: DrawOverlayController? = nil, host: NSView) {
+        self.surface = surface
         self.drawings = drawings
-        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(contentRect: surface.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = drawings == nil ? .screenSaver : NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
         isMovable = false
         isOpaque = false
@@ -26,7 +41,7 @@ final class OverlayPanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = capture ? .readOnly : .none
-        setFrame(frame, display: false)
+        setFrame(surface.frame, display: false)
         contentView = host
         orderFrontRegardless()
         OwnWindows.set(windowNumber, ignoresMouseEvents: true)
@@ -34,11 +49,12 @@ final class OverlayPanel: NSPanel {
 
     func retire() {
         orderOut(nil)
+        contentView = nil
         OwnWindows.set(windowNumber, ignoresMouseEvents: false)  // the number may be reused
     }
 
     func takeClicks(_ active: Bool, at pointer: CGPoint) {
-        let on = active && bounds.contains(pointer)
+        let on = active && surface.display.bounds.contains(pointer)
         if ignoresMouseEvents == on { ignoresMouseEvents = !on }
     }
 
@@ -76,17 +92,30 @@ struct PillFrameKey: PreferenceKey {
 
 /// Sizes the single column after SwiftUI measures its contents. Both the
 /// caption and the safety controls stay inside the usable screen rectangle.
-struct CompanionLayout: Layout {
+struct CompanionLayout {
     let center: CGPoint
     let safe: CGRect
-    var left: Bool { center.x + 304 > safe.maxX && center.x > safe.midX }
+    let target: CGPoint
+    private var focus: CGRect { CGRect(origin: target, size: .zero).insetBy(dx: -16, dy: -16) }
+    private var both: CGRect { focus.union(CGRect(origin: center, size: .zero).insetBy(dx: -18, dy: -18)) }
+    var left: Bool { both.midX > safe.midX }
+    var widthLimit: CGFloat {
+        // Let a long confirmation wrap before resorting to a vertical gap.
+        let side = max(safe.maxX - both.maxX, both.minX - safe.minX)
+        return min(safe.width, 460, max(360, side))
+    }
 
     func frame(for size: CGSize) -> CGRect {
-        let x = left ? center.x - size.width - 18 : center.x + 18
-        let y = center.y - size.height / 2
-        return CGRect(x: max(safe.minX, min(x, safe.maxX - size.width)),
-                      y: max(safe.minY, min(y, safe.maxY - size.height)), width: size.width, height: size.height)
+        let origin = CGPoint(x: left ? both.minX - size.width : both.maxX, y: center.y - size.height / 2)
+        let box = OverlayGeometry.place(CGRect(origin: origin, size: size), clearOf: both, in: safe)
+        return box.intersection(focus).isEmpty ? box : OverlayGeometry.place(box, clearOf: focus, in: safe)
     }
+}
+
+/// Measure once with the same width we will actually propose at placement.
+struct OverlayColumn: Layout {
+    let widthLimit: CGFloat
+    let frame: (CGSize) -> CGRect
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -94,8 +123,8 @@ struct CompanionLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let column = subviews.first else { return }
-        let limit = ProposedViewSize(width: min(safe.width, 460), height: nil)
-        let box = frame(for: column.sizeThatFits(limit))
+        let limit = ProposedViewSize(width: widthLimit, height: nil)
+        let box = frame(column.sizeThatFits(limit))
         column.place(at: box.origin, anchor: .topLeading, proposal: limit)
     }
 }
@@ -115,7 +144,7 @@ struct OverlayRootView: View {
         let tip = local(pose.tip)
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).contains(tip)
-        let layout = CompanionLayout(center: center, safe: safe)
+        let layout = CompanionLayout(center: center, safe: safe, target: pose.focus.map(local) ?? tip)
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
@@ -153,7 +182,7 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
             }
             if onThisScreen && (model.showsPill || (model.visible && model.bubble != nil)) {
-                layout {
+                OverlayColumn(widthLimit: layout.widthLimit, frame: layout.frame) {
                     VStack(alignment: layout.left ? .trailing : .leading, spacing: 5) {
                         if let b = model.bubble, model.confirm == nil {
                             SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !layout.left)
@@ -270,7 +299,7 @@ struct PillContent: View {
                     }
                 }
                 .id(c.id)
-                .onHover { model.hoverConfirm($0) }
+                .onHover { if model.confirm?.id == c.id { model.hoverConfirm($0) } }
             } else if model.showsPill {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
             }
@@ -305,14 +334,15 @@ private struct SearchCorrection: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// Follow at 60 Hz, slow down at rest and suspend the idle hidden overlay.
 public final class OverlayController {
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
     public let drawing = DrawOverlayController()
     private var panels: [OverlayPanel] = []
-    private var timer: Timer?
-    private var screens: AnyCancellable?
+    private(set) var timer: Timer?
+    private var screens, changes: AnyCancellable?
+    private var resting = false
     private var lastPill: CGRect?
 
     deinit { timer?.invalidate() }
@@ -323,27 +353,49 @@ public final class OverlayController {
 
     public func show() {
         guard timer == nil else { return }
-        drawing.show()
         rebuild()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        startClock()
         screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in
-                self?.drawing.rebuild()
-                self?.rebuild()
+            .sink { [weak self] _ in self?.rebuild() }
+    }
+
+    func startClock() {
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { return }
+            self.resting = false
+            self.step()
+            if self.model.canRest, self.drawing.store.items.isEmpty {
+                self.resting = true
+                timer.fireDate = self.model.visible ? Date(timeIntervalSinceNow: 1.0 / 12) : .distantFuture
             }
+        }
+        changes = model.objectWillChange.merge(with: drawing.store.objectWillChange).sink { [weak self] in
+            guard let self, self.resting else { return }
+            self.resting = false
+            self.timer?.fireDate = Date()
+        }
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     public func hide() {
         timer?.invalidate()
         timer = nil
         screens = nil
+        changes = nil
+        retire()
+        drawing.hide()
+    }
+
+    private func retire() {
+        // A hover can pause the deadline. Never transfer the old approval to a new window.
+        model.answerConfirm(false)
         panels.forEach { $0.retire() }
         panels.removeAll()
+        model.pillRect = nil
+        model.parkedTip = nil
         lastPill = nil
         OwnWindows.setTakingClicks([])
-        drawing.hide()
     }
 
     /// Let the model see Let it Cook: include the overlay in screen capture.
@@ -359,24 +411,28 @@ public final class OverlayController {
     /// Window numbers to exclude from capture by id (belt and braces).
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
-    func rebuild() {
-        panels.forEach { $0.retire() }
-        panels = NSScreen.screens.map { screen in
-            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
-            let b = CGDisplayBounds(id)
-            let visible = screen.visibleFrame
-            let safe = CGRect(x: visible.minX - screen.frame.minX, y: screen.frame.maxY - visible.maxY,
-                              width: visible.width, height: visible.height).insetBy(dx: 8, dy: 8)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size, safe: safe))
-            return OverlayPanel(frame: screen.frame, bounds: b, safe: safe.offsetBy(dx: b.minX, dy: b.minY),
-                                capture: visibleToCapture, host: host)
+    func rebuild(_ next: [OverlayScreen] = OverlayScreen.current) {
+        let previous = panels.map(\.surface)
+        guard previous != next else { return }
+        let parked = model.parkedTip.flatMap { tip in previous.first { $0.display.bounds.contains(tip) } }
+        retire()
+        if let parked, let home = next.first(where: { $0.display.id == parked.display.id }) {
+            model.parkedTip = BuddyModel.parked(in: home.safe)
+        }
+        drawing.rebuild(next)
+        panels = next.map { screen in
+            let b = screen.display.bounds
+            let local = screen.safe.offsetBy(dx: -b.minX, dy: -b.minY)
+            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size, safe: local))
+            return OverlayPanel(screen, capture: visibleToCapture, host: host)
         }
     }
 
     func step() {
         let pointer = Displays.pointer, now = BuddyModel.now
-        let area = panels.first { $0.bounds.contains(model.anchor ?? pointer) }
-        model.advance(pointer: pointer, now: now, area: area?.safe)
+        let focus = model.anchor ?? model.parkedTip ?? pointer
+        let area = panels.first { $0.surface.display.bounds.contains(focus) }
+        model.advance(pointer: pointer, now: now, area: area?.surface.safe)
         drawing.step(pointer: pointer, now: now)
         // Clicks pass through except over a pill.
         let pill = model.showsPill ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil

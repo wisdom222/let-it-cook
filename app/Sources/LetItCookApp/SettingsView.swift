@@ -148,7 +148,11 @@ struct SettingsView: View {
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                     .help("Confirmation requests still appear when the buddy is hidden.")
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                Picker("Idle position", selection: $state.followCursor) {
+                    Text("Follow cursor").tag(true)
+                    Text("Top right").tag(false)
+                }
+                .pickerStyle(.segmented)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {

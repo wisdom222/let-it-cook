@@ -194,6 +194,7 @@ private let restingStates: [(ConnectionStatus, BuddyState)] = [
     var cfg = SessionConfig()
     cfg.mode = .dryRun  // a recording poster: the key goes down nowhere
     let s = ClientSession(config: cfg)
+    s.executor.injected = InjectedInput()  // Keep this simulated key out of concurrent approval tests.
     state.session = s
     #expect(s.executor.execute(.hold(key: "shift"), mapping: nil).ok)
     for (status, label) in restingStates {

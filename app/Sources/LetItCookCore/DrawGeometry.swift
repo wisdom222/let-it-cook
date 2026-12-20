@@ -443,25 +443,24 @@ public enum OverlayGeometry {
         return (v * scale).rounded() / scale
     }
 
-    /// Keep a `size` box near `anchor` inside `bounds` (16 pt margin): to the
-    /// right of the anchor, else left, else below; then clamped.
+    /// Try the other side, then either vertical gap if clamping covered the target.
+    public static func place(_ preferred: CGRect, clearOf target: CGRect, in area: CGRect) -> CGRect {
+        var box = CommandBox.clamped(preferred, to: area)
+        guard !box.intersection(target).isEmpty else { return box }
+        if target.maxX + box.width <= area.maxX { box.origin.x = target.maxX }
+        else if target.minX - box.width >= area.minX { box.origin.x = target.minX - box.width }
+        else if target.maxY + box.height <= area.maxY { box.origin.y = target.maxY }
+        else if target.minY - box.height >= area.minY { box.origin.y = target.minY - box.height }
+        return box
+    }
+
+    /// Keep the answer near its target or in the top right of the display.
     public static func placeCard(size: CGSize, near anchor: CGRect?, pointer _: CGPoint = .zero, in bounds: CGRect,
                                  margin: Double = 16, topInset: Double = 40) -> CGRect {
         let area = CGRect(x: bounds.minX + margin, y: bounds.minY + topInset, width: bounds.width - 2 * margin,
                           height: bounds.height - topInset - margin)
-        var r: CGRect
-        if let a = anchor {
-            let right = CGRect(x: a.maxX + 14, y: a.minY, width: size.width, height: size.height)
-            let left = CGRect(x: a.minX - 14 - size.width, y: a.minY, width: size.width, height: size.height)
-            let below = CGRect(x: a.minX, y: a.maxY + 14, width: size.width, height: size.height)
-            r = [right, left, below].first { area.contains(CGPoint(x: $0.minX, y: $0.minY)) && area.contains(CGPoint(x: $0.maxX, y: $0.minY)) } ?? right
-        } else {
-            // No target: the top-right corner of the display with the pointer.
-            r = CGRect(x: area.maxX - size.width, y: area.minY, width: size.width, height: size.height)
-        }
-        r.origin.x = min(max(r.minX, area.minX), area.maxX - size.width)
-        r.origin.y = min(max(r.minY, area.minY), max(area.minY, area.maxY - size.height))
-        return r
+        let origin = anchor.map { CGPoint(x: $0.maxX + 14, y: $0.minY) } ?? CGPoint(x: area.maxX - size.width, y: area.minY)
+        return place(CGRect(origin: origin, size: size), clearOf: anchor?.insetBy(dx: -14, dy: -14) ?? .null, in: area)
     }
 }
 

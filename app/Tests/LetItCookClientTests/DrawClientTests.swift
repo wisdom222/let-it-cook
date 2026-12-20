@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
@@ -215,7 +216,30 @@ import Testing
         // Note cards have the "Let it Cook" header line.
         let text = "Sends to the whole team."
         let body = DrawMetrics.textSize(text, font: DrawMetrics.cardFont, width: DrawMetrics.cardWidth - 36).height
-        #expect(DrawMetrics.cardSize(text, icon: nil).height == body + 22 + DrawMetrics.cardHeader)
+        let limit = CGSize(width: DrawMetrics.cardWidth, height: 420)
+        let note = NoteCard(text: text, icon: nil, accent: .blue, limit: limit)
+        let size = NSHostingController(rootView: note.fixedSize(horizontal: false, vertical: true)).sizeThatFits(in: limit)
+        #expect(abs(size.height - body - 22 - DrawMetrics.cardHeader) <= 1)
+    }
+
+    @Test func cardsFollowTheControlWhenItsRightEdgeTouchesAnotherDisplay() throws {
+        let layer = DrawOverlayController()
+        let right = DisplayGeometry(id: 2, x: 600, y: 0, widthPt: 600, heightPt: 400, scale: 2)
+        layer.displays = [m.display, right]
+        let target = CGRect(x: 508, y: 144, width: 90, height: 32)
+        let safe = m.display.bounds.insetBy(dx: 10, dy: 10)
+        let owner = DrawLayerView(store: layer.store, bounds: m.display.bounds, controller: layer)
+        for shape in [DrawShape.card, .answer] {
+            let spec = DrawSpec(shape: shape, element: 1, text: "A note")
+            let place = try #require(DrawGeometry.place(spec, mapping: nil, element: target))
+            let item = DrawItem(spec: spec, place: place, start: 0, onElement: true)
+            #expect(right.bounds.contains(place.anchor))
+            #expect(owner.touches(item))
+            #expect(!DrawLayerView(store: layer.store, bounds: right.bounds, controller: layer).touches(item))
+            let size = DrawMetrics.cardLimit(item, in: safe)
+            let frame = OverlayGeometry.placeCard(size: size, near: item.cardTarget, in: safe, margin: 0, topInset: 0)
+            #expect(safe.contains(frame) && frame.maxX <= target.minX - 14)
+        }
     }
 
     @Test func movedIsSentOncePerDrawingAfterItSettles() throws {

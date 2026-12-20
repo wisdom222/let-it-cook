@@ -58,6 +58,7 @@ enum OverlayDemo {
         let top = mainH - stageRect.maxY
         func q(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: stageRect.minX + x, y: top + y) }
         let field = q(130, 152), button = q(316, 152), rest = q(380, 250)
+        m.parkedTip = rest
         m.fly(to: rest)
 
         let state = args.options["state"] ?? "all"
