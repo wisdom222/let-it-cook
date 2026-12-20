@@ -274,7 +274,7 @@ public final class Executor {
     /// the confirmation pill.
     var injected = InjectedInput.shared
 
-    public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+    public func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -288,6 +288,7 @@ public final class Executor {
         // to the shared app, no system shortcut either. Text typed while cmd or
         // control is held would be shortcuts too.
         if mode != .dryRun && mode != .guide {
+            if browserOnly && !held.isEmpty { return .staleTarget }
             if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: keysStayInApp) {
                 return ExecOutcome(ok: false, error: why, via: "none")
             }
@@ -364,6 +365,7 @@ public final class Executor {
                     keyPID = pid
                     keyGuard = { [unowned self] in self.frontmostPID() == pid }
                 }
+                if browserOnly, let failure = checkBrowser(keyPID) { return failure }
             }
             let keysTo = driveKeys  // Private keys bypass system panels. Releases follow the same route.
             let t = clock.now()
@@ -382,7 +384,7 @@ public final class Executor {
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
             return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection, browserOnly: browserOnly)
         }
     }
 
@@ -430,7 +432,8 @@ public final class Executor {
         }
     }
 
-    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
+    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?,
+                    selection: SelectedAll?, browserOnly: Bool) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
         switch cmd {
@@ -448,6 +451,7 @@ public final class Executor {
         }
 
         guard let pid = targetPID(at: cursor, waitForLaunch: cursor == nil) else { return fail("no_target_app") }
+        if browserOnly, let failure = checkBrowser(pid) { return failure }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -752,23 +756,49 @@ public final class Executor {
 
     /// Workspace can finish before the app comes to the front. Only wait on the input queue.
     func confirmLaunch(path: String, bundle: URL?, pid: pid_t, activate: Bool) -> Bool {
-        guard pid > 0, pid != ownPID, bundle?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path,
+        guard pid > 0, pid != ownPID,
+              bundle?.resolvingSymlinksInPath().path == URL(fileURLWithPath: path).resolvingSymlinksInPath().path,
               !interrupted, !activate || waitFrontmost(pid, timeout: launchWait) else { return false }
         return !interrupted && (boundTarget == nil || capturedApp?.pid == pid)
     }
 
-    /// Set by the session. Missing capture identity must never select a default browser.
-    public var targetBrowser: () -> URL? = { nil }
+    /// Query the process chosen for input. Safari's Applications entry can be
+    /// a symlink to a system volume. Launch Services reports the resolved path.
+    var browserURL: (pid_t) -> URL? = { pid in
+        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return nil }
+        return registeredBrowser(bundle)
+    }
+
+    private func checkBrowser(_ pid: pid_t?) -> ExecOutcome? {
+        guard let pid else { return .staleTarget }
+        let browser = browserURL(pid)
+        // The lookup can outlast a foreground change. No keys have been posted yet.
+        if let reason = interruption() { return reason == .moved ? .staleTarget : .interrupted }
+        guard (mode == .drive ? frontmostPID() : targetPID(at: nil)) == pid else { return .staleTarget }
+        return browser == nil ? ExecOutcome(ok: false, error: "not_browser", via: "none") : nil
+    }
+
+    static func registeredBrowser(_ bundle: URL,
+                                  handlers: (URL) -> [URL] = NSWorkspace.shared.urlsForApplications(toOpen:)) -> URL? {
+        let app = bundle.resolvingSymlinksInPath()
+        for scheme in ["https", "http"] {
+            guard let sample = URL(string: "\(scheme)://example.com"),
+                  handlers(sample).contains(where: { $0.resolvingSymlinksInPath().path == app.path }) else { return nil }
+        }
+        return app
+    }
+
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
-        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         if let id = boundTarget?() {
-            return targetAlive(id) && NSRunningApplication(processIdentifier: id.pid)?.bundleURL?.standardizedFileURL == url
+            return targetAlive(id)
+                && NSRunningApplication(processIdentifier: id.pid)?.bundleURL?.resolvingSymlinksInPath().path == url.path
         }
-        if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
+        if Apps.find(t)?.bundleURL?.resolvingSymlinksInPath().path == url.path { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
@@ -786,7 +816,7 @@ public final class Executor {
             if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
                 if targetApp != nil {
-                    guard url.scheme?.lowercased() != "mailto", let app = targetBrowser() else {
+                    guard url.scheme?.lowercased() != "mailto", let app = appPID.flatMap(browserURL) else {
                         return fail("off_target_app")
                     }
                     browser = app
@@ -872,9 +902,11 @@ public final class Executor {
 
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first {
-            $0.bundleURL?.standardizedFileURL == url && $0.isFinishedLaunching && !$0.isTerminated
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let name = url.lastPathComponent
+        return NSWorkspace.shared.runningApplications.first { app in
+            guard let file = app.bundleURL, file.lastPathComponent == name else { return false }
+            return app.isFinishedLaunching && !app.isTerminated && file.resolvingSymlinksInPath().path == url.path
         }?.processIdentifier
     }
 

@@ -592,6 +592,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var frame_seq: UInt32?
     /// Foreground revision the service matched this direct action against.
     public var front_revision: UInt32?
+    /// Require a registered web handler for a browser shortcut.
+    public var browser_only: Bool?
     public var element: ElementRef?
     /// The line took the brain's fast safety path: act through AX only, and
     /// refuse with `ax_focus_failed` rather than click or type at the

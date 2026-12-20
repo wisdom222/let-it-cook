@@ -76,6 +76,54 @@ import Testing
         #expect(!s.inputUnfinished)
     }
 
+    @MainActor @Test(arguments: [InputMode.drive, .background], ["browser", "other", "explicit", "held", "changed"])
+    func browserPhraseChecksTheActualRecipient(mode: InputMode, scenario: String) async throws {
+        let poster = RecordingPoster()
+        var cfg = SessionConfig()
+        cfg.mode = mode
+        cfg.captureMode = .screen
+        cfg.captureEnabled = false
+        cfg.driveConsent = true
+        let s = verifiedSession(config: cfg, poster: poster)
+        s.readingFocus = true
+        let e = s.executor
+        e.preferAX = false
+        var current = true
+        e.frontmostPID = { current ? getppid() : nil }
+        if mode == .background {
+            e.boundTarget = { ProcessIdentity(pid: .max, startSec: 1, startUsec: 0) }
+            e.targetAlive = { _ in current }
+        }
+        if scenario == "held" {
+            #expect(e.execute(.hold(key: "shift"), mapping: nil).ok)
+            poster.clear()
+        }
+        var lookups: [pid_t] = []
+        e.browserURL = { pid in
+            lookups.append(pid)
+            if scenario == "changed" { current = false }
+            return scenario == "other" ? nil : URL(fileURLWithPath: "/tmp/Browser.app")
+        }
+        let marker = scenario == "explicit" ? "" : #", "browser_only": true"#
+        let json = #"{"cmd_id":"once","line":"press cmd+r","mode":"\#(mode.rawValue)"\#(marker)}"#
+        let cmd = try JSONDecoder().decode(WireCommand.self, from: Data(json.utf8))
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.queue = [cmd]
+        s.pump()
+        await waitUntil { result != nil }
+        let target = mode == .drive ? getppid() : pid_t.max
+        #expect(lookups == (["explicit", "held"].contains(scenario) ? [] : [target]))
+        if ["other", "held", "changed"].contains(scenario) {
+            #expect(result?.error == (scenario == "other" ? "not_browser" : "stale_target"))
+            #expect(result?.via == "none" && poster.log.isEmpty)
+        } else {
+            #expect(result?.ok == true && poster.log.count == 4)
+            #expect(poster.log.allSatisfy { $0.1 == (mode == .drive ? .system : .process(target)) })
+        }
+        _ = e.releaseAll()
+    }
+
     @MainActor @Test(arguments: [true, false])
     func backgroundKeysCannotBorrowTheBrowserInFront(resolved: Bool) async throws {
         var cfg = SessionConfig()

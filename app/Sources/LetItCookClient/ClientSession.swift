@@ -253,25 +253,10 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
-        let browser: () -> URL? = { [weak self] in
-            guard let self, let target = self.config.targetApp else { return nil }
-            let bound = self.capturer?.bound
-            guard !self.config.isPrivate || bound != nil,
-                  let bundle = AXSearch.app(target: target, bound: bound)?.bundleURL?.standardizedFileURL else { return nil }
-            // Only an app registered for both web schemes, never an arbitrary URL handler.
-            for scheme in ["https", "http"] {
-                guard let sample = URL(string: "\(scheme)://example.com"),
-                      NSWorkspace.shared.urlsForApplications(toOpen: sample).contains(where: { $0.standardizedFileURL == bundle })
-                else { return nil }
-            }
-            return bundle
-        }
-        executor.targetBrowser = browser
         if config.captureMode == .app {
             executor.boundTarget = { [weak self] in self?.capturer?.bound }
             simulation.boundTarget = executor.boundTarget
         }
-        simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 
@@ -1602,7 +1587,7 @@ public final class ClientSession {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true, searchField: field)
             } else {
-                out = backend.execute(command, mapping: mapping)
+                out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press")
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }

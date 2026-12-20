@@ -127,13 +127,39 @@ import Testing
         let e = executor(.drive, target: "Test Browser", opens: opens)
         let url = try #require(URL(string: "https://example.com"))
         let command = Command.open(target: url.absoluteString)
-        #expect(e.execute(command, mapping: nil).error == "off_target_app")
         let browser = URL(fileURLWithPath: "/Applications/Test Browser.app")
-        e.targetBrowser = { browser }
+        e.boundTarget = { nil }
+        e.browserURL = { pid in pid == 4242 ? browser : nil }
+        #expect(e.execute(command, mapping: nil).error == "off_target_app")
+        e.boundTarget = { ProcessIdentity(pid: 4242, startSec: 1, startUsec: 1) }
+        e.targetAlive = { _ in false }
+        #expect(e.execute(command, mapping: nil).error == "off_target_app")
+        e.targetAlive = { _ in true }
         #expect(e.execute(.open(target: "mailto:a@example.com"), mapping: nil).error == "off_target_app")
         #expect(opens.calls.isEmpty)
         #expect(e.execute(command, mapping: nil).ok)
         #expect(opens.calls.first?.0 == .link(url: url, browser: browser))
+    }
+
+    @Test func webRegistrationMatchesSystemAliasesAndRequiresBothSchemes() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = dir.appendingPathComponent("System/Browser.app")
+        let alias = dir.appendingPathComponent("Browser.app")
+        let copy = dir.appendingPathComponent("Other/Browser.app")
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: app, withIntermediateDirectories: true)
+        try fm.createDirectory(at: copy, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: app)
+        let e = executor(.drive, opens: Opens())
+        #expect(e.confirmLaunch(path: alias.path, bundle: app, pid: 3131, activate: true))
+        #expect(!e.confirmLaunch(path: alias.path, bundle: copy, pid: 3131, activate: true))
+        #expect(Executor.registeredBrowser(alias) { _ in [app] }?.path == app.resolvingSymlinksInPath().path)
+        #expect(Executor.registeredBrowser(app) { _ in [alias] } != nil)
+        #expect(Executor.registeredBrowser(app) { _ in [copy] } == nil)
+        for scheme in ["http", "https"] {
+            #expect(Executor.registeredBrowser(app) { $0.scheme == scheme ? [app] : [copy] } == nil)
+        }
     }
 
     @Test func invalidLinksNeverReachTheWorkspace() {

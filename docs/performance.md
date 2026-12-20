@@ -186,6 +186,8 @@ For search, the median interval between first visible feedback and the first act
 
 A local socket connected the service to the Mac client with simulated foreground changes and an event recorder. All 400 current Drive actions and 320 current Background actions reached the recorder. The client rejected 1,200 stale Drive attempts and 1,920 stale Background attempts. In 240 additional Background cases the service already knew the keyboard recipient differed from the foreground browser and sent no shortcut. These tests exclude actual input, app response and macOS permission changes.
 
+A browser check used the same setup with real Launch Services queries for six installed apps and synthetic process assignments. In each mode, 168 browser requests reached Safari or Chrome in the recorder. All 336 requests assigned to Mail, Xcode, TextEdit or Calculator stopped before input, as did 168 changes during lookup. All 288 explicit key requests and global shortcuts retained their usual behavior. Registration for both web schemes alone cannot prove what a shortcut will do in the current window.
+
 ### Checking a scroll on the Mac
 
 A local AppKit experiment rendered a scroll view offscreen, sampled each frame with the Mac client's `FrameGate`, and supplied the JPEG and metadata to a session with a simulated command acknowledgement. Two sets of 44 and 120 transitions informed the checks. On the second set, an early version recognized 58 of 60 scrolls and accepted 10 unrelated side-panel updates. The revised check considers both the changed region and how many thumbnail rows changed near the requested position.

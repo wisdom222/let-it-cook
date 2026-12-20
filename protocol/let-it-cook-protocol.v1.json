@@ -491,6 +491,7 @@
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "On direct Drive input and unbound Background keys going to the foreground, the client.state revision used to choose the action. Reject if the foreground process or key recipient changed."},
+        "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
@@ -505,7 +506,10 @@
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
       },
-      "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2, "search": {"table": "t0", "field": 4, "button": 5, "current_field": 1}}}]
+      "examples": [
+        {"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2, "search": {"table": "t0", "field": 4, "button": 5, "current_field": 1}}},
+        {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true}
+      ]
     },
     "SafetyEvent": {
       "x-events": ["computer.safety.started", "computer.safety.finished"], "x-direction": "brain-to-client", "x-swift": "SafetyEvent",

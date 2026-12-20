@@ -114,16 +114,17 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # brain does not know the app) the phrase goes to the model. Undo is global.
 _SHORTCUT_KEYS = {"back": "[", "forward": "]", "find": "f", "reload": "r", "new_tab": "t", "undo": "z"}
 BROWSER_ONLY = frozenset(_SHORTCUT_KEYS) - {"undo"}
-# Browser names (macOS localizedName), lowercased.
+# Exact names and release channels. A browser helper or installer is a
+# separate app. The Mac also checks the actual key recipient at dispatch.
 _BROWSER_NAMES = frozenset(
     "chrome|edge|arc|orion|zen|zen browser|duckduckgo|librewolf|tor browser|mullvad browser|waterfox|floorp|"
-    "vivaldi|sigmaos|dia|comet|thorium|yandex|whale|naver whale".split("|")
-)
-# Families with channels and editions: "Google Chrome Canary", "Firefox
-# Developer Edition", "Safari Technology Preview", "Microsoft Edge Beta".
-_BROWSER_FAMILY = re.compile(
-    r"^(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)"
-    r"(?:\s.*)?$"
+    "vivaldi|sigmaos|dia|comet|thorium|yandex|whale|naver whale|safari|safari technology preview|chromium|"
+    "google chrome|google chrome beta|google chrome dev|google chrome canary|"
+    "microsoft edge|microsoft edge beta|microsoft edge dev|microsoft edge canary|"
+    "brave|brave beta|brave nightly|brave browser|brave browser beta|brave browser nightly|"
+    "firefox|firefox beta|firefox developer edition|firefox nightly|firefox esr|"
+    "mozilla firefox|mozilla firefox beta|mozilla firefox developer edition|mozilla firefox nightly|mozilla firefox esr|"
+    "opera|opera gx|opera beta|opera developer".split("|")
 )
 
 
@@ -131,8 +132,7 @@ def is_browser(app: str | None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
         return False
-    name = app.strip().lower().removesuffix(".app").strip()
-    return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
+    return " ".join(app.lower().split()).removesuffix(".app").rstrip() in _BROWSER_NAMES
 
 
 _REPEAT = re.compile(

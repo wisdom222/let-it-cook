@@ -653,17 +653,19 @@ class Session:
         # A request can precede the first foreground report. Only that first arrival is harmless.
         return capture == current and (old == new or (old == (0, None) and new[0] == 1))
 
+    def keys_on_target(self, mode):
+        front = self.state.get("frontmost_app")
+        if self.target_app:
+            return mode != "drive" or self.target_app == front
+        return bool(front) and self.state.get("keys_front") is not False
+
     @contextmanager
     def input_review(self, name):
         """Hold the turn until approval, before creating or sharing any task."""
         with self.live_turn() as held:
             if not held:
                 raise instant.InstantError("Busy. Stop the active task first.")
-            target = self.target_app
-            front = self.state.get("frontmost_app")
-            if (not target and (not front or self.state.get("keys_front") is False)) or (
-                self.mode == "drive" and target and front != target
-            ):
+            if not self.keys_on_target(self.mode):
                 raise instant.InstantError(f"Switch to the {name} app first.")
             scope = self.instant_target()
             yield scope
@@ -1362,10 +1364,8 @@ class Session:
                 and "open.active" in self.capabilities
             )
             intent = instant.match(text, last_scroll=scroll, now=self.clock.now(), app=app, activate=activate)
-            if intent and intent.browser and not self.target_app and self.state.get("keys_front") is False:
-                await self.emit(
-                    "error", code="instant", message="Background keys are elsewhere. Share the browser and try again."
-                )
+            if intent and intent.browser and not self.keys_on_target(mode):
+                await self.emit("error", code="instant", message="Keys are elsewhere. Share the browser and try again.")
                 return
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
@@ -1587,6 +1587,7 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "not_browser": "switch to a browser and try again",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
@@ -1689,6 +1690,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
                 b = self.brain(decider=decider, model=NoModel())
+                b.executor.browser_only = intent.browser
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")

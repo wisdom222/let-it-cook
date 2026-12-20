@@ -44,7 +44,7 @@ For a keyboard shortcut, say “Press Command plus Shift plus T” or type “pr
 
 For one digit, try “Press number seven” or “按下数字七”. In Background and Drive with confirmations on, a direct push-to-talk request for a single letter, digit or End shows the key before pressing it. Check the key before choosing **Now**. Speech recognition can confuse “send” and “End”. Live and planned actions can follow different paths.
 
-In **Background**, scrolling a window leaves the keyboard target alone. If “Reload” stops because the keys go to another app, share the browser in Private mode and try again.
+In **Background**, scrolling a window leaves the keyboard target alone. For “Reload”, “Go back” and similar shortcuts, the Mac checks that the receiving app can open both HTTP and HTTPS links. If keys go to another app, share the browser in Private mode and try again.
 
 To interrupt a task by voice, try “Stop now”, “停止” or “请停一下”. Speech recognition can miss a short command. **Press Esc twice** for a direct stop. A spoken stop in Live pauses screen sharing and keeps the microphone connected until you end Live.
 

@@ -28,6 +28,16 @@ NOT_BROWSERS = [
     "Arcade",  # a name that only starts like a browser
     "Tor Browser Installer",
     "Mullvad VPN",
+    "Safari Installer",
+    "Safari Technology Preview Help",
+    "Google Chrome Helper (GPU)",
+    "Google Chrome Canary.app Helper",
+    "Chromium Settings",
+    "Firefox Updater",
+    "Mozilla Firefox Profile Manager",
+    "Brave Browser Helper",
+    "Microsoft Edge WebView",
+    "Opera Mail",
     "",
     None,  # the brain does not know the app (no target, nothing reported)
 ]
@@ -36,10 +46,13 @@ BROWSERS = [
     "Safari Technology Preview",
     "Google Chrome",
     "Google Chrome Canary",
+    "Google   Chrome Dev.app",
     "Chrome.app",
     "Chromium",
     "Firefox",
     "Firefox Developer Edition",
+    "Mozilla Firefox ESR",
+    "Firefox Nightly",
     "Tor Browser.app",
     "Mullvad Browser",
     "firefox",
@@ -47,7 +60,9 @@ BROWSERS = [
     "Microsoft Edge Beta.app",
     "Arc",
     "Brave Browser",
+    "Brave Browser Beta",
     "Opera",
+    "Opera GX",
     "Vivaldi",
     "Orion",
     "Zen",
@@ -107,30 +122,41 @@ def test_reload_with_xcode_mail_or_an_editor_in_front_presses_nothing(monkeypatc
     assert models and planned == []
 
 
-def test_reload_with_a_browser_in_front_runs_locally(monkeypatch):
+@pytest.mark.parametrize("text", BROWSER_PHRASES + ["刷新页面"])
+@pytest.mark.parametrize("registered", [True, False])
+def test_browser_phrase_asks_the_mac_to_verify_the_recipient(monkeypatch, text, registered):
     net = NoNetwork(monkeypatch)
 
     async def run():
         async with client("background") as (ws, s):
             await send(ws, "client.state", held=[], frontmost_app="Safari")
-            await send(ws, "input.text.append", text="reload")
+            await send(ws, "input.text.append", text=text)
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press cmd+r"
-            await ack(ws, c)
-            await until(ws, "task.updated", state="done")
+            assert c["line"] == instant.plan(instant.match(text, app="Safari"), 128, 96)[0]
+            assert c.get("browser_only") is True
+            await ack(ws, c, ok=registered, error=None if registered else "not_browser")
+            if not registered:
+                assert "browser" in (await until(ws, "error", code="instant"))["message"]
+            await until(ws, "task.updated", state="done" if registered else "stopped")
             await asyncio.wait_for(s.job, 1)
+            assert len(s.acted) == registered and not s.pending
 
     asyncio.run(run())
     assert net.calls == []
 
 
 @pytest.mark.parametrize("text", [*BROWSER_PHRASES, "刷新页面"])
-def test_a_browser_in_front_cannot_lend_its_shortcuts_to_another_recipient(monkeypatch, text):
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_no_browser_shortcut_for_another_recipient(monkeypatch, text, mode):
     net = NoNetwork(monkeypatch)
 
     async def run():
-        async with client("background") as (ws, s):
-            await send(ws, "client.state", held=[], frontmost_app="Safari", keys_front=False, front_revision=4)
+        async with client(mode) as (ws, s):
+            if mode == "background":
+                await send(ws, "client.state", held=[], frontmost_app="Safari", keys_front=False, front_revision=4)
+            else:
+                s.target_app = "Safari"
+                await send(ws, "client.state", held=[], frontmost_app="Mail", front_revision=4)
             await send(ws, "input.text.append", text=text)
             async with asyncio.timeout(1):
                 while True:
@@ -145,7 +171,9 @@ def test_a_browser_in_front_cannot_lend_its_shortcuts_to_another_recipient(monke
     assert not net.calls
 
 
-@pytest.mark.parametrize("target, text", [(None, 'type "draft"'), (None, "undo"), ("Safari", "reload")])
+@pytest.mark.parametrize(
+    "target, text", [(None, 'type "draft"'), (None, "undo"), ("Safari", "reload"), (None, "press cmd+r")]
+)
 def test_explicit_background_work_can_continue_behind_another_app(monkeypatch, target, text):
     net = NoNetwork(monkeypatch)
 
@@ -156,6 +184,7 @@ def test_explicit_background_work_can_continue_behind_another_app(monkeypatch, t
             await send(ws, "input.text.append", text=text)
             cmd = (await until(ws, "computer.commands"))["cmds"][0]
             assert "front_revision" not in cmd
+            assert cmd.get("browser_only") is (True if text == "reload" else None)
             await ack(ws, cmd)
             await until(ws, "task.updated", state="done")
             await s.job
