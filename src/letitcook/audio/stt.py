@@ -25,7 +25,6 @@ import ipaddress
 import math
 import re
 import time
-import wave
 from typing import Protocol
 
 import httpx
@@ -34,6 +33,7 @@ from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
 from . import local_speech
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
+from .sources import resample, write_wav
 
 LOCAL_VENDOR = "whisper-local"
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -116,11 +116,7 @@ class STT(Protocol):
 
 def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
     buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(pcm)
+    write_wav(buf, pcm, rate)
     return buf.getvalue()
 
 
@@ -282,8 +278,6 @@ class LocalWhisper(OpenAITranscription):
         )
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        from .sources import resample
-
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data

@@ -177,34 +177,25 @@ class VoicePipeline:
                     and (pending is None or pending.done())
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
-                fed = False
-                for ev in vad.feed(pcm, emit_speech=partial_due):
+                events = vad.feed(pcm, emit_speech=partial_due)
+                if early is not None:
+                    # Reuse a partial or final snapshot. Otherwise defer copying until a pause.
+                    early.feed(pcm, events[-1].pcm if events else vad.utterance)
+                for ev in events:
                     if ev.kind == "start":
                         if self.early:
                             # Starts from the floor the VAD has learned, so a
                             # fan heard before the request is not taken for voice.
                             early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
-                        fed = True  # this chunk is the VAD's pre-roll, not the pause
                         accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
                     elif ev.kind == "speech":
-                        if early is not None and not fed:
-                            early.feed(pcm, ev.pcm)
-                            fed = True
                         last_partial = time.monotonic()
                         pending_fired = False
                         pending = asyncio.create_task(partial(ev.pcm, rate))
                     elif ev.kind == "end":
-                        if early is not None and not fed:
-                            early.feed(pcm, ev.pcm)
-                            fed = True
                         await finish_utterance(ev.pcm, rate)
-                if early is not None and not fed:
-                    # No speech snapshot this chunk (none is copied between
-                    # partials): the early run copies the utterance only when
-                    # it starts.
-                    early.feed(pcm, vad.utterance)
             if vad is not None:
                 for ev in vad.flush():
                     await finish_utterance(ev.pcm, rate)

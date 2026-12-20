@@ -110,7 +110,7 @@ class EnergyVAD:
             or escaped
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
-            out.append(VADEvent("end", bytes(self._buf), self._t))
+            out.append(VADEvent("end", out[0].pcm if emit_speech else bytes(self._buf), self._t))
             self._active = False
             self._voiced_samples = 0
             self._peak_db = -120.0

@@ -21,6 +21,7 @@ def test_direct_vad_callers_still_receive_immutable_speech_snapshots():
     assert early.kind == speech.kind == "speech" and end.kind == "end"
     assert isinstance(early.pcm, bytes) and early.pcm == SPEECH * 2
     assert speech.pcm == end.pcm == SPEECH * 2 + SILENCE
+    assert speech.pcm is end.pcm  # one immutable recording, even when a partial is due
 
 
 @pytest.mark.parametrize("blocked", [False, True])

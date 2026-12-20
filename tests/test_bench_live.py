@@ -28,6 +28,49 @@ def make_bench(tmp_path):
     return bench_live.Bench(Config(), letitcook=tmp_path / "letitcook", fixture=tmp_path / "fixture", out_dir=tmp_path)
 
 
+def test_benchmark_never_uses_an_existing_recording_for_intermediate_audio(monkeypatch, tmp_path):
+    original = tmp_path / "request.aiff"
+    original.write_bytes(b"untouched")
+
+    def run(command, check):
+        assert check
+        if command[0] == "say":
+            Path(command[2]).write_bytes(b"generated")
+        else:
+            assert Path(command[-2]).read_bytes() == b"generated"
+
+    monkeypatch.setattr(bench_live.subprocess, "run", run)
+    bench_live.make_wav("hello", tmp_path / "request.wav")
+    assert original.read_bytes() == b"untouched"
+
+
+def test_benchmark_requires_complete_mono_pcm(tmp_path):
+    import wave
+
+    path = tmp_path / "speech.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((2, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"abcd")
+    with pytest.raises(ValueError, match="mono"):
+        bench_live.read_wav(path)
+    write_wav(path, b"abcd", 24000)
+    path.write_bytes(path.read_bytes()[:-2])
+    with pytest.raises(ValueError, match="truncated"):
+        bench_live.read_wav(path)
+
+
+def test_voice_boundaries_cover_silence_and_partial_windows():
+    quiet = b"\x00\x00" * 25
+    sound = b"\x00\x20"
+    assert bench_live.voiced_span(b"", 1000) == (0, 0)
+    assert bench_live.voiced_span(quiet, 1000) == (0, 0.025)
+    assert bench_live.voiced_span(quiet + sound, 1000) == (0.02, 0.026)
+    assert bench_live.voiced_span(sound + quiet, 1000) == (0, 0.02)
+    assert bench_live.voiced_span(quiet + sound + quiet * 2, 1000) == (0.02, 0.04)
+    with pytest.raises(ValueError):
+        bench_live.voiced_span(quiet + b"x", 1000)
+
+
 @pytest.mark.parametrize("source_rate", [16_000, 24_000, 44_100, 48_000])
 def test_read_wav_preserves_speech_timing_at_wire_rate(tmp_path, source_rate):
     path = tmp_path / "request.wav"

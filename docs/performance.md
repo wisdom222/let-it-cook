@@ -176,6 +176,8 @@ Across 8,100 generated buffers at nine rates, all 11,340 packets and meter readi
 
 ### Audio conversion
 
+The Live benchmark reads complete mono WAV frames and sends 40 ms chunks on demand. In a simulated 120-second run, peak traced Python allocations above the input fell from 5,912,193 to 7,476 bytes. Across sample rates, partial chunks and early stops, all 2,124 wire packets and 3,912 speech boundaries matched the previous implementation. In a separate CLI test, 48 pairs of synthetic English and Mandarin requests with pauses from 0 to 815 ms produced identical recognition inputs and 65 identical final transcripts. Sharing WAV validation, snapshots and metering removed 14 runtime lines.
+
 The Mac sends 24 kHz PCM16 to the local recognizer, which expects 16 kHz floats. A fixed 3-to-2 conversion avoids building two time axes and interpolating in double precision. On the same bundled interpreter, old and new buffers matched byte for byte for 1,211 input lengths at seven rates, including clipped samples, odd byte counts and partial triples. Repeating the 160-clip SenseVoice set with both language settings gave the same text and intent scores.
 
 | Synthetic 24 kHz audio | Alternating pairs | Median conversion time, before → after | Peak traced allocations, before → after |

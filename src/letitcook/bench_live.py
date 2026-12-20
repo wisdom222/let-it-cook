@@ -24,7 +24,6 @@ companion overlay on (the overlay the app shows) and without it.
 
 from __future__ import annotations
 
-import array
 import asyncio
 import json
 import math
@@ -34,12 +33,12 @@ import struct
 import subprocess
 import tempfile
 import time
-import wave
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .audio.sources import resample
+from .audio import sources
+from .audio.vad import rms
 from .config import Config
 from .providers import provider_lifetime
 
@@ -94,37 +93,35 @@ class RunResult:
 
 # ------------------------------------------------------------------ audio
 def make_wav(text: str, out: Path) -> Path:
-    aiff = out.with_suffix(".aiff")
-    subprocess.run(["say", "-o", str(aiff), text], check=True)
-    subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{WIRE_RATE}", "-c", "1", str(aiff), str(out)], check=True)
-    aiff.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        aiff = str(Path(tmp) / "request.aiff")
+        subprocess.run(["say", "-o", aiff, text], check=True)
+        subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{WIRE_RATE}", "-c", "1", aiff, str(out)], check=True)
     return out
 
 
 def read_wav(path: Path) -> tuple[bytes, int]:
     """Use the wire rate for both speech timing and playback."""
-    with wave.open(str(path)) as w:
-        if w.getsampwidth() != 2 or w.getnchannels() != 1:
-            raise ValueError("need 16-bit mono WAV")
-        return resample(w.readframes(w.getnframes()), w.getframerate(), WIRE_RATE), WIRE_RATE
+    pcm, rate = sources.read_wav(path, require_mono=True)
+    return sources.resample(pcm, rate, WIRE_RATE), WIRE_RATE
 
 
 def voiced_span(pcm: bytes, rate: int, threshold_db: float = -40.0) -> tuple[float, float]:
     """(first, last) voiced second, from 20 ms RMS frames."""
-    a = array.array("h")
-    a.frombytes(pcm)
-    step = max(1, rate // 50)
-    first, end = None, 0
-    for i in range(0, len(a), step):
-        seg = a[i : i + step]
-        rms = math.sqrt(sum(x * x for x in seg) / len(seg)) / 32768
-        if rms > 0 and 20 * math.log10(rms) > threshold_db:
-            if first is None:
-                first = i
-            end = i + len(seg)
+    if len(pcm) % 2:
+        raise ValueError("PCM16 audio must contain whole samples")
+    step = 2 * max(1, rate // 50)
+    frames = range(0, len(pcm), step)
+
+    def voiced(i):
+        value = rms(pcm[i : i + step])
+        return value > 0 and 20 * math.log10(value) > threshold_db
+
+    first = next(filter(voiced, frames), None)
     if first is None:
-        return 0.0, len(a) / rate
-    return first / rate, end / rate
+        return 0.0, len(pcm) / (2 * rate)
+    end = min(len(pcm), next(filter(voiced, reversed(frames))) + step)
+    return first / (2 * rate), end / (2 * rate)
 
 
 # ------------------------------------------------------------- accounting
@@ -300,17 +297,15 @@ class Bench:
     async def stream_audio(self, s, pcm: bytes, rate: int, *, live: bool, tail_s: float, stop: asyncio.Event) -> None:
         """Send the WAV in 40 ms chunks at real-time pace, then silence."""
         step = int(rate * CHUNK_S) * 2
-        seq = 0
         t0 = time.monotonic()
         silence = b"\0" * step
         n_tail = int(tail_s / CHUNK_S)
-        chunks = [pcm[i : i + step] for i in range(0, len(pcm), step)] + [silence] * n_tail
-        for i, c in enumerate(chunks):
-            if stop.is_set() and i * step >= len(pcm):
+        for seq, start in enumerate(range(0, len(pcm) + step * n_tail, step), 1):
+            if stop.is_set() and start >= len(pcm):
                 return
-            seq += 1
-            await s.receive(HEADER.pack(4 if live else 2, s.clock.now(), seq) + c)
-            delay = t0 + (i + 1) * CHUNK_S - time.monotonic()
+            chunk = pcm[start : start + step] or silence
+            await s.receive(HEADER.pack(4 if live else 2, s.clock.now(), seq) + chunk)
+            delay = t0 + seq * CHUNK_S - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
 

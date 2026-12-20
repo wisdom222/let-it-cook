@@ -12,6 +12,16 @@ def write_pcm(path, channels, pcm):
         audio.writeframes(pcm)
 
 
+def test_zero_sample_rate_is_rejected_before_resampling(tmp_path):
+    path = tmp_path / "invalid-rate.wav"
+    write_pcm(path, 1, b"ab")
+    data = bytearray(path.read_bytes())
+    struct.pack_into("<I", data, 24, 0)
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="sample rate"):
+        read_wav(path)
+
+
 @pytest.mark.parametrize("channels", [1, 2])
 def test_read_wav_rejects_missing_pcm_bytes(tmp_path, channels):
     path = tmp_path / "truncated.wav"
