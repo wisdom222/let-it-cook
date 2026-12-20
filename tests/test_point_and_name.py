@@ -529,6 +529,7 @@ def test_quoted_terms_and_ordinary_actions_are_not_spoken_corrections():
     [
         (SPOKEN_SEARCH, "Search", "jv"),
         ('Please type "Le Havre" into the search box, then click Search button.', "Search", "Le Havre"),
+        ("請在搜尋框輸入「O’Reilly」，然後按一下搜尋按鈕。", "搜尋", "O’Reilly"),
         ("在搜索框输入天气然后点击搜索按钮。", "搜索", "天气"),
         ("請在搜尋框輸入「臺北 天氣」，然後按一下搜尋按鈕。", "搜尋", "臺北 天氣"),
     ],

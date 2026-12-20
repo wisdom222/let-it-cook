@@ -249,6 +249,7 @@ def test_only_treat_downloads_as_programs_when_the_interpreter_runs_them(text, b
 
 
 def test_escaped_punctuation_in_paths_and_flags_is_checked_but_never_rewritten():
+    assert normalize_for_deny("“notes”/‘draft’") == "notes/draft"
     path = r"notes\/part\-1\.txt"
     assert normalize_for_deny(path) == "notes/part-1.txt"
     assert normalize_for_deny(r"draft\_one") == r"draft\_one"

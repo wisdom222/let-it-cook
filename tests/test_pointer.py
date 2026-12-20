@@ -204,6 +204,9 @@ def test_point_line_grammar():
     assert isinstance(parse_line('point ""'), Rejected)
     assert isinstance(parse_line('point "' + "x" * 201 + '"'), Rejected)
     assert parse_line("Point the mouse at the button") is None  # prose
+    for line in ('point ² 3 "label"', "point Ⅲ 5", "point .5 20", "point ⑦ 3", "point click Search"):
+        assert isinstance(parse_line(line), Rejected)
+    assert parse_line("point “Click Search”").args == {"text": "Click Search"}
 
 
 # ------------------------------------------------------------ end to end

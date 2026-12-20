@@ -40,6 +40,7 @@ from typing import Any, Union
 
 from . import draw
 from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .literals import NUMBER, number, quote, unquote
 from .open_links import link_error
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
@@ -114,12 +115,6 @@ MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
-
-
-def quote(text: str) -> str:
-    """Double-quoted, with the escapes `_unquote` (and the Swift parser) read."""
-    s = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-    return f'"{s}"'
 
 
 NAME_KEYS = ("title", "label", "placeholder", "help", "id")
@@ -226,31 +221,10 @@ class Rejected:
 Parsed = Union[Command, Rejected]
 
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
-_NUM = r"-?\d+(?:\.\d+)?"
-_SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
-_ESCAPES = {"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}
-_ESCAPED = re.compile(r"""\\([nt"'\\])""")
-
-
-def _unquote(text: str) -> str:
-    s = text.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        return _ESCAPED.sub(lambda m: _ESCAPES[m[1]], s[1:-1]) if "\\" in s else s[1:-1]
-    return s
-
-
-def _unterminated_quote(text: str) -> bool:
-    """True when `text` opens a quote that never closes (a cut-off line)."""
-    s = text.strip()
-    if not s or s[0] not in "\"'":
-        return False
-    return s[0] not in (re.sub(r"\\.", "", s[1:], flags=re.S) if "\\" in s else s[1:])
 
 
 def _clean(line: str) -> str:
     s = line.strip()
-    if not s.isascii() and any(c in s for c in "“”„‘’"):
-        s = s.translate(_SMART)
     if s and not s[0].isalpha():
         s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
@@ -263,15 +237,9 @@ def _nums(tokens: list[str], n: int) -> list[int] | None:
         return None
     out = []
     for t in tokens[:n]:
-        if len(t) <= 9 and t.isdecimal():
-            out.append(int(t))
-            continue
-        if not re.fullmatch(_NUM, t):
+        if (value := number(t)) is None:
             return None
-        value = float(t)
-        if not -(2**31) <= value <= 2**31 - 1:
-            return None
-        out.append(round(value))
+        out.append(value)
     return out
 
 
@@ -283,9 +251,9 @@ def _label(tail: str) -> str | None:
         tail = tail[1:].strip()
     if not tail:
         return ""
-    if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+    if (value := unquote(tail, required=True)) is None:
         return None
-    text = " ".join(_unquote(tail).split())
+    text = " ".join(value.split())
     if len(text) > MAX_LABEL_CHARS or not text.isprintable():
         return None
     return text
@@ -321,9 +289,9 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     else:
         if tail.startswith(":"):
             tail = tail[1:].strip()
-        if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+        text = unquote(tail, required=True)
+        if text is None:
             return bad('type #N needs quoted text: type #N "text"')
-        text = _unquote(tail)
         if not text:
             return bad("type needs text")
         if len(text) > MAX_TYPE_CHARS:
@@ -392,9 +360,9 @@ def parse_line(
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
 
-    if verb == "point" and re.match(_NUM, rest):
+    if verb == "point" and re.match(NUMBER, rest):
         # Guide mode: show a place (the pointer overlay flies there with a label).
-        pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
+        pm = re.match(rf"({NUMBER})[\s,]+({NUMBER})(.*)$", rest, re.S)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
         if xy is None:
             return bad('point needs X Y: point X Y "label"')
@@ -409,15 +377,18 @@ def parse_line(
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
 
     if verb in STRING_VERBS:
-        quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
-        if not quoted and m.group(1)[0].isupper():
-            return None  # "Type the query into..." is prose, not a command
-        if rest.startswith(":"):
+        prose = verb_word[0].isupper()
+        if not prose and rest.startswith(":"):
             rest = rest[1:].strip()
-        if _unterminated_quote(rest):
-            return bad("unterminated quoted string")
-        text = _unquote(rest)
-        if verb in {"type"} and not text:
+        # A malformed Guide coordinate must never become an instruction to act.
+        text = unquote(rest, required=prose or verb == "point")
+        if text is None:
+            if prose:
+                return None
+            return bad(
+                "point needs X Y, #N or a quoted instruction" if verb == "point" else "unterminated quoted string"
+            )
+        if verb == "type" and not text:
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
@@ -435,7 +406,7 @@ def parse_line(
     if verb in {"move", "double", "click"}:
         xy = _nums(tokens, 2)
         if xy is None:
-            return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+            return bad(f"{verb} needs X Y") if tokens and re.match(NUMBER, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         if verb != "click":
@@ -518,9 +489,8 @@ def parse_line(
         sub, _, tail = rest.partition(" ")
         sub = sub.lower()
         if sub == "add":
-            if _unterminated_quote(tail):
+            if (text := unquote(tail)) is None:
                 return bad("unterminated quoted string")
-            text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
             return Command("task", {"op": "add", "text": text}, raw, index)

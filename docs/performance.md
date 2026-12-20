@@ -371,6 +371,12 @@ A local Python 3.12 probe created finished tasks with one note each, then added 
 
 The service tracks only pending task IDs and their first visible state. It keeps the task rows and notes without a second in-memory event log. Two partial indexes cost 8 KiB in a new session and skip completed rows during planning. The CLI still writes its history to disk. Across 19,927 seeded task operations, the full visible state matched after each batch. Only the revised service omitted all 1,148 updates whose visible content had stayed the same.
 
+### Command parsing on the Mac
+
+We sent 15,000 generated strings through Python quoting, command parsing and the Swift parser, comparing Unicode scalars with the original text. The sample deliberately overrepresents typographic quotes, combining marks, emoji, backslashes and whitespace. [0579a8e](https://github.com/wisdom222/let-it-cook/commit/0579a8e93ea070613609a5f4e7ac7b9ee9016452) changed 11,541 strings. The revised parsers preserved all 15,000. In a separate test with mixed LF and CRLF, the parsers agreed on line order, text, rejections and unfinished tails in all 3,000 streams split into 47,463 chunks.
+
+An optimized Swift harness alternated builds for 16 pairs after two warm-up pairs. Median time to parse 1,800 lines containing moves, clicks, typed text, key presses, scrolls and completion messages fell from 13.6 to 3.3 ms. For one batch of 2,500 moves it fell from 20.3 to 4.0 ms. The parser examines only new bytes for line breaks. Most inputs in the app arrive as individual commands. These figures exclude the model, safety review, transport and event delivery.
+
 ### Pointing with a 0–1000 grid
 
 For each horizontal size from 1 through 1,280, we encoded every pixel as a prompt coordinate and decoded it as a command. Of 819,840 positions, 780,780 are exactly representable. [The earlier conversion](https://github.com/wisdom222/let-it-cook/commit/f9d28e5ad713df68b8c57a6b4fce08ab33dddd06) recovered 415,058 exactly. The revised conversion recovered all 780,780. The remaining 39,060 positions were one pixel away. On wider frames, one grid interval can span several pixels.

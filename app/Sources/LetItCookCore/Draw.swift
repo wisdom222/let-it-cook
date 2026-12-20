@@ -1,6 +1,6 @@
 import Foundation
 
-/// Draw lines (docs/draw.md), mirror of `letitcook/draw.py`: shapes, ink
+/// Draw lines, mirror of `letitcook/draw.py`: shapes, ink
 /// and the answer card on the overlay. They never act.
 ///
 ///     box X Y W H ["label"] | box #N          circle X Y R | circle #N
@@ -94,14 +94,13 @@ public enum DrawParser {
 
     /// Split on spaces and commas outside quotes (mirror of `draw.tokens`).
     static func tokens(_ rest: String) -> [String]? {
-        let s = Array(rest)
+        let s = Array(rest.unicodeScalars)
         var out: [String] = []
         var i = 0
         while true {
-            while i < s.count, s[i] == " " || s[i] == "\t" || s[i] == "," || s[i] == "\n" { i += 1 }
+            while i < s.count, s[i].properties.isWhitespace || s[i] == "," { i += 1 }
             if i >= s.count { return out }
-            if s[i] == "\"" || s[i] == "'" {
-                let q = s[i]
+            if let q = CommandParser.quotes[s[i]] {
                 var j = i + 1
                 var closed = false
                 while j < s.count {
@@ -110,29 +109,24 @@ public enum DrawParser {
                     j += 1
                 }
                 guard closed, j < s.count else { return nil }
-                out.append(String(s[i...j]))
+                out.append(String(String.UnicodeScalarView(s[i...j])))
                 i = j + 1
             } else {
                 var j = i
-                while j < s.count, !" \t\n,\"'".contains(s[j]) { j += 1 }
-                out.append(String(s[i..<j]))
+                while j < s.count, !s[j].properties.isWhitespace, s[j] != ",", CommandParser.quotes[s[j]] == nil { j += 1 }
+                out.append(String(String.UnicodeScalarView(s[i..<j])))
                 i = j
             }
         }
     }
 
     static func quoted(_ t: String) -> Bool {
-        t.count >= 2 && (t.first == "\"" || t.first == "'") && t.last == t.first
-    }
-
-    static func number(_ t: String) -> Int? {
-        guard CommandParser.isNumber(t), let d = Double(t), d >= Double(Int32.min), d <= Double(Int32.max) else { return nil }
-        return Int(d.rounded(.toNearestOrEven))
+        t.unicodeScalars.first.flatMap { CommandParser.quotes[$0] } != nil
     }
 
     static func elementRef(_ t: String) -> Int? {
-        guard t.range(of: #"^#\d{1,6}$"#, options: .regularExpression) != nil else { return nil }
-        return Int(t.dropFirst())
+        guard t.range(of: #"^#\p{Nd}{1,6}$"#, options: .regularExpression) != nil else { return nil }
+        return CommandParser.number(String(t.dropFirst()))
     }
 
     static func printable(_ s: String, allowNewlines: Bool = false) -> Bool {
@@ -142,12 +136,12 @@ public enum DrawParser {
     }
 
     static func text(_ raw: String, _ shape: DrawShape) throws -> String {
-        let t = CommandParser.unquote(raw)
+        guard let t = CommandParser.unquote(raw, required: true) else { throw Failure.bad("unterminated quoted string") }
         if shape == .card || shape == .answer {
             let limit = shape == .card ? DrawLimits.maxCard : DrawLimits.maxAnswer
             let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
             if s.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
-            if s.count > limit { throw Failure.bad("\(shape.rawValue) text longer than \(limit) chars") }
+            if s.unicodeScalars.count > limit { throw Failure.bad("\(shape.rawValue) text longer than \(limit) chars") }
             if !printable(s, allowNewlines: true) { throw Failure.bad("\(shape.rawValue) text has control characters") }
             let plain = stripLinks(s)
             if asksForSecret(plain) { throw Failure.bad(secretRefusal(shape)) }
@@ -156,7 +150,7 @@ public enum DrawParser {
         let s = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         let limit = shape == .text ? DrawLimits.maxText : DrawLimits.maxLabel
         if shape.needsText && s.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
-        if s.count > limit || !printable(s) {
+        if s.unicodeScalars.count > limit || !printable(s) {
             throw Failure.bad("\(shape.rawValue) text must be 1-\(limit) printable chars on one line")
         }
         if asksForSecret(s) { throw Failure.bad(secretRefusal(shape)) }
@@ -175,7 +169,7 @@ public enum DrawParser {
     /// Text that asks the user for a credential (mirror of `draw._ASKS_SECRET`).
     public static func asksForSecret(_ s: String) -> Bool {
         let pattern = #"\b(?:enter|type|give|send|share|tell|provide|paste|input|write|re-?enter|confirm|submit|say|read out|"#
-            + #"what(?:'s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"#
+            + #"what(?:['‘’]s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"#
             + #"(?:verification|security|one[- ]time|2fa|login|sms|authentication) code)s?\b"#
         return s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
@@ -191,7 +185,7 @@ public enum DrawParser {
     static func options(_ spec: inout DrawSpec, _ opts: ArraySlice<String>) throws {
         let verb = spec.shape.rawValue
         for o in opts {
-            let parts = o.split(separator: "=", maxSplits: 1).map(String.init)
+            let parts = o.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             let key = parts[0].lowercased(), eq = o.contains("="), value = parts.count > 1 ? parts[1] : ""
             if o.hasPrefix("@") || (key == "id" && eq) {
                 let name = o.hasPrefix("@") ? String(o.dropFirst()) : value
@@ -224,12 +218,12 @@ public enum DrawParser {
                 }
                 spec.icon = value
             } else if key == "width" && eq && spec.shape.takesWidth {
-                guard let w = number(value), (1...DrawLimits.maxWidth).contains(w) else {
+                guard let w = CommandParser.number(value), (1...DrawLimits.maxWidth).contains(w) else {
                     throw Failure.bad("width must be 1-\(DrawLimits.maxWidth)")
                 }
                 spec.width = w
             } else if key == "speed" && eq && spec.shape.paced {
-                guard let s = DrawLimits.speedPresets[value.lowercased()] ?? number(value),
+                guard let s = DrawLimits.speedPresets[value.lowercased()] ?? CommandParser.number(value),
                       (DrawLimits.minSpeed...DrawLimits.maxSpeed).contains(s) else {
                     throw Failure.bad("speed must be slow, normal, fast or \(DrawLimits.minSpeed)-\(DrawLimits.maxSpeed)")
                 }
@@ -266,12 +260,13 @@ public enum DrawParser {
             if toks[0].isEmpty { toks.removeFirst() }
         }
         let first = toks.first ?? ""
-        var starts = !first.isEmpty && (number(first) != nil || elementRef(first) != nil || quoted(first)
+        var starts = !first.isEmpty && (CommandParser.number(first) != nil || elementRef(first) != nil || quoted(first)
                                          || (shape == .erase && first.hasPrefix("@")))
         if shape == .answer, !toks.isEmpty, !starts, !proseOK {
             // `answer The menu is at the top` (lowercase verb): the rest is the text.
             var body = rest.trimmingCharacters(in: .whitespaces)
             if body.hasPrefix(":") { body = String(body.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            body = body.replacingOccurrences(of: "\\", with: "\\\\")
             toks = ["\"" + body.replacingOccurrences(of: "\"", with: "\\\"") + "\""]
             starts = true
         }
@@ -281,7 +276,7 @@ public enum DrawParser {
         var nums: [Int] = []
         do {
             if shape == .step {
-                guard let k = number(first) else { throw Failure.bad(needs[.step]!) }
+                guard let k = CommandParser.number(first) else { throw Failure.bad(needs[.step]!) }
                 guard (1...DrawLimits.maxStep).contains(k) else { throw Failure.bad("step number must be 1-\(DrawLimits.maxStep)") }
                 spec.step = k
                 i = 1
@@ -292,7 +287,7 @@ public enum DrawParser {
                 spec.element = n
                 i += 1
             } else {
-                while i < toks.count, let v = number(toks[i]) { nums.append(v); i += 1 }
+                while i < toks.count, let v = CommandParser.number(toks[i]) { nums.append(v); i += 1 }
             }
             if i < toks.count, quoted(toks[i]) {
                 let t = try text(toks[i], shape)

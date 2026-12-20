@@ -1,4 +1,4 @@
-from letitcook.commands import Command, LineParser, Rejected, parse_all, parse_line
+from letitcook.commands import Command, LineParser, Rejected, parse_all, parse_line, quote
 
 
 def cmd(line, **kw):
@@ -11,6 +11,10 @@ def test_numeric_bounds():
     for prefix in ("wait ", "click 0 0 x", "task activate ", "scroll 0 0 0 "):
         assert isinstance(parse_line(prefix + "9" * 5000), Rejected)
     assert cmd("move 2.5 3.5").args == {"x": 2, "y": 4}
+    assert cmd("move ３２ ١.٥").args == {"x": 32, "y": 2}
+    assert cmd('type #７ "３２"', elements={7: {}}).args["text"] == "３２"
+    assert isinstance(parse_line("wait ²"), Rejected)
+    assert parse_line("type中文") is None
 
 
 def test_cut_off_quoted_text_is_rejected():
@@ -20,6 +24,38 @@ def test_cut_off_quoted_text_is_rejected():
     assert cmd(r'type "say \"hi\""').args == {"text": 'say "hi"'}
     assert cmd("say 'it's fine'").args == {"text": "it's fine"}
     assert cmd("say don't stop").args == {"text": "don't stop"}
+
+
+def test_a_closing_quote_cannot_be_an_escape_or_an_internal_apostrophe():
+    for verb in ("type", "open", "task add", "done", "say", "type #7", "point 1 2", "point #7"):
+        for tail in ('"未完', "'it's", r'"end\"', '"end" after'):
+            line = f"{verb} {tail}"
+            assert isinstance(parse_line(line, elements={7: {}}), Rejected), line
+    assert cmd(r'type "a\\b\"c\\"').args["text"] == 'a\\b"c\\'
+    assert cmd('type #7 "a\\n\u0301b"', elements={7: {}}).args["text"] == "a\n\u0301b"
+
+
+def test_stream_accepts_crlf_across_every_chunk_boundary():
+    text = 'Okay.\r\nsay "你好 🍳"\r\nmove 8 9\nwait nope\r\npress tab'
+    for i in range(len(text)):
+        parser = LineParser()
+        first, second, rejected = parser.feed(text[:i]) + parser.feed(text[i:])
+        assert [first.index, second.index, rejected.index] == [0, 1, 2]
+        assert first.args == {"text": "你好 🍳"} and second.args == {"x": 8, "y": 9}
+        assert isinstance(rejected, Rejected) and parser.prose == ["Okay."]
+        assert parser.buffer == "press tab" and parser.flush()[0].args == {"keys": ["tab"]}
+        assert not parser.flush()
+
+
+def test_smart_quotes_in_the_argument_are_literal():
+    text = 'O’Reilly 说“好”，文件名是 "a\\b"。'
+    for prefix in ("type", "type #7", "say", "task add", "point 2 3", "answer"):
+        p = cmd(prefix + " " + quote(text), elements={7: {}})
+        assert p.args.get("label", p.args.get("text")) == text
+    assert cmd("type ‘I’m here’").args["text"] == "I’m here"
+    assert cmd("type “O’Reilly”").args["text"] == "O’Reilly"
+    assert cmd("press ’").args["keys"] == ["'"]
+    assert isinstance(parse_line('answer "What’s your password?"'), Rejected)
 
 
 def test_basic_verbs():

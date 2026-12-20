@@ -38,7 +38,7 @@ public enum Keys {
         "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
         "spacebar": "space", "minus": "-", "equal": "=", "equals": "=", "comma": ",",
         "period": ".", "slash": "/", "backslash": "\\", "semicolon": ";", "quote": "'",
-        "backtick": "`", "grave": "`", "plus": "+",
+        "backtick": "`", "grave": "`", "plus": "+", "‘": "'", "’": "'",
     ]
 
     /// CGEventFlags raw values.

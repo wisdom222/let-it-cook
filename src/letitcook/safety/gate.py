@@ -292,8 +292,13 @@ def _bare_words(value: str) -> str:
     return re.sub(r"\\(?=[A-Za-z0-9./-])", "", value) if "\\" in value else value
 
 
+_SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+
+
 def normalize_for_deny(text: str) -> str:
     """Inspect alternate spellings without changing the proposed text."""
+    if not text.isascii() and any(c in text for c in "“”„‘’"):
+        text = text.translate(_SMART_QUOTES)
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text) if "$" in text else text
     # Also check the joined form in text_rules. This view keeps a space.
     if "\\" in out:

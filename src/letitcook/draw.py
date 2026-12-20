@@ -1,6 +1,6 @@
 """Draw lines: shapes, ink and the answer card on the client's overlay.
 
-One line per drawing, in the same stream as click and type (docs/draw.md):
+One line per drawing, in the same stream as click and type:
 
     box X Y W H ["label"]        box #N ["label"]          (highlight = box)
     circle X Y R ["label"]       circle #N ["label"]
@@ -27,7 +27,7 @@ seconds); `icon=star.fill` (an SF Symbol on labels, cards and steps);
 points per second); `straight` (an arrow without its curve).
 
 Coordinates are screenshot pixels like every other line (or the 0-1000 grid,
-converted by `to_frame`). Every point must be inside the screenshot. `#N` is
+converted by `commands.grid_to_frame`). Every point must be inside the screenshot. `#N` is
 an element of the turn's accessibility table: the client draws on the
 element's frame, read again when it draws, and the drawing follows it.
 """
@@ -37,6 +37,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from .literals import QUOTES, number, quote, unquote
 
 # Verbs the model writes. `highlight` stays its own verb (an older client
 # draws it); `box` is the same shape.
@@ -119,7 +121,7 @@ MIN_ALPHA = 0x40
 # (a drawing that did could pass for a system prompt). Mirror: DrawParser.asksForSecret.
 _ASKS_SECRET = re.compile(
     r"\b(?:enter|type|give|send|share|tell|provide|paste|input|write|re-?enter|confirm|submit|say|read out|"
-    r"what(?:'s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"
+    r"what(?:['‘’]s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"
     r"(?:verification|security|one[- ]time|2fa|login|sms|authentication) code)s?\b",
     re.IGNORECASE,
 )
@@ -137,9 +139,8 @@ def strip_links(text: str) -> str:
     return _AUTOLINK.sub(r"\1", _MD_LINK.sub(r"\1", text))
 
 
-_NUM = re.compile(r"-?\d+(?:\.\d+)?")
 _ELEM = re.compile(r"#(\d{1,6})")
-_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[^\s,"\']+')
+_TOKEN = re.compile("|".join(rf"{a}(?:[^{b}\\]|\\.)*{b}" for a, b in QUOTES.items()) + rf"|[^\s,{''.join(QUOTES)}]+")
 _SEP = re.compile(r"[\s,]*")
 _NUM_COUNT = {
     "box": 4,
@@ -181,12 +182,6 @@ class Bad:
     reason: str
 
 
-def unquote(text: str) -> str:
-    from .commands import _unquote
-
-    return _unquote(text)
-
-
 def tokens(rest: str) -> list[str] | Bad:
     """Split on spaces and commas outside quotes. A quote that never closes is an error."""
     out: list[str] = []
@@ -202,21 +197,10 @@ def tokens(rest: str) -> list[str] | Bad:
         i = m.end()
 
 
-def _quoted(t: str) -> bool:
-    return len(t) >= 2 and t[0] in "\"'" and t[-1] == t[0]
-
-
-def _number(t: str) -> int | None:
-    if not _NUM.fullmatch(t):
-        return None
-    v = float(t)
-    if not -(2**31) <= v <= 2**31 - 1:
-        return None
-    return round(v)
-
-
 def _text(raw: str, verb: str) -> str | Bad:
     text = unquote(raw)
+    if text is None:
+        return Bad("unterminated quoted string")
     if verb in ("card", "answer"):
         limit = MAX_CARD if verb == "card" else MAX_ANSWER
         text = text.strip()
@@ -270,12 +254,12 @@ def _options(verb: str, opts: list[str]) -> dict[str, Any] | Bad:
                 return Bad(f"icon {value!r} is not allowed: a drawing never wears the system's marks")
             out["icon"] = value
         elif key == "width" and eq and verb in WIDTHS:
-            w = _number(value)
+            w = number(value)
             if w is None or not 1 <= w <= MAX_WIDTH:
                 return Bad(f"width must be 1-{MAX_WIDTH}")
             out["width"] = w
         elif key == "speed" and eq and verb in PACED:
-            s = SPEED_PRESETS.get(value.lower(), _number(value))
+            s = SPEED_PRESETS.get(value.lower(), number(value))
             if s is None or not MIN_SPEED <= s <= MAX_SPEED:
                 return Bad(f"speed must be slow, normal, fast or {MIN_SPEED}-{MAX_SPEED}")
             out["speed"] = s
@@ -308,15 +292,14 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
             toks.pop(0)
     first = toks[0] if toks else ""
     starts = bool(first) and (
-        _number(first) is not None
+        number(first) is not None
         or _ELEM.fullmatch(first)
-        or _quoted(first)
+        or first[0] in QUOTES
         or (verb == "erase" and first.startswith("@"))
     )
     if verb == "answer" and toks and not starts and not prose_ok:
         # `answer The menu is at the top` (lowercase verb): the rest is the text.
-        body = rest.lstrip(":").strip().replace('"', '\\"')
-        toks, starts = ['"' + body + '"'], True
+        toks, starts = [quote(rest.lstrip(":").strip())], True
     if not starts:
         return None
     args: dict[str, Any] = {}
@@ -324,7 +307,7 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
     element = None
     nums: list[int] = []
     if verb == "step":
-        k = _number(first)
+        k = number(first)
         if k is None:
             return bad(_NEEDS["step"])
         if not 1 <= k <= MAX_STEP:
@@ -337,11 +320,11 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
         element = int(m.group(1))
         i += 1
     else:
-        while i < len(toks) and (v := _number(toks[i])) is not None:
+        while i < len(toks) and (v := number(toks[i])) is not None:
             nums.append(v)
             i += 1
     text = None
-    if i < len(toks) and _quoted(toks[i]):
+    if i < len(toks) and toks[i][0] in QUOTES:
         text = _text(toks[i], verb)
         if isinstance(text, Bad):
             return bad(text.reason)
@@ -451,8 +434,6 @@ def base_verb(verb: str) -> str:
 
 def format_line(cmd) -> str:
     """Canonical text of a draw line (what the client parses)."""
-    from .commands import quote
-
     a = cmd.args
     verb = base_verb(cmd.verb)
     parts = [verb]

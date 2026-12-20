@@ -49,6 +49,9 @@ import Testing
     }
 
     @Test func drawnWordsNeverAskForASecret() {
+        #expect(spec("label 1 2 “O’Reilly”")?.text == "O’Reilly")
+        #expect(spec("answer \"他说“好”\"")?.text == "他说“好”")
+        #expect(rejected("answer \"What’s your password?\"")?.contains("password or code") == true)
         for line in [#"label 5 5 "Enter your password""#, #"answer "Please type the verification code we sent""#,
                      #"card 5 5 "Confirm your Apple ID passcode here""#, #"text 5 5 "What is your PIN?""#,
                      #"box 1 1 5 5 "Re-enter password""#, #"step 1 5 5 "Paste the 2FA code""#] {
@@ -78,6 +81,7 @@ import Testing
     }
 
     @Test func linesAreChecked() {
+        #expect(rejected("box 1 1 5 5 =") != nil)
         #expect(rejected("box 100 90 50 20")?.contains("runs outside screenshot") == true)
         #expect(rejected("box 1 1 0 5")?.contains("positive W H") == true)
         #expect(rejected("pen 120 10 50 0")?.contains("runs outside screenshot at 170,10") == true)

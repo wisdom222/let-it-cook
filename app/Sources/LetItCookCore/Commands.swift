@@ -165,63 +165,61 @@ public enum CommandParser {
     ].merging(DrawParser.aliases) { a, _ in a }
     static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
 
-    static func unquote(_ text: String) -> String {
-        let s = text.trimmingCharacters(in: .whitespaces)
-        guard s.count >= 2, let f = s.first, f == s.last, f == "\"" || f == "'" else { return s }
-        let inner = Array(s.dropFirst().dropLast())
-        var out = ""
-        var i = 0
-        while i < inner.count {
-            let ch = inner[i]
-            if ch == "\\", i + 1 < inner.count {
-                let n = inner[i + 1]
-                switch n {
+    static let quotes: [Unicode.Scalar: Unicode.Scalar] = ["\"": "\"", "'": "'", "“": "”", "‘": "’", "„": "“"]
+
+    // Quotes and escapes are scalars, even next to a combining mark.
+    static func unquote(_ text: String, required: Bool = false) -> String? {
+        let s = text.unicodeScalars
+        guard let q = s.first, let end = quotes[q] else { return required ? nil : text }
+        guard s.dropFirst().last == end else { return nil }
+        let body = s.dropFirst().dropLast()
+        if !body.contains("\\") { return String(body) }
+        var out = String.UnicodeScalarView(), escaped = false
+        for c in body {
+            if escaped {
+                switch c {
                 case "n": out.append("\n")
                 case "t": out.append("\t")
-                case "\"", "'", "\\": out.append(n)
-                default: out.append("\\"); out.append(n)
+                case "\"", "'", "\\": out.append(c)
+                default: out.append("\\"); out.append(c)
                 }
-                i += 2
-                continue
-            }
-            out.append(ch)
-            i += 1
+                escaped = false
+            } else if c == "\\" { escaped = true }
+            else { out.append(c) }
         }
-        return out
+        return escaped ? nil : String(out)
     }
 
     static func clean(_ line: String) -> String {
-        var s = line
-        for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
-            s = s.replacingOccurrences(of: a, with: b)
-        }
-        s = s.trimmingCharacters(in: .whitespaces)
-        // strip one prefix: bullets, "1." / "1)", or backticks
-        if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
+        var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip one prefix (a bullet, number or backticks) and trailing backticks.
+        if s.first?.isLetter != true, let r = s.range(of: #"^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)"#, options: .regularExpression) {
             s.removeSubrange(r)
         }
-        while s.hasSuffix("`") { s.removeLast() }
+        while s.last == "`" { s.removeLast() }
         s = s.trimmingCharacters(in: .whitespaces)
-        // click(10, 20) -> click 10, 20
-        if let r = s.range(of: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#, options: .regularExpression), r == s.startIndex..<s.endIndex,
-            let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")")
-        {
+        if let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")"),
+           s.range(of: #"^[A-Za-z_]+\(.*\)\s*;?$"#, options: .regularExpression) == s.startIndex..<s.endIndex {
             s = String(s[..<open]) + " " + String(s[s.index(after: open)..<close])
         }
         return s
     }
 
-    static func isNumber(_ t: String) -> Bool {
-        t.range(of: #"^-?\d+(?:\.\d+)?$"#, options: .regularExpression) != nil
+    static func number(_ t: String) -> Int? {
+        if t.first != "+", let n = Int32(t) { return Int(n) }
+        // Accept decimal digits from other scripts only where the grammar expects a number.
+        guard t.range(of: #"^-?\p{Nd}+(?:\.\p{Nd}+)?$"#, options: .regularExpression) != nil,
+              let d = Double(t) ?? Double(t.map { $0.wholeNumberValue.map(String.init) ?? String($0) }.joined()),
+              d >= Double(Int32.min), d <= Double(Int32.max) else { return nil }
+        return Int(d.rounded(.toNearestOrEven))
     }
 
     static func nums(_ tokens: [String], _ n: Int) -> [Int]? {
         guard tokens.count >= n else { return nil }
         var out: [Int] = []
         for t in tokens.prefix(n) {
-            guard isNumber(t), let d = Double(t),
-                  d >= Double(Int32.min), d <= Double(Int32.max) else { return nil }
-            out.append(Int(d.rounded(.toNearestOrEven)))
+            guard let value = number(t) else { return nil }
+            out.append(value)
         }
         return out
     }
@@ -229,12 +227,12 @@ public enum CommandParser {
     /// Parse one line. nil for blank lines, comments and prose.
     public static func parse(_ line: String, width: Int? = nil, height: Int? = nil, index: Int = 0) -> ParsedLine? {
         let s = clean(line)
-        if s.isEmpty || s.hasPrefix("#") || s.hasPrefix("//") { return nil }
+        if s.isEmpty || s.hasPrefix("#") || s.hasPrefix("//") || s.utf8.contains(10) { return nil }
         guard let vr = s.range(of: #"^[A-Za-z_]+"#, options: .regularExpression) else { return nil }
         let verbWord = String(s[vr])
         var rest = String(s[vr.upperBound...]).trimmingCharacters(in: .whitespaces)
         // \b after verb: next char must not be a word char
-        if let next = s[vr.upperBound...].first, next.isNumber { return nil }
+        if let next = s[vr.upperBound...].first, next.isNumber || next.isLetter { return nil }
         let verbRaw = verbWord.lowercased()
         var verb = verbAliases[verbRaw] ?? verbRaw
         guard verbs.contains(verb) else { return nil }
@@ -265,7 +263,7 @@ public enum CommandParser {
         if verb == "point" {
             // `point X Y "label"`. The brain's pointer lane (`point "..."`)
             // never reaches the client.
-            guard let m = rest.range(of: #"^-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?"#, options: .regularExpression) else {
+            guard let m = rest.range(of: #"^-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?"#, options: .regularExpression) else {
                 return verbWord.first?.isUppercase == true ? nil : bad("point needs X Y or #N")
             }
             let parts = rest[m].split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
@@ -284,19 +282,17 @@ public enum CommandParser {
         }
 
         if stringVerbs.contains(verb) {
-            var r = rest
-            let quoted = r.count >= 2 && (r.first == "\"" || r.first == "'") && r.last == r.first
-            if !quoted, verbWord.first?.isUppercase == true { return nil }
-            if r.hasPrefix(":") { r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let text = unquote(r)
+            let prose = verbWord.first?.isUppercase == true
+            if !prose, rest.hasPrefix(":") { rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            guard let text = unquote(rest, required: prose) else { return prose ? nil : bad("unterminated quoted string") }
             switch verb {
             case "type":
                 if text.isEmpty { return bad("type needs text") }
-                if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
+                if text.unicodeScalars.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
                 return ok(.type(text: text))
             case "open":
                 let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= maxOpenChars, printable else {
+                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.unicodeScalars.count <= maxOpenChars, printable else {
                     return bad("open needs an app or folder name (1-\(maxOpenChars) printable chars)")
                 }
                 return ok(.open(target: text))
@@ -307,15 +303,15 @@ public enum CommandParser {
         }
 
         let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        let firstIsNum = tokens.first.map { $0.range(of: #"^-?\d"#, options: .regularExpression) != nil } ?? false
+        func firstIsNum() -> Bool { tokens.first?.range(of: #"^-?\p{Nd}"#, options: .regularExpression) != nil }
 
         switch verb {
         case "move", "double":
-            guard let xy = nums(tokens, 2) else { return firstIsNum ? bad("\(verb) needs X Y") : nil }
+            guard let xy = nums(tokens, 2) else { return firstIsNum() ? bad("\(verb) needs X Y") : nil }
             if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
             return ok(verb == "move" ? .move(x: xy[0], y: xy[1]) : .double(x: xy[0], y: xy[1]))
         case "click":
-            guard let xy = nums(tokens, 2) else { return firstIsNum ? bad("click needs X Y") : nil }
+            guard let xy = nums(tokens, 2) else { return firstIsNum() ? bad("click needs X Y") : nil }
             if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
             var button: MouseButton = (verbRaw == "rightclick" || verbRaw == "right_click") ? .right : .left
             var count = 1
@@ -323,7 +319,7 @@ public enum CommandParser {
                 let tl = t.lowercased()
                 if let b = MouseButton(rawValue: tl) {
                     button = b
-                } else if tl.range(of: #"^x\d+$"#, options: .regularExpression) != nil, let n = Int(tl.dropFirst()) {
+                } else if tl.utf8.count == 2, tl.first == "x", let n = Int(tl.dropFirst()) {
                     count = n
                 } else {
                     return bad("unknown click option '\(t)'")
@@ -368,17 +364,18 @@ public enum CommandParser {
             if !(0...maxWaitMs).contains(v[0]) { return bad("wait must be 0-\(maxWaitMs) ms") }
             return ok(.wait(ms: v[0]))
         case "task":
-            let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            let parts = rest.unicodeScalars.split(separator: " ", maxSplits: 1).map(String.init)
             let sub = parts.first?.lowercased() ?? ""
-            let tail = parts.count > 1 ? parts[1] : ""
+            let tail = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
             switch sub {
             case "add":
-                let text = unquote(tail)
+                guard let text = unquote(tail) else { return bad("unterminated quoted string") }
                 if text.isEmpty { return bad("task add needs text") }
                 return ok(.taskAdd(text: text))
             case "activate", "done":
-                let tid = tail.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-                guard let id = Int(tid), id >= 0 else { return bad("task \(sub) needs a numeric ID") }
+                let tid = tail.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                guard tid.utf8.count <= 18, tid.utf8.allSatisfy({ (48...57).contains($0) }), let id = Int(tid)
+                else { return bad("task \(sub) needs a numeric ID") }
                 return ok(sub == "activate" ? .taskActivate(id: id) : .taskDone(id: id))
             default:
                 return bad("task needs add|activate|done")
@@ -396,9 +393,9 @@ extension CommandParser {
         var tail = raw.trimmingCharacters(in: .whitespaces)
         if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
         if tail.isEmpty { return "" }
-        guard tail.count >= 2, let f = tail.first, f == "\"" || f == "'", tail.last == f else { return nil }
-        let text = unquote(tail).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        guard text.count <= maxLabelChars, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        guard let value = unquote(tail, required: true) else { return nil }
+        let text = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard text.unicodeScalars.count <= maxLabelChars, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { return nil }
         return text
     }
@@ -406,8 +403,8 @@ extension CommandParser {
     /// `press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N` (mirror of `_element_line`).
     static func element(verb: String, verbRaw: String, verbWord: String, rest: String,
                         ok: (Command) -> ParsedLine, bad: (String) -> ParsedLine) -> ParsedLine? {
-        guard let m = rest.range(of: #"^#(\d{1,6})\b"#, options: .regularExpression),
-              let n = Int(rest[rest.index(after: m.lowerBound)..<m.upperBound])
+        guard let m = rest.range(of: #"^#(\p{Nd}{1,6})\b"#, options: .regularExpression),
+              let n = number(String(rest[rest.index(after: m.lowerBound)..<m.upperBound]))
         else {
             return verbWord.first?.isUppercase == true ? nil : bad("\(verb) needs #N (an element id from the table)")
         }
@@ -426,11 +423,9 @@ extension CommandParser {
             return tail.isEmpty ? ok(.focusElement(n: n)) : bad("focus #N takes no options")
         default:
             if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first
-            guard quoted else { return bad("type #N needs quoted text: type #N \"text\"") }
-            let text = unquote(tail)
+            guard let text = unquote(tail, required: true) else { return bad("type #N needs quoted text: type #N \"text\"") }
             if text.isEmpty { return bad("type needs text") }
-            if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
+            if text.unicodeScalars.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
             return ok(.typeElement(n: n, text: text))
         }
     }
@@ -443,7 +438,6 @@ public struct LineParser {
     public private(set) var buffer = ""
     public private(set) var count = 0
     public private(set) var prose: [String] = []
-    var inFence = false
 
     public init(width: Int? = nil, height: Int? = nil) {
         self.width = width
@@ -451,34 +445,32 @@ public struct LineParser {
     }
 
     public mutating func feed(_ chunk: String) -> [ParsedLine] {
-        buffer += chunk
+        // Scan only the new bytes. Swift treats CRLF as one Character.
+        var rest = chunk.utf8[...]
         var out: [ParsedLine] = []
-        while let nl = buffer.firstIndex(of: "\n") {
-            let line = String(buffer[..<nl])
-            buffer = String(buffer[buffer.index(after: nl)...])
-            out += handle(line)
+        while let nl = rest.firstIndex(of: 10) {
+            buffer += String(decoding: rest[..<nl], as: UTF8.self)
+            out += flush()
+            rest = rest[rest.index(after: nl)...]
         }
+        if !rest.isEmpty { buffer += String(decoding: rest, as: UTF8.self) }
         return out
     }
 
     public mutating func flush() -> [ParsedLine] {
-        let line = buffer
+        if buffer.last == "\r" { buffer.removeLast() }
+        var line = buffer
         buffer = ""
-        return line.trimmingCharacters(in: .whitespaces).isEmpty ? [] : handle(line)
-    }
-
-    mutating func handle(_ rawLine: String) -> [ParsedLine] {
-        var line = rawLine
         let stripped = line.trimmingCharacters(in: .whitespaces)
+        if stripped.isEmpty { return [] }
         if stripped.hasPrefix("```") {
-            inFence.toggle()
             let rest = String(stripped.drop(while: { $0 == "`" })).trimmingCharacters(in: .whitespaces)
             let isTag = rest.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
             if rest.isEmpty || (isTag && !CommandParser.verbs.contains(rest.lowercased())) { return [] }
             line = rest
         }
         guard let p = CommandParser.parse(line, width: width, height: height, index: count) else {
-            if !stripped.isEmpty { prose.append(stripped) }
+            prose.append(stripped)
             return []
         }
         count += 1

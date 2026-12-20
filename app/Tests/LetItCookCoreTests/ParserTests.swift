@@ -21,7 +21,45 @@ import Testing
     @Test func numericBounds() {
         #expect(rejected("wait " + String(repeating: "9", count: 500)) != nil)
         #expect(rejected("scroll 0 0 0 2147483648") != nil)
+        #expect(rejected("click 3 5 x02") != nil)
+        #expect(rejected("task activate 1234567890123456789") != nil)
         #expect(cmd("move 2.5 3.5") == .move(x: 2, y: 4))
+        #expect(cmd("move ３２ ١.٥") == .move(x: 32, y: 2))
+        #expect(cmd("type #７ \"３２\"") == .typeElement(n: 7, text: "３２"))
+        for glyph in ["²", "Ⅲ", "㉑", "①", "2️⃣"] {
+            #expect(cmd("wait \(glyph)") == nil)
+            #expect(cmd("click 1 2 x\(glyph)") == nil)
+            #expect(cmd("point #\(glyph)") == nil)
+            #expect(cmd("box 1 1 \(glyph) 5") == nil)
+        }
+        #expect(cmd("type中文") == nil)
+    }
+
+    @Test func quotedTextClosesBeforeItCanAct() {
+        for prefix in ["type", "open", "task add", "done", "say", "type #7", "point 1 2", "point #7"] {
+            for tail in ["\"未完", "'it's", "\"end\\\"", "\"end\" after"] {
+                #expect(rejected(prefix + " " + tail) != nil, "\(prefix) \(tail)")
+            }
+        }
+        #expect(cmd(#"type "a\\b\"c\\""#) == .type(text: "a\\b\"c\\"))
+        #expect(cmd("say 'it's fine'") == .say(text: "it's fine"))
+        #expect(cmd("type \"one\ntwo\"") == nil)
+    }
+
+    @Test func syntaxAndLimitsFollowUnicodeScalars() {
+        #expect(cmd("type “O’Reilly”") == .type(text: "O’Reilly"))
+        #expect(cmd("type ‘I’m here’") == .type(text: "I’m here"))
+        #expect(cmd("type #7 \"他说“好”\"") == .typeElement(n: 7, text: "他说“好”"))
+        #expect(cmd("press ’") == .press(keys: ["'"]))
+        #expect(cmd("type \"\u{301}字\"") == .type(text: "\u{301}字"))
+        #expect(cmd("task add \u{301}字") == .taskAdd(text: "\u{301}字"))
+        #expect(cmd("type #7 \"a\\n\u{301}b\"") == .typeElement(n: 7, text: "a\n\u{301}b"))
+        let pair = "e\u{301}"
+        for (verb, limit) in [("type", 2000), ("type #3", 2000), ("open", 200), ("point #2", 120)] {
+            let text = String(repeating: pair, count: limit / 2)
+            #expect(cmd(verb + " \"" + text + "\"") != nil)
+            #expect(rejected(verb + " \"" + text + "\u{301}\"") != nil)
+        }
     }
 
     @Test func basicVerbs() {
@@ -97,6 +135,20 @@ import Testing
         #expect(got.last == .press(keys: ["return"]))
         #expect(p.prose == ["Sure."])
         #expect(p.count == 3)
+    }
+
+    @Test func everySplitOfCRLFYieldsTheSameLines() {
+        let text = "Okay.\r\nsay \"你好 🍳\"\r\nmove 8 9\nwait nope\r\npress tab"
+        for index in text.unicodeScalars.indices {
+            var parser = LineParser()
+            let first = parser.feed(String(text.unicodeScalars[..<index]))
+            let rows = first + parser.feed(String(text.unicodeScalars[index...]))
+            #expect(rows.map(\.index) == [0, 1, 2])
+            #expect(rows.map(\.command) == [.say(text: "你好 🍳"), .move(x: 8, y: 9), nil])
+            #expect(parser.prose == ["Okay."] && parser.buffer == "press tab")
+            #expect(parser.flush().map(\.command) == [.press(keys: ["tab"])])
+            #expect(parser.flush().isEmpty)
+        }
     }
 
     @Test func keys() {

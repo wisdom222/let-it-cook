@@ -57,7 +57,7 @@ ALIASES = {
         "/": "slash",
         "\\": "backslash",
         ";": "semicolon",
-        "'": "quote",
+        "'": "quote ‘ ’",
         "`": "backtick grave",
         "+": "plus",
     }.items()

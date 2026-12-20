@@ -56,6 +56,12 @@ def test_declined_point_line_then_return():
     assert result.status == "stopped" and "denied" in result.summary
 
 
+def test_invalid_guide_coordinates_cannot_start_a_pointer_or_submit():
+    brain, backend, asked = _brain('point ² 5 "Search"\npress return\ndone "x"\n', ["click 30 30"])
+    asyncio.run(brain.run("show me Search"))
+    assert not backend.posted and not asked
+
+
 @pytest.mark.parametrize("after", ["click 640 400", "press tab", 'type "ok"'])
 def test_a_declined_point_line_stops_lines_the_gate_would_allow(after):
     brain, backend, asked = _brain(f'point "the delete field"\n{after}\ndone "x"\n', ['type "delete all my files"'])
