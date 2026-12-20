@@ -143,6 +143,7 @@ def test_stop_words(text):
     "text",
     [
         "stop the timer",
+        "please scott",
         "請停止計時",
         "请取消会议",
         "不要停止",

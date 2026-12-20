@@ -8,6 +8,12 @@
       "Cancel my meeting", "Call", "Click", "Find", "Search", "Salt"
     ]
   },
+  "rapid-en": {
+    "voices": ["Daniel"],
+    "rates": [205],
+    "requests": ["Stop", "Please stop"],
+    "distractors": ["Scott", "Please Scott", "Please start", "Please stop the timer"]
+  },
   "short-zh": {
     "voices": ["Meijia", "Tingting"],
     "rates": [145, 195, 235],

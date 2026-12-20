@@ -18,9 +18,10 @@ from typing import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..decide.structured import number
 from .early import EarlyTranscriber
 from .stt import STT
-from .utterance import clean_transcript
+from .utterance import clean_transcript, is_stop
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -87,6 +88,7 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    on_stop: Callable[[str], None] | None = None
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -101,10 +103,13 @@ class VoicePipeline:
         try:
             async with asyncio.timeout(5.0):
                 answers = await self.decider.decide(questions, text=text)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            names = {q.name for q in questions}
+            if len(answers) != len(names) or {a.name for a in answers if a.kind == "predicate"} != names:
+                raise ValueError
+            probability = min(number(a.probability) for a in answers)
         except Exception:
-            return None, (time.perf_counter() - t0) * 1000
+            probability = None
+        return probability, (time.perf_counter() - t0) * 1000
 
     async def _emit(self, cb, text: str) -> None:
         if cb is None:
@@ -229,8 +234,10 @@ class VoicePipeline:
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
             return
-        fired = self._fired
-        p, dms = (1.0, 0.0) if fired else await self._addressed(text)
+        if self.on_stop and is_stop(text):
+            self.on_stop("voice stop")
+            return
+        p, dms = (1.0, 0.0) if self._fired else await self._addressed(text)
         # p is None only when a configured decider failed or gave no answer:
         # fail closed, so speech nobody judged as addressed never starts a task.
         if p is None:

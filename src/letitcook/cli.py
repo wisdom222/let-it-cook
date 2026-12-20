@@ -792,7 +792,7 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
-                running = asyncio.create_task(_voice_start(args, cfg, decider, brain, out))
+                running = asyncio.create_task(_voice_start(args, cfg, decider, brain, out, stop_input))
                 task_text = await running
             except TranscriptionFailed as exc:
                 out(
@@ -880,7 +880,7 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     return 0 if result.status in ok else 1
 
 
-async def _voice_start(args, cfg: Config, decider, brain, out):
+async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
@@ -905,9 +905,9 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
     def on_intent(text: str) -> None:
-        out(f"voice intent: {text!r}")
-        brain.task_from_partial = True
         if not first.done():
+            brain.task_from_partial = pipe.events[-1].kind == "intent"
+            out(f"voice intent: {text!r}")
             first.set_result(text)
 
     def on_final(text: str) -> None:
@@ -917,9 +917,11 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     pipe = VoicePipeline(
         stt,
         decider,
-        partial_every_s=cfg.partial_every_s,
+        # Only a dry run may start planning before the speaker finishes.
+        partial_every_s=float("inf") if getattr(args, "live", False) else cfg.partial_every_s,
         on_intent=on_intent,
         on_final=on_final,
+        on_stop=on_stop,
         early=early_enabled(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()

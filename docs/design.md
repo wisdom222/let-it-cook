@@ -47,6 +47,8 @@ Private capture reuses the window rectangles from masking to notice a move befor
 
 ## Short speech on a Mac
 
+In the standalone CLI, a dry run can start from a partial transcript. Real input waits for the end of the utterance and a decision about the whole request. The CLI can still transcribe during a pause. A complete stop phrase interrupts the running task locally as soon as it is recognized, including while the planner is silent. Speech recognition can miss words. Esc twice remains available in a live run.
+
 [Local speech](../src/letitcook/audio/local_speech.py) reuses the bundled ONNX Runtime, NumPy and filter bank front end. The optional [SenseVoice Small](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) model by Alibaba (iic, FunAudioLLM) uses the [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). The k2-fsa conversion is pinned to one revision. Both files are checked by SHA-256 during installation. No speech weights ship in the app.
 
 One recognition model is held at a time. A language hint belongs to one utterance. SenseVoice uses 120 ms of boundary padding, literal text decoding and a speech event check. A confident tag or punctuation alone cannot make a request. At least one word fragment must reach a 0.4 posterior. Even after that noise check the recognizer can mishear a command. Long utterances split near a low-energy interval to bound temporary buffers. A rejected part invalidates the whole transcript.

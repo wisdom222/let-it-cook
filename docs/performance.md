@@ -164,6 +164,8 @@ On short clips, “Stop now” scored 18/18 in each setting. “Halt” scored 0
 
 On 600 additional clips, accepting explicit phrases like “Cancel this task” increased stops from 2/200 to 152/200 with automatic detection. Both versions also stopped once on 400 distractors (“Stock now”). The first voices scored 36/40 English and 34/40 Mandarin. With different voices and rates the scores were 76/80 and 6/40. A language hint raised the latter pair to 77/80 and 8/40, with two false stops. Some Mandarin clips lost the last word of “停一下音乐”, so “停一下” alone still does not stop the task.
 
+For the standalone CLI, a local test supplied 30 ms chunks of synthesized speech plus 600 ms of silence through the voice activity detector. Daniel, Samantha, Tingting and Meijia spoke at 165 and 205 words per minute with automatic SenseVoice recognition. The stop callback fired on 30 of 32 English and 32 of 32 Mandarin requests. None of the 96 comparison phrases triggered it. Both misses were Daniel at 205. “Stop” produced no transcript and “Please stop” became “please scott”, which the offline check treated as a request. No planner or real input ran during this test.
+
 ## From speech to completion
 
 Run `make bench RUNS=8 SEED=23`. For the baseline, run `python scripts/bench_speed.py --label upstream --runs 8 --seed 23` from that revision with its `src` on `PYTHONPATH`. Both runs use the same recorded speech fixtures, voice endpoint detector, simulated Mac application, 300 ms transcription delay, 1,200 ms planner first-token delay, 400 ms safety decision and 15% jitter. The simulation exercises the actual session, planner dispatch, safety checks and acknowledgements. It cannot measure live speech recognition quality, cloud model accuracy or real app responsiveness.
