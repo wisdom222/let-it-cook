@@ -47,7 +47,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
-from ..tasks.routines import Recording
+from ..tasks.routines import SEARCH_TITLE, Recording, Routine
 from ..elements import ElementStore
 from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
@@ -397,6 +397,7 @@ class Session:
         self.memory = ""
         self.user_tasks = _TaskFlags(self.tasks)  # started by the user in the app
         self.routines = {}  # supplied by this client only, never read from another session
+        self.query_review = None
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (target, (clock, dx, dy)) after a visible direct scroll
         self.telemetry = None  # also set by the bench for planner runs
@@ -528,6 +529,7 @@ class Session:
             ptt_disabled=self.cfg.ptt_disabled,
             audio_cancel=True,
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"routine_query": True} if self.query_templates else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -680,7 +682,7 @@ class Session:
             target = self.target_app
             table = await self.synced_table() if target else None
             layout = self.table_layout(table)
-            intent = instant.named(text, table) if target else None
+            intent = instant.named(text, table, short=self.query_templates) if target else None
             if self.guard_tripped() or self.stopping or (target and not intent):
                 raise instant.InstantError("Check the search field and button.")
             editable = self.owner and target and self.capture_mode == "app" and "search.edit" in self.capabilities
@@ -688,8 +690,8 @@ class Session:
             reply = await self._confirmation(f"Search for “{term}”", **options)
             if editable and isinstance(reply, str):
                 # An edit declines the first prompt. Review the new literal under a fresh ID.
-                term, text = instant.spoken_search(text, correction=reply)
-                intent = instant.named(text, table)
+                term, text = instant.spoken_search(text, correction=reply, short=self.query_templates)
+                intent = instant.named(text, table, short=self.query_templates)
                 reply = intent and await self.confirm(f"Search for “{term}”")
             if reply is not True:
                 raise instant.InstantError("Search canceled.")
@@ -793,7 +795,7 @@ class Session:
             if self.guard_tripped():
                 return
             check = self.confirmations and self.mode in ("background", "drive")
-            if check and (search := instant.spoken_search(text)):
+            if check and (search := instant.spoken_search(text, short=self.query_templates)):
                 text, intent = await self.review_search(*search)
                 if intent:
                     # Keep the reviewed table bound through dispatch. Never
@@ -927,6 +929,8 @@ class Session:
                 self.break_continuity()
                 self.job = asyncio.create_task(self.read_answer(text, selected=quote_text))
             case "input.text.append":
+                if self.query_review or "search_term" in d:
+                    return self.run_query(d)
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
@@ -997,9 +1001,17 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
+                self.query_review = None
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
-                self.routines = routines.catalog(d)
+                plans = routines.catalog(d)
+                if any(p.request == SEARCH_TITLE for p in plans.values()):
+                    if not self.query_templates or len(plans) != 1:
+                        raise ValueError("invalid search review")
+                    self.query_review = plans, self.clock.now() + 30, self.instant_target()
+                    self.routines.clear()
+                else:
+                    self.routines = plans
             case "memory.set":
                 previous = self.memory
                 if "text" in d:
@@ -1137,6 +1149,16 @@ class Session:
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
+
+    @property
+    def query_templates(self):
+        return (
+            self.owner
+            and self.private_capture
+            and self.live is None
+            and self._opening is None
+            and {"routines", "routines.query"} <= self.capabilities
+        )
 
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
@@ -1369,6 +1391,37 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
+    def run_query(self, data):
+        """Consume the single pending review even on refusal. Never hand it to the planner."""
+        review, self.query_review = self.query_review, None
+        self.routines.clear()
+        self.idle()
+        self.validate_mode(self.mode)
+        if not review or set(data) != {"text", "routine_only", "search_term"}:
+            raise ValueError("unexpected search term")
+        plans, until, target = review
+        term = data["search_term"]
+        if not (
+            self.query_templates
+            and data["routine_only"] is True
+            and self.mode != "guide"
+            and self.clock.now() < until
+            and (routine := routines.match(plans, data["text"], exact=True))
+            and routine.target == self.target_app
+            and instant.safe_query(term)
+        ):
+            raise instant.InstantError("Review the search term again.")
+        # A changed control is a failed attempt in History, invalidating the old evidence.
+        table = self.current_table(pending=True)
+        label = routine.steps[0].label
+        pair = table and instant.named_controls(table, label, ("field", "button"), "")
+        if pair and Routine.from_controls(self.target_app, table, pair) != routine:
+            pair = None
+        intent = instant.Intent(
+            "element", text=term, table=table.table if pair else "", controls=pair or (), control_label=label
+        )
+        return self.start_instant(SEARCH_TITLE, intent, target=target)
+
     async def start(
         self,
         text,
@@ -1388,6 +1441,8 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
+        if text == SEARCH_TITLE:
+            raise ValueError("enter a new term in History")
         mode = mode or self.mode
         self.validate_mode(mode)
         last, self.last_scroll = self.last_scroll, None
@@ -1430,7 +1485,7 @@ class Session:
                 intent = instant.label_request(text)
                 if not intent and mode != "guide":
                     # Match a candidate without blocking the socket that delivers its AX update.
-                    intent = instant.named(text, self.current_table(pending=True))
+                    intent = instant.named(text, self.current_table(pending=True), short=self.query_templates)
             if intent is not None:
                 target = None
                 if spoken_id is not None and intent.gesture and "point.window" in self.capabilities:
@@ -1478,8 +1533,17 @@ class Session:
             self.mode = previous
             raise
         t = self._begin_task(routine.request if routine_only else text, user and not routine_only, key)
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
-            b.recording = Recording(t.title, self.target_app)
+        if (
+            not routine
+            and user
+            and key is None
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+        ):
+            legacy = "routines.query" not in self.capabilities
+            if legacy or (self.query_templates and not b.cfg.dry_run):
+                b.recording = Recording(t.title, self.target_app, word_steps=legacy)
         if point and user and not routine:
             target = self.instant_target(point)
 
@@ -1599,6 +1663,8 @@ class Session:
             self.unverified.add(t.id)
         elif isinstance(exc, instant.InstantError):
             code, message, status = "instant", str(exc), "stopped"
+        elif t.title == SEARCH_TITLE:
+            code, message, status = "task", "Search interrupted. Check the app.", "error"
         else:
             code, message, status = "task", f"Task failed: {error_text(exc)}"[:300], "error"
         self.stopped.add(t.id)
@@ -1777,7 +1843,8 @@ class Session:
     def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None, target=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
         self.mode = mode or self.mode
-        t = self._begin_task(text, user, instant=intent.kind)
+        learn = len(intent.controls) == 2 and user and self.mode in ("background", "drive") and self.query_templates
+        t = self._begin_task(SEARCH_TITLE if learn else text, user, instant=intent.kind)
         self.break_continuity()
         if not intent.gesture and (intent.kind != "read" or intent.text):
             point = None
@@ -1800,11 +1867,14 @@ class Session:
         client acknowledgements as a model's lines; no model is called."""
         b = None
         status = "stopped"
+        candidate = None
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
                 b = self.brain(decider=decider, model=NoModel())
                 b.executor.instant = intent
+                if t.title == SEARCH_TITLE:
+                    b.telemetry = None
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1830,7 +1900,8 @@ class Session:
                         not table
                         or table is not bound
                         or frame.layout != layout
-                        or instant.named(t.title, table) != intent
+                        or table.table != intent.table
+                        or intent.resolve(table) != intent.controls
                     ):
                         raise instant.InstantError("The target changed. Please point or ask again.")
                     b.executor.bound_table = table
@@ -1856,14 +1927,14 @@ class Session:
                     # on a new table that shows exactly the acknowledged value.
                     current = table if b.cfg.dry_run else await self.after_typing(b, table, frame)
                     expected = "" if b.cfg.dry_run else intent.text
-                    same = instant.named(t.title, current, typed=expected)
-                    ref = same and table.search_ref(intent.controls, current, same.controls)
+                    same = intent.resolve(current, typed=expected)
+                    ref = same and table.search_ref(intent.controls, current, same)
                     if not ref or not self.frame_ready(frame) or b._stopping():
                         raise instant.InstantError("Search was not submitted. Check the field and try again.")
                     b.executor.bound_table = current
                     if not b.cfg.dry_run:
                         b.executor.search = ref
-                    lines.append(f"press #{same.controls[1]}")
+                    lines.append(f"press #{same[1]}")
                     await b.raw(lines[-1:])
                     if not b.cfg.dry_run and not b._stopping() and b._last_mutating_cmd.verb == "el_press":
                         summary = await verify_search(b, table)
@@ -1880,11 +1951,19 @@ class Session:
                 why = "stopped"
                 if failed:
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                why = self.INSTANT_ERRORS.get(why.split(":")[0], "check the app" if t.title == SEARCH_TITLE else why)
                 message = delivery_warning(b) or f"“{t.title[:80]}” did not run: {why}"[:300]
                 await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
+                if (
+                    summary
+                    and t.id in self.user_tasks
+                    and t.title == SEARCH_TITLE
+                    and self.query_templates
+                    and instant.safe_query(intent.text)
+                ):
+                    candidate = Routine.from_controls(self.target_app, table, intent.controls)
                 if cmd and cmd.verb == "scroll" and t.id in self.user_tasks and target == self.instant_target():
                     app = self.state.get("frontmost_app")
                     if self.mode != "drive" or (app and (not self.target_app or app == self.target_app)):
@@ -1897,7 +1976,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
-        await self._finish_task(t)
+        await self._finish_task(t, candidate)
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
@@ -1925,6 +2004,7 @@ class Session:
             await self.emit("live.state", on=on, provider=redact(provider) if provider else None, **data)
 
     async def live_start(self, provider=None, speak=False, *, background=False, request_id=None):
+        self.query_review = None
         if self.live is not None or self._opening or self.guard_tripped():
             return
         cfg = self.cfg
@@ -2146,6 +2226,7 @@ class Session:
         return self.job
 
     async def stop(self, notify=True):
+        self.query_review = None
         self.break_continuity()
         self.stopping = True
         try:

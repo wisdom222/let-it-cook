@@ -38,7 +38,11 @@ Use the numeric `task_id` as an opaque handle. IDs fit in a JSON safe integer. T
 
 ## Reviewed workflows
 
-A client negotiates `routines` during session creation. A successful user-started planner task in Private mode may return a `routine` in its final `task.updated`. The app accepts 2–12 semantic steps with role and label, including a one-based word reference for a search term. It discards candidates that require replanning. For a single-term search, `search for Maple.` uses word 3 and `搜索天气。` or `搜尋 天氣` uses word 2. The search prefix is separate from the term even without a space. The terminal period or exclamation mark is excluded. Replacing a term changes only the confirmed request. A stored step never carries a separate text payload.
+A client negotiates `routines` during session creation. A successful user-started task in Private mode may return a `routine` in its final `task.updated`. The app accepts 2–12 semantic steps with role and label and discards candidates that require replanning. Legacy plans use one-based word references. For example, `search for Maple.` uses word 3 and `搜索天气。` uses word 2.
+
+An authenticated Private client may also advertise `routines.query`. Only use this extension if `session.created` returns `routine_query`. A verified direct search in Background or Drive uses `Search (term hidden)` for both title and request. Step one is `type` on an AXSearchField or AXTextField with `parameter` set to `query`. Step two is `press` on an AXButton. Both labels must match exactly and be `Search`, `搜索` or `搜尋`. No value, word index or command goes in the template.
+
+Register one such plan under a fresh name. Within 30 seconds send exactly `text` containing `run <name>`, `routine_only` set to true and a new `search_term` in the next `input.text.append`. Stop, Live, replacement or an invalid attempt clears the review. Replays return model origin and supply no new evidence. The generic title cannot start a task.
 
 `routines.set` replaces the session's catalog without starting a task. After review the app sends a single plan and an exact `input.text.append` with `routine_only`. The service consumes the authorization before acting. A missing plan, changed control, refusal or uncertain acknowledgement stops the attempt. Normal safety and client checks still apply. The Mac's reviewed action never hands an unresolved step to a model.
 

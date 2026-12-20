@@ -54,7 +54,8 @@ struct TaskRecord: Identifiable, Codable, Equatable {
         }
     }
     static let privateTitle = "Private request"
-    var canReplay: Bool { title != Self.privateTitle && !title.isEmpty }
+    var visible: Bool { title != Self.privateTitle && !title.isEmpty }
+    var canReplay: Bool { visible && title != RoutinePlan.searchTitle }
 
     /// A later status update cannot undo an earlier decision to hide this run.
     mutating func setDetails(_ name: String, _ details: [String]?) {
@@ -91,13 +92,12 @@ enum TaskBook {
         if !tasks[i].landed { tasks[i].routine = nil }
         if t.state == "active" || t.state == "queued" { tasks[i].ended = nil }
         if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
-        let visible = tasks[i].canReplay
+        let visible = tasks[i].visible
         tasks = retainingHistory(tasks, session: session)
         return visible
     }
 
-    /// The only variable we infer is one search term. The model cannot add
-    /// placeholders. The UI and service validate the replacement independently.
+    /// Older History records used a word number in the original request.
     struct Search {
         let prefix: String
         let term: String
@@ -116,11 +116,7 @@ enum TaskBook {
         }
 
         func fits(_ plan: RoutinePlan) -> Bool {
-            guard plan.steps.count == 2 else { return false }
-            let field = plan.steps[0], button = plan.steps[1]
-            return field.action == "type" && field.word == word && (field.role == "AXSearchField" || field.role == "AXTextField")
-                && button.action == "press" && button.role == "AXButton" && button.word == nil
-                && field.label == button.label && ["Search", "搜索", "搜尋"].contains(field.label ?? "")
+            plan.searchControls && plan.steps[0].word == word && !plan.needsQuery
         }
 
         func replacing(_ term: String, in plan: RoutinePlan) -> RoutinePlan? {
@@ -158,7 +154,8 @@ enum TaskBook {
     /// Only consecutive, independently completed runs with the same controls
     /// are evidence. A later failure or changed sequence breaks the streak.
     private static func streak(for task: TaskRecord, in tasks: [TaskRecord], now: Date) -> Evidence {
-        guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run else { return Evidence() }
+        guard let plan = task.routine, task.landed, task.title == plan.request, let run = task.run,
+              !plan.needsQuery || plan.queryTemplate else { return Evidence() }
         let query = Search(task.title).flatMap { $0.fits(plan) ? $0 : nil }
         var runs = Set<String>(), result = Evidence(), found = false
         for candidate in tasks {
@@ -210,19 +207,32 @@ enum TaskBook {
         let plan: RoutinePlan
         let mode: InputMode
         let session: String
+        var query: String?
+        var sources: Set<String>?
+        var until = ContinuousClock.now.advanced(by: .seconds(60))
 
         func valid(_ task: TaskRecord, in tasks: [TaskRecord], mode: InputMode, session: String?, now: Date = Date()) -> Bool {
-            guard self.mode == mode, self.session == session, mode == .dryRun || mode.rawValue == task.mode,
+            guard .now < until, self.mode == mode, self.session == session, mode == .dryRun || mode.rawValue == task.mode,
                   let original = task.routine else { return false }
             let fresh = evidence(for: task, in: tasks, now: now)
-            if plan == original { return fresh.count >= 2 }
+            guard fresh.count >= 2, sources == nil || sources == fresh.ids else { return false }
+            if original.needsQuery {
+                return original == plan && plan.queryTemplate && sources != nil && RoutinePlan.validQuery(query)
+            }
+            guard query == nil else { return false }
+            if plan == original { return true }
             guard let term = Search(plan.request)?.term else { return false }
-            return fresh.count >= 2 && fresh.search?.replacing(term, in: original) == plan
+            return fresh.search?.replacing(term, in: original) == plan
         }
     }
 
-    static func stepText(_ step: RoutineStep, in request: String, includeValue: Bool = true) -> String? {
+    static func stepText(_ step: RoutineStep, in request: String, includeValue: Bool = true, query: String? = nil) -> String? {
         guard let label = step.label, !label.isEmpty, step.role?.hasPrefix("AX") == true else { return nil }
+        if step.parameter != nil {
+            guard step.parameter == "query", step.action == "type", step.word == nil, request == RoutinePlan.searchTitle else { return nil }
+            if includeValue, let query { return "Type “\(query)” in “\(label)”" }
+            return "Type in “\(label)”"
+        }
         switch step.action {
         case "press", "focus": return step.word == nil ? "\(step.action.capitalized) “\(label)”" : nil
         case "type":
@@ -244,6 +254,7 @@ enum TaskBook {
         guard t.startedByUser, t.runState == "done", mode == .background || mode == .drive,
               !MemoryStore.isPrivate(t.title),
               let plan = t.routine, plan.target == target, plan.request == t.title,
+              !plan.needsQuery || (t.outcome == "completed" && plan.queryTemplate),
               (2...12).contains(plan.steps.count),
               plan.steps.allSatisfy({ stepText($0, in: plan.request) != nil && !MemoryStore.isPrivate($0.label ?? "") }) else { return nil }
         return plan
@@ -1593,7 +1604,8 @@ final class AppState: ObservableObject {
         if visible, suggestRoutines, forcedMode == nil, session?.supportsRoutines == true,
            let i = tasks.firstIndex(where: { $0.run == TaskBook.run(session: brainSession, task: t.task_id) }) {
             if t.startedByUser || t.state == "stopped" { tasks[i].routineTarget = sharedApp }
-            if let plan = TaskBook.reviewedPlan(t, target: sharedApp, mode: effectiveMode) { tasks[i].routine = plan }
+            if let plan = TaskBook.reviewedPlan(t, target: sharedApp, mode: effectiveMode),
+               !plan.needsQuery || session?.supportsQuery == true { tasks[i].routine = plan }
         }
         // Task ids restart with each brain session; this set is cleared on connect.
         if visible, MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),

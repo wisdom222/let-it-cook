@@ -331,10 +331,12 @@ class WireSink(Executor):
             return ExecResult(cmd, error=error)
         if cmd.verb in MUTATING:
             acked = s.clock.now()
-            s.acted.append((acked, cmd.verb, cmd.raw))
+            # A bound field can contain a private search. Keep just its timing and action.
+            line = cmd.verb if bound and cmd.verb == "el_type" else cmd.raw
+            s.acted.append((acked, cmd.verb, line))
             s.action_times.append(
                 dict(
-                    line=cmd.raw,
+                    line=line,
                     frame_t=frame.t,
                     decided_t=decided,
                     posted_t=client_to_session(reply.get("at"), s.ring.newest()),

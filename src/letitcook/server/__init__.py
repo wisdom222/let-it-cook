@@ -14,6 +14,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from ..config import _is_loopback
+from ..instant import InstantError
 from ..providers import provider_lifetime
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
@@ -124,6 +125,8 @@ class Hub:
                     await s.emit("error", code="dry_run_only", message=str(exc))
                 except MissingKey as exc:
                     await s.emit("error", code="missing_key", message=str(exc))
+                except InstantError as exc:
+                    await s.emit("error", code="instant", message=str(exc))
                 except (
                     ValueError,
                     TypeError,

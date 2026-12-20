@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "point.window", "point.read"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "point.window", "point.read"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -229,23 +229,27 @@
         "text": {"type": "string"},
         "pointer": {"$ref": "#/$defs/ClientState/properties/pointer"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
+        "search_term": {"type": "string", "minLength": 2, "maxLength": 40, "description": "One reviewed search literal. Only valid with routine_only and a query template."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
+      "if": {"required": ["search_term"]},
+      "then": {"required": ["routine_only"], "properties": {"routine_only": {"const": true}}, "maxProperties": 3},
+      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "run example", "routine_only": true, "search_term": "Swift UI"}]
     },
     "RoutineStep": {
-      "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
+      "description": "Resolve a role and label in the live table. A type step uses a reviewed query or a one-based word in a legacy request. A plan step hands off to the normal planner.",
       "type": "object", "required": ["action"], "additionalProperties": false,
       "properties": {
         "action": {"enum": ["press", "focus", "type", "plan"]},
         "role": {"type": "string", "minLength": 1, "maxLength": 64},
         "label": {"type": "string", "minLength": 1, "maxLength": 200},
-        "word": {"type": "integer", "minimum": 1, "maximum": 512}
+        "word": {"type": "integer", "minimum": 1, "maximum": 512},
+        "parameter": {"const": "query"}
       },
       "oneOf": [
         {"properties": {"action": {"const": "plan"}}, "maxProperties": 1},
         {"properties": {"action": {"enum": ["press", "focus", "plan"]}}, "required": ["role", "label"], "maxProperties": 3},
-        {"properties": {"action": {"const": "type"}}, "required": ["role", "label", "word"]}
+        {"properties": {"action": {"const": "type"}}, "required": ["role", "label"], "oneOf": [{"required": ["word"]}, {"required": ["parameter"]}]}
       ]
     },
     "RoutinePlan": {
@@ -479,6 +483,7 @@
           }
         },
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
+        "routine_query": {"type": "boolean", "description": "Supports one-time search terms for verified Private app routines."},
         "voice_local": {"type": "boolean", "description": "Speech recognition runs on this Mac. Live is refused."},
         "audio_cancel": {"type": "boolean", "description": "The service accepts input.audio.cancel to discard an unsubmitted recording."},
         "ptt_disabled": {"type": "boolean", "description": "Push to talk is off. Do not open the microphone for a push-to-talk request."},

@@ -234,6 +234,7 @@ private struct RoutineReview: View {
 
     private var ready: Bool {
         state.suggestRoutines && state.status == .connected && state.session?.supportsRoutines == true && state.sharedApp == original.target
+            && (!original.needsQuery || (!state.sharesOwnWindows && state.session?.supportsQuery == true))
             && state.session?.config.mode == state.mode && state.current == nil && state.disclosureAccepted
             && !state.live && !state.listening && (state.mode.rawValue == task.mode || state.mode == .dryRun)
     }
@@ -241,7 +242,8 @@ private struct RoutineReview: View {
     var body: some View {
         let evidence = TaskBook.evidence(for: task, in: state.tasks)
         let action = state.mode == .dryRun ? "Try in Dry-run" : "Run these steps"
-        let plan = edited == nil ? original : evidence.search?.replacing(edited ?? "", in: original)
+        let query = original.needsQuery && RoutinePlan.validQuery(edited) ? edited : nil
+        let plan = original.needsQuery || edited == nil ? original : evidence.search?.replacing(edited ?? "", in: original)
         if evidence.count >= 2 {
             VStack(alignment: .leading, spacing: 7) {
                 DisclosureGroup {
@@ -274,31 +276,48 @@ private struct RoutineReview: View {
                     Label("Learned from \(evidence.count) runs in \(original.target)", systemImage: "repeat")
                         .font(T.headline).foregroundStyle(P.ink)
                 }.font(T.callout)
-                if let search = evidence.search {
+                if original.needsQuery || evidence.search != nil {
                     LabeledContent("Search term") {
-                        TextField("Search term", text: Binding(get: { edited ?? search.term }, set: { edited = $0 }))
+                        TextField("Search term", text: Binding(get: { edited ?? evidence.search?.term ?? "" }, set: { edited = $0 }))
                             .textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel("Search term for this run")
+                            .disableAutocorrection(true)
+                            .disabled(original.needsQuery && !ready)
+                    }
+                    if original.needsQuery, ready {
+                        Text(query == nil
+                             ? "Use 2–40 characters with at least two English or Chinese letters, single spaces and up to three digits. Leave out private details."
+                             : "History saves the steps without this term.")
+                            .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
                 if let plan {
                     ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
-                        Text("\(index + 1). \(TaskBook.stepText(step, in: plan.request) ?? "Unknown step")")
+                        Text("\(index + 1). \(TaskBook.stepText(step, in: plan.request, query: query) ?? "Unknown step")")
                             .font(T.body).foregroundStyle(P.ink2)
                     }
                     if ready, let session = state.brainSession {
-                        Button(action + "…") { confirming = .init(plan: plan, mode: state.mode, session: session) }
-                            .confirmationDialog("Run “\(plan.request)” in \(plan.target)?",
+                        Button(action + "…") {
+                            confirming = .init(plan: plan, mode: state.mode, session: session, query: query, sources: evidence.ids)
+                        }
+                            .disabled(original.needsQuery && query == nil)
+                            .confirmationDialog(query.map { "Search for “\($0)” in \(plan.target)?" } ?? "Run “\(plan.request)” in \(plan.target)?",
                                                 isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                                                 titleVisibility: .visible, presenting: confirming) { approved in
                                 Button(action) {
-                                    guard ready, approved.plan == plan,
-                                          approved.valid(task, in: state.tasks, mode: state.mode, session: state.brainSession) else { return }
-                                    state.session?.runReviewed(approved.plan)
+                                    defer { edited = nil }
+                                    guard ready, approved.plan == plan, approved.query == query,
+                                          approved.valid(task, in: state.tasks, mode: state.mode, session: state.brainSession) else {
+                                        state.showProblem("This review expired or the matching runs changed. Review the steps again.")
+                                        return
+                                    }
+                                    state.session?.runReviewed(approved.plan, query: approved.query)
                                 }
-                                Button("Cancel", role: .cancel) {}
+                                Button("Cancel", role: .cancel) { edited = nil }
                             } message: { _ in
                                 Text("The run stops if a control changes. Each step goes through the safety checks.")
                             }
+                    } else if original.needsQuery && state.sharesOwnWindows {
+                        Text("Stop sharing Let it Cook windows before entering a search term.").font(T.callout)
                     } else {
                         Text("Connect to \(plan.target) in Private mode using \(task.mode.capitalized) or Dry-run to repeat these steps.").font(T.callout)
                     }
@@ -308,6 +327,9 @@ private struct RoutineReview: View {
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.canopySoft))
+            .onChange(of: state.brainSession) { _, _ in edited = nil; confirming = nil }
+            .onChange(of: ready) { _, _ in edited = nil; confirming = nil }
+            .onDisappear { edited = nil; confirming = nil }
         }
     }
 }

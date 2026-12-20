@@ -89,6 +89,52 @@ func drainCallbacks() async {
         return Envelope(type: EventType.sessionCreated, ts: 0, data: .object(data))
     }
 
+    @MainActor @Test(arguments: ["ok", "off", "screen", "old", "external", "target", "missing", "invalid", "shape", "guide", "own", "live", "opening"])
+    func onlyOneMessageCarriesTheReviewedSearchTerm(_ scenario: String) async throws {
+        // Concurrent executor tests share the app's input guard. Wait for its grace period.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while InjectedInput.shared.posting && .now < deadline { try await Task.sleep(for: .milliseconds(40)) }
+        try #require(BuddyModel.liveInjectedReason() == nil)
+        var cfg = SessionConfig()
+        cfg.mode = scenario == "guide" ? .guide : .dryRun
+        cfg.captureEnabled = false
+        cfg.inputTap = false
+        cfg.captureMode = scenario == "screen" ? .screen : .app
+        cfg.targetApp = "FixtureApp"
+        cfg.suggestRoutines = scenario != "off"
+        cfg.capture.includeOwnWindows = scenario == "own"
+        cfg.ownerToken = scenario == "external" ? nil : Self.token
+        let s = ClientSession(config: cfg)
+        defer { s.close() }
+        s.expectedBrainProof = "synthetic"
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: [
+            "session": "s", "routines": true, "routine_query": .bool(scenario != "old"), "owner_proof": "synthetic"
+        ]))
+        #expect(s.capabilities.contains("routines.query") == !["off", "screen", "external", "own"].contains(scenario))
+        if scenario == "live" { s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true])) }
+        if scenario == "opening" { s.startLive() }
+        let data = """
+        {"request":"Search (term hidden)","target":"FixtureApp","steps":[
+        {"action":"type","label":"Search","role":"AXSearchField","parameter":"query"},
+        {"action":"press","label":"Search","role":"AXButton"}]}
+        """
+        var plan = try JSONDecoder().decode(RoutinePlan.self, from: Data(data.utf8))
+        if scenario == "target" { plan.target = "Other" }
+        if scenario == "shape" { plan.steps[1].label = "Submit" }
+        let term = scenario == "invalid" ? "OTP 12" : "M4 Mac mini"
+        var sent = [Envelope]()
+        s.connection.sentTap = { sent.append($0) }
+        s.runReviewed(plan, query: scenario == "missing" ? nil : term)
+        guard scenario == "ok" else { #expect(sent.isEmpty); return }
+        #expect(sent.map(\.type) == [EventType.routinesSet, EventType.inputTextAppend, EventType.routinesSet])
+        guard sent.count == 3 else { return }
+        #expect(try !sent[0].encoded().contains(term))
+        #expect(sent[2].data == ["routines": []])
+        let input = try JSONDecoder().decode(InputTextAppend.self, from: JSONEncoder().encode(sent[1].data))
+        #expect(input.routine_only == true && input.search_term == term && !input.text.contains(term))
+        #expect(try sent[0].encoded().contains(String(input.text.dropFirst(4))))
+    }
+
     @MainActor @Test func encodingFailureCannotStartLiveOrConsumeTheAudioRetry() throws {
         let (s, sent) = session(owner: true, retry: { _ in nil })
         defer { s.close() }

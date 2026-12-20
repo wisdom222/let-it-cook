@@ -13,6 +13,7 @@ from ..redact import redact, retainable
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
 MAX_STEPS = 40
+SEARCH_TITLE = "Search (term hidden)"
 _QUERY = re.compile(r"((?ai:search for )|搜索 ?|搜尋 ?)([a-zA-Z]{2,40}|[一-鿿]{2,40})[.。!！]?")
 
 
@@ -71,6 +72,8 @@ class Step:
         result: dict[str, Any] = dict(action=self.action, role=self.role, label=self.label)
         if self.word is not None:
             result["word"] = self.word
+        elif self.action == "type":
+            result["parameter"] = "query"
         return result
 
     @classmethod
@@ -97,7 +100,7 @@ class Step:
 
     def resolve(self, table: ElementTable, request: str) -> Command | None:
         """Rebuild an element command for exactly one enabled target in this frame."""
-        if self.action == "plan" or table.truncated:
+        if self.action == "plan" or request == SEARCH_TITLE or table.truncated:
             return None
         matches = [
             (n, el)
@@ -125,6 +128,18 @@ class Routine:
     target: str
     steps: tuple[Step, ...]
 
+    @classmethod
+    def template(cls, target, role, label):
+        if role not in ("AXSearchField", "AXTextField") or label not in ("Search", "搜索", "搜尋"):
+            return None
+        return cls(SEARCH_TITLE, target, (Step("type", role, label), Step("press", "AXButton", label)))
+
+    @classmethod
+    def from_controls(cls, target, table, controls):
+        field, button = (table.get(n) for n in controls)
+        if element_name(field) == element_name(button):
+            return cls.template(target, field["role"], element_name(field))
+
     @property
     def search(self) -> bool:
         if len(self.steps) != 2:
@@ -146,7 +161,16 @@ class Routine:
         if not isinstance(data, dict) or set(data) != {"request", "target", "steps"}:
             raise ValueError("invalid routine")
         request, target, steps = data["request"], data["target"], data["steps"]
-        if not _valid_goal(request, target) or not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+            raise ValueError("invalid routine")
+        if request == SEARCH_TITLE:
+            first = steps[0]
+            if isinstance(first, dict) and _public_line(target, 256):
+                plan = cls.template(target, first.get("role"), first.get("label"))
+                if plan and data == plan.payload():
+                    return plan
+            raise ValueError("invalid search template")
+        if not _valid_goal(request, target):
             raise ValueError("invalid routine")
         return cls(request, target, tuple(Step.read(step, request) for step in steps))
 
@@ -157,6 +181,7 @@ class Recording:
     target: str
     steps: list[Step] = field(default_factory=list)
     eligible: bool = True
+    word_steps: bool = True  # older clients only. A planner's "done" cannot verify a search.
 
     def acknowledge(self, cmd: Command, hit: dict | None = None) -> None:
         if not self.eligible or cmd.verb not in MUTATING:
@@ -174,7 +199,7 @@ class Recording:
         if cmd.verb == "el_type":
             # Refer to a word the user supplied. Never copy the model's typed text.
             try:
-                if not el or not _search_field(el):
+                if not self.word_steps or not el or not _search_field(el):
                     self.eligible = False
                     return
                 query = _QUERY.fullmatch(self.request)

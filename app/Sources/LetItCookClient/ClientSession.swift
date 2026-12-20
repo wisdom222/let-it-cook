@@ -307,7 +307,10 @@ public final class ClientSession {
         if config.ownerToken != nil, config.localRetry != nil { c.append(EventType.speechLocal) }
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
         if config.ownerToken != nil, events.memoryReview != nil { c.append(EventType.memoryReview) }
-        if config.suggestRoutines, config.isPrivate, config.ownerToken != nil { c.append("routines") }
+        if config.suggestRoutines, config.isPrivate, config.ownerToken?.isEmpty == false {
+            c.append("routines")
+            if !config.capture.includeOwnWindows { c.append("routines.query") }
+        }
         if overlay != nil {
             if config.isPrivate, config.ownerToken != nil, !config.capture.includeOwnWindows { c.append("search.edit") }
             c.append("draw")
@@ -475,6 +478,7 @@ public final class ClientSession {
         }
         brainVerified = true
         supportsRoutines = c.routines == true && capabilities.contains("routines")
+        supportsQuery = supportsRoutines && c.routine_query == true && capabilities.contains("routines.query")
         canCancelAudio = c.audio_cancel == true
         if config.captureEnabled {
             startCapture()
@@ -878,11 +882,16 @@ public final class ClientSession {
     }
 
     public private(set) var supportsRoutines = false
+    public private(set) var supportsQuery = false
 
     // Share only the plan just reviewed. A one-time name prevents a stale
     // registration from running if the new plan fails validation.
-    public func runReviewed(_ plan: RoutinePlan) {
-        guard supportsRoutines, brainVerified, !busy, !planning, !stopped, BuddyModel.liveInjectedReason() == nil,
+    public func runReviewed(_ plan: RoutinePlan, query: String? = nil) {
+        guard plan.needsQuery ? supportsQuery && plan.queryTemplate && RoutinePlan.validQuery(query) : query == nil else {
+            overlay?.model.showError("Review the search term again")
+            return
+        }
+        guard supportsRoutines, brainVerified, !busy, !planning, !stopped, live == nil, liveRequest == nil, BuddyModel.liveInjectedReason() == nil,
               config.isPrivate, config.targetApp == plan.target, config.mode != .guide else {
             overlay?.model.showError("Reconnect to the shared app first")
             return
@@ -890,6 +899,7 @@ public final class ClientSession {
         let entry = NamedRoutine(name: UUID().uuidString, plan: plan)
         var input = InputTextAppend(text: "run " + entry.name)
         input.routine_only = true
+        input.search_term = query
         cancelFirstText()
         send(EventType.routinesSet, ["routines": [entry]])
         send(EventType.inputTextAppend, input)

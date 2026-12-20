@@ -169,6 +169,108 @@ private func step(_ id: String, _ line: String) -> Step {
                           mode: mode, routine: plan, routineTarget: target)
     }
 
+    func template(_ id: String, label: String = "Search") throws -> TaskRecord {
+        var t = try task(id)
+        t.title = "Search (term hidden)"
+        t.routine?.request = t.title
+        t.routine?.steps[0].word = nil
+        t.routine?.steps[0].parameter = "query"
+        t.routine?.steps[0].label = label
+        t.routine?.steps[1].label = label
+        return t
+    }
+
+    @Test func aTemplateNeverBecomesAMemoryOrAReplayableTitle() throws {
+        let a = try template("a")
+        var event = TaskUpdated(taskID: "1", state: "active", title: a.title, origin: "user")
+        var rows: [TaskRecord] = []
+        #expect(TaskBook.update(event, session: "s", mode: "drive", in: &rows))
+        #expect(!MemoryPolicy.remembers(event, memoryOn: true, firstRun: false))
+        #expect(!rows[0].canReplay)
+        event.state = "done"
+        event.routine = a.routine
+        func accepted() -> Bool {
+            TaskBook.reviewedPlan(event, target: "FixtureApp", mode: .drive) != nil
+        }
+        #expect(!accepted())
+        event.outcome = "completed"
+        #expect(accepted())
+        event.origin = "model"
+        #expect(!accepted())
+        event.origin = "user"
+        let plan = try #require(a.routine)
+        for change in 0..<8 {
+            var invalid = plan
+            switch change {
+            case 0: invalid.steps[0].word = 1
+            case 1: invalid.steps[1].label = "Send"
+            case 2: invalid.steps[0].parameter = "other"
+            case 3: invalid.steps[1].parameter = "query"
+            case 4: invalid.steps[0].role = "AXSecureTextField"
+            case 5: invalid.steps.reverse()
+            case 6: invalid.steps.append(plan.steps[1])
+            default: invalid.steps[0].label = "Space"
+            }
+            event.routine = invalid
+            #expect(!accepted())
+        }
+        event.routine = plan
+        event.title = "search for Swift"
+        event.routine?.request = "search for Swift"
+        #expect(!accepted())
+        rows[0].steps = [Step.record(id: "1", line: #"type #1 "iPhone 17 价格""#, ok: true, via: "AX")]
+        rows[0].routine = plan
+        let json = try JSONEncoder().encode(rows)
+        #expect(!String(decoding: json, as: UTF8.self).contains("iPhone"))
+        #expect(try JSONDecoder().decode([TaskRecord].self, from: json) == rows)
+    }
+
+    @Test func matchingPrivateSearchesRequireAnotherReviewedTerm() throws {
+        for label in ["Search", "搜索", "搜尋"] {
+            let a = try template("a", label: label), b = try template("b", label: label)
+            let p = try #require(a.routine)
+            let proof = TaskBook.evidence(for: a, in: [b, a], now: now)
+            #expect(proof.count == 2 && proof.search == nil)
+            #expect(TaskBook.frequentSteps(in: [b, a], target: p.target, mode: .background, now: now)?.text.contains(label) == true)
+            #expect(!TaskBook.Review(plan: p, mode: .background, session: "s").valid(a, in: [b, a], mode: .background, session: "s", now: now))
+        }
+    }
+
+    @Test func aQueryBelongsToOneApprovalWithUnchangedEvidence() throws {
+        let a = try template("a"), b = try template("b"), c = try template("c")
+        let plan = try #require(a.routine)
+        var review = TaskBook.Review(plan: plan, mode: .background, session: "s", sources: [a.id, b.id])
+        #expect(TaskBook.stepText(plan.steps[0], in: plan.request) == "Type in “Search”")
+        #expect(TaskBook.stepText(plan.steps[0], in: plan.request, includeValue: false, query: "Swift UI") == "Type in “Search”")
+        func valid(_ tasks: [TaskRecord]) -> Bool {
+            review.valid(a, in: tasks, mode: .background, session: "s", now: now)
+        }
+        for text in ["", "a", "1", "123 45", "hello 1234", "去  公园", "Swift UI ", "swift+ui", "语\n音", "密码 42",
+                     "api key", "token", "pin 12", "OTP123", "安全码", "S S N 123", "CVV 123", "my PIN123", "T ok en", "code\u{200B}00", "a\u{0301}b", String(repeating: "字", count: 41)] {
+            review.query = text
+            #expect(!valid([a, b]))
+        }
+        for text in ["Swift UI", "M4 Mac mini", "iPhone 17 价格", "iPhone 17 價格", String(repeating: "字", count: 40)] {
+            review.query = text
+            #expect(valid([a, b]))
+            #expect(TaskBook.stepText(plan.steps[0], in: plan.request, query: text) == "Type “\(text)” in “Search”")
+        }
+        #expect(!valid([a, c]))
+        #expect(!valid([a, b, c]))
+        #expect(!valid([a, a]))
+        #expect(!review.valid(a, in: [a, b], mode: .background, session: "other", now: now))
+        #expect(!review.valid(a, in: [a, b], mode: .drive, session: "s", now: now))
+        #expect(!review.valid(a, in: [a, b], mode: .background, session: "s", now: now.addingTimeInterval(30 * 86400)))
+        var failure = c
+        failure.state = "unverified"
+        failure.routine = nil
+        #expect(!valid([failure, a, b]))
+        failure.mode = "drive"
+        #expect(valid([failure, a, b]))
+        review.until = .now
+        #expect(!valid([a, b]))
+    }
+
     @Test func readOnlySummaryRechecksTheSameHistoryAsReplay() throws {
         let a = try task("first")
         var b = try task("second")

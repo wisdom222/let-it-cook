@@ -294,7 +294,7 @@ package enum PrivateRecords {
 /// "Always ..."`) never becomes a stored task or preference.
 public enum MemoryPolicy {
     public static func remembers(_ t: TaskUpdated, memoryOn: Bool, firstRun: Bool) -> Bool {
-        memoryOn && !firstRun && t.startedByUser && t.state == "active"
+        memoryOn && !firstRun && t.startedByUser && t.state == "active" && t.title != RoutinePlan.searchTitle
     }
 }
 

@@ -419,6 +419,7 @@ public struct InputTextAppend: Codable, Equatable, Sendable, ExpressibleByString
     public var text: String
     public var replay: Bool?
     public var routine_only: Bool? = nil
+    public var search_term: String? = nil
     public init(stringLiteral value: String) { self.init(text: value) }
     public init(text: String, replay: Bool? = nil) {
         self.text = text
@@ -547,6 +548,7 @@ public struct ServiceDestination: Codable, Equatable, Sendable {
 
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
+    public var routine_query: Bool? = nil
     public var session: String
     public var brain: String?
     public var provider: String?
@@ -702,12 +704,42 @@ public struct RoutineStep: Codable, Equatable, Sendable {
     public var role: String?
     public var label: String?
     public var word: Int?
+    public var parameter: String?
 }
 
 public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+
+    public static let searchTitle = "Search (term hidden)"
+
+    public var searchControls: Bool {
+        guard steps.count == 2 else { return false }
+        let field = steps[0], button = steps[1]
+        return field.action == "type" && (field.role == "AXSearchField" || field.role == "AXTextField")
+            && button.action == "press" && button.role == "AXButton" && button.word == nil && button.parameter == nil
+            && field.label == button.label && ["Search", "搜索", "搜尋"].contains(field.label ?? "")
+    }
+
+    public var needsQuery: Bool { request == Self.searchTitle || steps.contains { $0.parameter != nil } }
+
+    public var queryTemplate: Bool {
+        request == Self.searchTitle && searchControls && steps[0].parameter == "query" && steps[0].word == nil
+    }
+
+    private static let term = try! NSRegularExpression(pattern: #"\A[A-Za-z一-鿿0-9]+(?: [A-Za-z一-鿿0-9]+)*\z"#)
+    private static let privateTerm = try! NSRegularExpression(pattern:
+        #"^aiza|cvv|cvc|ssn|passkey|authcode|authkey|onetimecode|recoveryphrase|^card$|bankcard|pin$|信用卡|[账帳帐][号號]|[银銀]行|安全[码碼]"#)
+
+    public static func validQuery(_ value: String?) -> Bool {
+        guard let value, value.utf8.count <= 120, (2...40).contains(value.unicodeScalars.count),
+              term.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil,
+              value.filter(\.isNumber).count <= 3 else { return false }
+        let letters = value.filter(\.isLetter).lowercased()
+        return letters.count >= 2 && privateTerm.firstMatch(in: letters, range: NSRange(letters.startIndex..., in: letters)) == nil
+            && !MemoryStore.isPrivate(value) && !MemoryStore.isPrivate(letters)
+    }
 }
 
 public struct NamedRoutine: Codable, Equatable, Sendable {

@@ -38,7 +38,8 @@ from .act.mapping import Mapping, coordinates
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
-from .redact import retainable
+from .decide.local import risky
+from .redact import private_text, retainable
 from .safety.gate import FAST_INPUT_ROLES, SafetyGate, fast_name_ok, plain_line
 
 REPEAT_WINDOW_S = 15.0
@@ -166,11 +167,17 @@ class Intent:
     button: str = "left"
     count: int = 1
     table: str = ""  # element ids only have meaning in this exact table
+    control_label: str = ""
     controls: tuple[int, ...] = ()  # one control, or field then submit button
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
+
+    def resolve(self, table, *, typed=""):
+        """Recheck the same named controls, without parsing speech again."""
+        wanted = ("field", "button") if len(self.controls) == 2 else ("field",) if self.text else ("button",)
+        return table and named_controls(table, self.control_label, wanted, typed)
 
     @property
     def gesture(self) -> bool:
@@ -427,9 +434,44 @@ def needs_restatement(text: str) -> bool:
     return bool(m and _REVISION.search(m[1]) and _quoted(m[1]) is None and not _FIELD.fullmatch(s))
 
 
-def spoken_search(text: str, *, correction: str | None = None) -> tuple[str, str] | None:
+_SHORT_SEARCH = re.compile(r"((?ai:search for )|搜索 ?|搜尋 ?)(.+)", re.S)
+_PRIVATE_QUERY = re.compile(
+    r"^aiza|cvv|cvc|ssn|passkey|authcode|authkey|onetimecode|recoveryphrase|^card$|bankcard|pin$|信用卡|[账帳帐][号號]|[银銀]行|安全[码碼]"
+)
+
+
+def safe_query(term) -> bool:
+    """A short, user-reviewed literal. Field aliases still need the full fast_field check."""
+    if not isinstance(term, str) or not re.fullmatch(r"[a-zA-Z一-鿿0-9 ]{2,40}", term):
+        return False
+    letters = re.sub(r"[0-9 ]", "", term).lower()
+    return (
+        len(letters) >= 2
+        and sum(map(str.isdigit, term)) <= 3
+        and term == " ".join(term.split())
+        and not _PRIVATE_QUERY.search(letters)
+        and not private_text(letters)
+        and retainable(term)
+        and not risky(term)
+    )
+
+
+def _short_search(s):
+    if (match := _SHORT_SEARCH.fullmatch(s)) and (term := _quoted(match[2])) is not None:
+        return match[1], term
+    return None
+
+
+def spoken_search(text: str, *, correction: str | None = None, short=False) -> tuple[str, str] | None:
     """Review the literal before choosing either a direct action or a planner."""
     s = _request(text).rstrip(".!。！")
+    if short and (query := _short_search(s)):
+        prefix, term = query
+        if not safe_query(term if correction is None else correction):
+            raise InstantError("Unclear search term. Type it instead.")
+        if correction is None:
+            return term, text
+        return correction, prefix + "「" + correction + "」"
     # Recognize a damaged prefix or misplaced quote too. Only the complete
     # grammar below can authorize review. Ambiguity must not fall through.
     if not (
@@ -466,11 +508,18 @@ _BUTTON = re.compile(r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CL
 _CONTROL = {"AXButton": "button", **dict.fromkeys(FAST_INPUT_ROLES, "field")}
 
 
-def named(text, table, *, typed="") -> Intent | None:
+def named(text, table, *, typed="", short=False) -> Intent | None:
     """Resolve both parts of a search in one pass. Only a unique, exact match can run."""
+    s = _request(text).rstrip(".!。！")
+    if short and (query := _short_search(s)):
+        prefix, value = query
+        label = "Search" if prefix.isascii() else prefix.strip()
+        if table and len(text) <= 300 and text.isprintable() and safe_query(value):
+            if pair := named_controls(table, label, ("field", "button"), typed):
+                return Intent("element", text=value, table=table.table, controls=pair, control_label=label)
+        raise InstantError("Check the search term, field and button.")
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
         return None
-    s = _request(text).rstrip(".!。！")
     if field := _FIELD.fullmatch(s):
         label = field[3] or "Search"
         wanted = ("field", "button") if field[2] or field[5] else ("field",)
@@ -487,7 +536,7 @@ def named(text, table, *, typed="") -> Intent | None:
     if not fast_name_ok(label) or _TASKY.search(label) or _ZH_TASK.search(label):
         return None
     if controls := named_controls(table, label, wanted, typed):
-        return Intent("element", text=value, table=table.table, controls=controls)
+        return Intent("element", text=value, table=table.table, controls=controls, control_label=label)
     return None
 
 
@@ -730,6 +779,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "element":
+        if not intent.controls:
+            raise InstantError("Search controls changed. Check the app before trying again.")
         n = intent.controls[0]
         return [f"type #{n} {quote(intent.text)}" if intent.text else f"press #{n}"]
     if k == "press":

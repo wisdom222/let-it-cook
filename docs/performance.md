@@ -247,6 +247,23 @@ Both earlier builds returned before the delayed result. All three reported compl
 
 A second test used real Accessibility reads, writes and presses in transparent AppKit test windows over the Swift client’s local connection. It supplied gray frames and used a 150 ms test limit. Across 297 direct, reviewed and saved requests in English and both Chinese scripts, 81 results were confirmed, 54 requests stopped and 162 remained unconfirmed. All 270 presses occurred once. Immediate results took 21.9 / 39.2 ms including the fixture’s response. The test covers neither live screen capture nor recognition in arbitrary apps. A result rendered only as pixels or with an unfamiliar heading can remain unconfirmed.
 
+### Learning a search without its term
+
+On the same Mac with Python 3.12.14, four quoted requests included `Swift UI`, `M4 Mac mini` and both Chinese spellings of an iPhone price query. The Private Background fixture supplied 480 × 320 JPEGs, Accessibility rows and receipts. A scripted planner always typed the requested term, pressed Search and announced success, even after an incorrect write. This tests how much the service can verify independently. A real planner may respond differently.
+
+| Short request | False completions / 320 | Submissions after a wrong write / 64 | Planner calls / 448 | JPEG bytes sent to planner | Immediate p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Freefall 67d3757 | 320 | 64 | 512 | 2,123,040 | 1.08 / 1.18 |
+| [Let it Cook db9db87](https://github.com/wisdom222/let-it-cook/commit/db9db87) | 320 | 64 | 448 | 1,835,456 | 0.83 / 0.94 |
+| Quoted shortcut | 0 | 0 | 0 | 0 | 0.84 / 0.92 |
+| Reviewed template | 0 | 0 | 0 | 0 | 0.77 / 0.86 |
+
+Each path confirmed 128 positive cases including explicit empty results. The new paths stopped 128 wrong-field or failed searches and left 192 unrelated, missing or unattested responses unconfirmed. The longer two-step instruction already passed these checks at db9db87. It and the new shortcut each produced 128 reusable candidates. Replays produced none. The client still supplied 5.30 MB per 448 attempts on each new path, versus 5.58 MB on the two earlier short paths.
+
+Timing uses separate batches of 500 immediate results per row with zero planner delay. Median CPU times were 0.97, 0.75, 0.78 and 0.71 ms. Peak process memory was 49.5–50.0 MiB. Eight extra trials per path gave median planner text counts of 1,330, 1,278, 0 and 0 using `o200k_base`. With a simulated 50 ms first-token delay, medians over 32 immediate results were 55.8, 57.1, 0.81 and 0.75 ms. These service timings include the fixture and exclude real capture, speech, human review and network latency. Planner counts exclude safety checks.
+
+A separate Swift and Python test exchanged protocol messages over pipes, with simulated controls and no desktop input. Across English, simplified and traditional Chinese in Background and Drive, 840 verified tasks supplied pairs of independent examples. Of 420 reviewed attempts, 120 completed, 120 stopped and 180 remained unconfirmed. The harness checked History after writing and reloading it, withdrawal on failure or deletion, and omission of terms from summaries and files. The change adds 238 net runtime lines across both languages, including compatibility with prior plans. See [regression cases](../tests/test_routine_query.py).
+
 ### A search in a real macOS window
 
 On the same Mac, a development harness linked the debug client to the local service and the project's FixtureApp. It supplied one 24 kHz clip of Samantha at 155 words per minute saying “Type maple into the search field, then press the Search button.” The bundled Python 3.13.18 runtime used warm SenseVoice Small. The harness approved only the expected term, denied planner calls and read back the field and result through Accessibility. Four blocks of 12 runs alternated the two builds in A–B–B–A order, clearing the field between runs. Both used Private mode and a 4 fps stream.
