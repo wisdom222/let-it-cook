@@ -319,14 +319,15 @@ public struct DrawBoard: Equatable, Sendable {
     public var kept: Int { items.filter(\.keep).count }
 
     /// Add (or replace the drawing with the same @id). Returns the ids of
-    /// drawings it pushed out (the oldest ones not kept).
+    /// drawings it replaced or pushed out.
     @discardableResult
     public mutating func add(_ item: DrawItem) throws -> [String] {
         if let name = item.name, let i = items.firstIndex(where: { $0.name == name }) {
             let wasKept = items[i].keep
             if item.keep && !wasKept && kept >= maxKept { throw DrawError.limit("draw_limit: at most \(maxKept) kept drawings") }
+            let previous = items[i].id
             items[i] = item
-            return []
+            return [previous]
         }
         if item.keep && kept >= maxKept { throw DrawError.limit("draw_limit: at most \(maxKept) kept drawings; erase some first") }
         var evicted: [String] = []
@@ -349,9 +350,7 @@ public struct DrawBoard: Equatable, Sendable {
     /// The eraser: every drawing whose bounds touch `rect` goes.
     @discardableResult
     public mutating func erase(touching rect: CGRect) -> [DrawItem] {
-        let hit = items.filter { $0.place.rect.insetBy(dx: -2, dy: -2).intersects(rect) || rect.contains($0.place.anchor) }
-        items.removeAll { i in hit.contains { $0.id == i.id } }
-        return hit
+        remove { $0.place.rect.insetBy(dx: -2, dy: -2).intersects(rect) || rect.contains($0.place.anchor) }
     }
 
     @discardableResult
@@ -363,9 +362,7 @@ public struct DrawBoard: Equatable, Sendable {
     /// Every drawing on `window`, e.g. the menu's "Erase drawings in this window".
     @discardableResult
     public mutating func dismiss(window: UInt32) -> [DrawItem] {
-        let hit = items.filter { $0.window == window }
-        items.removeAll { $0.window == window }
-        return hit
+        remove { $0.window == window }
     }
 
     @discardableResult
@@ -375,8 +372,17 @@ public struct DrawBoard: Equatable, Sendable {
         return n
     }
 
-    public mutating func expire(at t: Double) {
-        if items.contains(where: { $0.gone(at: t) }) { items.removeAll { $0.gone(at: t) } }
+    @discardableResult
+    public mutating func expire(at t: Double) -> [DrawItem] { remove { $0.gone(at: t) } }
+
+    private mutating func remove(where matches: (DrawItem) -> Bool) -> [DrawItem] {
+        var gone = [DrawItem]()
+        items.removeAll { item in
+            guard matches(item) else { return false }
+            gone.append(item)
+            return true
+        }
+        return gone
     }
 
     /// A window moved by (dx, dy): its drawings move with it. Returns their ids.
@@ -394,7 +400,6 @@ public struct DrawBoard: Equatable, Sendable {
         if let i = items.firstIndex(where: { $0.id == id }) { items[i].place = place }
     }
 
-    /// The window went away (closed, minimized): its drawings go too.
     @discardableResult
     public mutating func drop(window: UInt32) -> [DrawItem] { dismiss(window: window) }
 }
@@ -440,7 +445,7 @@ public enum OverlayGeometry {
 
     /// Keep a `size` box near `anchor` inside `bounds` (16 pt margin): to the
     /// right of the anchor, else left, else below; then clamped.
-    public static func placeCard(size: CGSize, near anchor: CGRect?, pointer: CGPoint, in bounds: CGRect,
+    public static func placeCard(size: CGSize, near anchor: CGRect?, pointer _: CGPoint = .zero, in bounds: CGRect,
                                  margin: Double = 16, topInset: Double = 40) -> CGRect {
         let area = CGRect(x: bounds.minX + margin, y: bounds.minY + topInset, width: bounds.width - 2 * margin,
                           height: bounds.height - topInset - margin)

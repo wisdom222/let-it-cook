@@ -75,18 +75,18 @@ enum DrawMetrics {
     }
 
     /// Where a card or the answer sits, in global points.
-    static func cardRect(for item: DrawItem, bounds: CGRect, pointer: CGPoint) -> CGRect {
+    static func cardRect(for item: DrawItem, bounds: CGRect) -> CGRect {
         let text = item.spec.text ?? ""
         if item.spec.shape == .answer {
             let size = answerEstimate(text)
-            let target: CGRect? = item.spec.nums.isEmpty && item.spec.element == nil ? nil
+            let target: CGRect? = item.isFreeAnswer ? nil
                 : (item.onElement ? item.place.rect : CGRect(origin: item.place.anchor, size: .zero))
-            return OverlayGeometry.placeCard(size: size, near: target, pointer: pointer, in: bounds)
+            return OverlayGeometry.placeCard(size: size, near: target, in: bounds)
         }
         let size = cardSize(text, icon: item.spec.icon)
         let a = item.place.anchor
         return OverlayGeometry.placeCard(size: size, near: CGRect(origin: a, size: .zero).insetBy(dx: -1, dy: -1),
-                                         pointer: pointer, in: bounds, margin: 8, topInset: 8)
+                                         in: bounds, margin: 8, topInset: 8)
     }
 
     /// The close button of a drawing: its top-right corner.
@@ -164,6 +164,7 @@ extension DrawItem {
     }
 
     var isCard: Bool { spec.shape == .card || spec.shape == .answer }
+    var isFreeAnswer: Bool { spec.shape == .answer && spec.nums.isEmpty && spec.element == nil }
 }
 
 /// Every drawing on one display, at one moment. Pure: the live overlay and
@@ -174,7 +175,6 @@ struct DrawLayerContent: View {
     /// The display, in global points.
     let bounds: CGRect
     var hover: String?
-    var pointer: CGPoint = .zero
     var reduceMotion = Theme.Motion.reduce
     var onDismiss: (String) -> Void = { _ in }
     var onCardFrame: (String, CGRect) -> Void = { _, _ in }
@@ -188,13 +188,13 @@ struct DrawLayerContent: View {
                     DrawRenderer.draw(item, in: &ctx, time: time, bounds: bounds, hover: hover == item.id, reduce: reduceMotion)
                 }
                 for item in items where item.isCard && (item.spec.element != nil || !item.spec.nums.isEmpty) {
-                    DrawRenderer.connector(item, card: DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer),
+                    DrawRenderer.connector(item, card: DrawMetrics.cardRect(for: item, bounds: bounds),
                                            in: &ctx, time: time)
                 }
             }
             .allowsHitTesting(false)
             ForEach(items.filter(\.isCard)) { item in
-                let r = DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer)
+                let r = DrawMetrics.cardRect(for: item, bounds: bounds)
                 let k = item.progress(at: time, reduceMotion: reduceMotion)
                 Group {
                     if item.spec.shape == .answer {
@@ -207,8 +207,9 @@ struct DrawLayerContent: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .background(GeometryReader { g in
-                    Color.clear.onAppear { onCardFrame(item.id, g.frame(in: .named("draw")).offsetBy(dx: bounds.minX, dy: bounds.minY)) }
-                        .onChange(of: g.size) { onCardFrame(item.id, g.frame(in: .named("draw")).offsetBy(dx: bounds.minX, dy: bounds.minY)) }
+                    Color.clear.onChange(of: g.frame(in: .named("draw")), initial: true) { _, r in
+                        onCardFrame(item.id, r.offsetBy(dx: bounds.minX, dy: bounds.minY))
+                    }
                 })
                 .opacity(item.opacity(at: time))
                 .scaleEffect(reduceMotion ? 1 : 0.96 + 0.04 * k, anchor: .topLeading)

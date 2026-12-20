@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import Foundation
 import Testing
@@ -120,7 +121,7 @@ import Testing
         try store.add(box)
         let t = 1.0
         func hit(_ p: CGPoint, hover: String? = nil) -> DrawHit? {
-            DrawHitTest.hit(p, items: store.items, cards: store.cardFrames, hover: hover, time: t, bounds: { _ in nil })
+            DrawHitTest(store.items, bounds: { _ in nil }).hit(p, cards: store.cardFrames, hover: hover, time: t)
         }
         #expect(hit(CGPoint(x: 100, y: 140)) == .shape(box.id))  // on the left edge
         #expect(hit(CGPoint(x: 200, y: 140)) == nil)  // inside: the app under it gets the click
@@ -130,6 +131,74 @@ import Testing
         #expect(hit(CGPoint(x: 550, y: 550)) == nil)  // a frame without its card is ignored
         store.dismiss(id: box.id)
         #expect(store.items.isEmpty && events == [DrawEvent(kind: .dismissed, ids: ["save"], byUser: true)])
+    }
+
+    @Test func replacingOrFadingACardReleasesItsEntireHitArea() throws {
+        let store = DrawingStore()
+        let spec = DrawSpec(shape: .card, text: "Next", id: "status")
+        let rect = CGRect(x: 30, y: 20, width: 300, height: 100)
+        for i in 0..<100 {
+            let item = DrawItem(spec: spec, place: DrawPlacement(rect: rect), start: Double(i))
+            try store.add(item, element: AXNode.application(pid: getpid()))
+            store.cardFrames[item.id] = rect
+            store.lastMoved[item.id] = Double(i)
+            store.hover = item.id
+        }
+        let last = try #require(store.items.first)
+        #expect(store.items.count == 1 && store.cardFrames == [last.id: rect])
+        #expect(store.elements.count == 1 && store.lastMoved.count == 1)
+        store.tick(last.until + 1)
+        #expect(store.items.isEmpty && store.cardFrames.isEmpty && store.elements.isEmpty)
+        #expect(store.lastMoved.isEmpty && store.hover == nil)
+    }
+
+    @Test func settledInkOnlyRedrawsOnChangeAndStillFades() throws {
+        let layer = DrawOverlayController(), start = BuddyModel.now
+        let store = layer.store
+        let item = DrawItem(spec: DrawSpec(shape: .box), place: DrawPlacement(rect: CGRect(x: 20, y: 20, width: 80, height: 60)),
+                            start: start + 0.25, life: 20)
+        try store.add(item)
+        let p = CGPoint(x: 20, y: 50)
+        func step(_ t: Double, _ pointer: CGPoint = .zero) { layer.step(pointer: pointer, now: start + t) }
+        step(0.2, p)
+        #expect(store.hover == nil)
+        step(0.4, p)
+        #expect(store.hover == item.id && item.progress(at: store.now) > 0 && item.progress(at: store.now) < 1)
+        step(1, p)
+        #expect(item.progress(at: store.now) == 1)
+        var changes = 0
+        let token = store.objectWillChange.sink { changes += 1 }
+        for i in 1...600 { step(1 + Double(i) / 60, p) }
+        #expect(changes == 0)
+        store.setPlace(id: item.id, item.place.offsetBy(dx: 40, dy: 0), at: start + 12)
+        step(12, p)
+        #expect(store.hover == nil)
+        step(12.1, CGPoint(x: 60, y: 50))
+        #expect(store.hover == item.id)
+        step(item.until - start + 0.4)
+        #expect(abs(item.opacity(at: store.now) - 0.5) < 0.01)
+        step(item.until - start + 1)
+        #expect(store.items.isEmpty && store.hover == nil)
+        token.cancel()
+    }
+
+    @Test func onlyUnanchoredAnswersFollowThePointerAcrossDisplays() throws {
+        let layer = DrawOverlayController(), store = layer.store
+        let a = m.display, b = DisplayGeometry(id: 2, x: -500, y: -200, widthPt: 500, heightPt: 450, scale: 2)
+        layer.displays = [a, b]
+        let views = layer.displays.map { DrawLayerView(store: store, bounds: $0.bounds, controller: layer) }
+        let start = BuddyModel.now
+        let free = DrawItem(spec: DrawSpec(shape: .answer, text: "Answer"), place: DrawPlacement(rect: .zero), start: start)
+        let pinned = DrawItem(spec: DrawSpec(shape: .card, text: "Note"), place: DrawPlacement(rect: a.bounds), start: start)
+        try store.add(free)
+        try store.add(pinned)
+        layer.step(pointer: CGPoint(x: 200, y: 150), now: start + 1)
+        #expect(views.map { $0.touches(free) } == [true, false])
+        store.cardFrames[free.id] = a.bounds
+        layer.step(pointer: CGPoint(x: -100, y: -50), now: start + 2)
+        #expect(views.map { $0.touches(free) } == [false, true])
+        #expect(views.map { $0.touches(pinned) } == [true, false])
+        #expect(store.cardFrames.isEmpty)
     }
 
     @Test func answerCardMarkdownHasNoLiveLinks() {

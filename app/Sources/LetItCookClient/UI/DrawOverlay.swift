@@ -2,16 +2,19 @@ import AppKit
 import LetItCookCore
 import SwiftUI
 
-/// Every drawing on screen (docs/draw.md). Main thread only.
+/// Every drawing on screen. Main thread only.
 public final class DrawingStore: ObservableObject {
-    @Published public private(set) var board = DrawBoard()
+    @Published public private(set) var board = DrawBoard() { didSet { layout = nil } }
+    fileprivate var layout: DrawHitTest? { didSet { lastPointer = nil } }
+    fileprivate var lastPointer: CGPoint?
+    @Published fileprivate var answerScreen: CGRect?
     @Published public private(set) var now: Double = 0
     /// The drawing under the pointer (shows its close button).
     @Published public var hover: String?
     /// The user turned drawing off: new lines are refused with draw_paused.
     @Published public private(set) var paused = false
     /// Card and answer frames as laid out (global points), for clicks.
-    public var cardFrames: [String: CGRect] = [:]
+    public var cardFrames: [String: CGRect] = [:] { didSet { lastPointer = nil } }
     /// Elements drawings follow (`box #N`), re-read by the tracker.
     var elements: [String: AXNode] = [:]
     /// What the brain should hear: cleared, dismissed, moved, paused.
@@ -106,31 +109,21 @@ public final class DrawingStore: ObservableObject {
     /// event for the named ones (each id once) and one for unnamed ones.
     func settleMoves(at t: Double) {
         guard !lastMoved.isEmpty else { return }
-        let live = Set(board.items.map(\.id))
-        var settled: [String] = []
-        for (id, when) in lastMoved where !live.contains(id) || t - when >= Self.settle {
-            lastMoved[id] = nil
-            if live.contains(id) { settled.append(id) }
-        }
-        guard !settled.isEmpty else { return }
-        let items = board.items.filter { settled.contains($0.id) }
-        let names = items.compactMap(\.name)
+        let settled = items.filter { item in lastMoved[item.id].map { t - $0 >= Self.settle } == true }
+        for item in settled { lastMoved[item.id] = nil }
+        let names = settled.compactMap(\.name)
         if !names.isEmpty { onEvent?(DrawEvent(kind: .moved, ids: names, byUser: false)) }
-        if items.contains(where: { $0.name == nil }) { onEvent?(DrawEvent(kind: .moved, byUser: false)) }
+        if names.count < settled.count { onEvent?(DrawEvent(kind: .moved, byUser: false)) }
     }
 
-    /// One frame: advance the clock, drop faded drawings.
+    /// Publish only during drawing and fades, including the final frame.
     func tick(_ t: Double) {
         settleMoves(at: t)
-        guard !board.items.isEmpty else { return }
-        let before = board.items.count
-        board.expire(at: t)
-        if board.items.count != before {
-            let ids = Set(board.items.map(\.id))
-            for k in Array(elements.keys) where !ids.contains(k) { elements[k] = nil }
-            for k in Array(cardFrames.keys) where !ids.contains(k) { cardFrames[k] = nil }
+        if items.contains(where: { $0.gone(at: t) }) { board.expire(at: t).forEach { forget($0.id) } }
+        if items.contains(where: { t > $0.until || (t >= $0.start && now < $0.start + max($0.drawTime, DrawItem.fadeIn)) }) {
+            lastPointer = nil  // opacity affects hit testing
+            now = t
         }
-        now = t
     }
 }
 
@@ -147,27 +140,33 @@ enum DrawHit: Equatable {
     }
 }
 
-enum DrawHitTest {
+struct DrawHitTest {
+    // Text measurement and stroking depend on placement, not pointer motion.
+    let regions: [(item: DrawItem, solids: [CGRect], band: CGPath?)]
+
+    init(_ items: [DrawItem], bounds: (CGPoint) -> CGRect?) {
+        regions = items.reversed().map { it in
+            let solids = it.isCard ? [] : Self.solids(it, bounds: bounds(it.place.anchor))
+            let band = it.path?.cgPath.copy(strokingWithWidth: max(12, it.lineWidth + 8), lineCap: .round,
+                                            lineJoin: .round, miterLimit: 4)
+            return (it, solids, band)
+        }
+    }
+
     /// Topmost first. Cards take the whole card; shapes only their outline
     /// (a 12 pt band), label, badge or close button, so the inside of a box
     /// stays click-through for the app under it.
-    static func hit(_ p: CGPoint, items: [DrawItem], cards: [String: CGRect], hover: String?, time: Double,
-                    bounds: (CGPoint) -> CGRect?) -> DrawHit? {
-        if let h = hover, let it = items.first(where: { $0.id == h }), !it.isCard,
+    func hit(_ p: CGPoint, cards: [String: CGRect], hover: String?, time: Double) -> DrawHit? {
+        if let h = hover, let it = regions.first(where: { $0.item.id == h })?.item, !it.isCard,
            DrawMetrics.closeRect(for: it).insetBy(dx: -3, dy: -3).contains(p) {
             return .close(h)
         }
-        for it in items.reversed() where it.opacity(at: time) > 0.3 {
+        for (it, solids, band) in regions where it.opacity(at: time) > 0.3 {
             if it.isCard {
                 if let r = cards[it.id], r.contains(p) { return .card(it.id) }
                 continue
             }
-            if solids(it, bounds: bounds(it.place.anchor)).contains(where: { $0.contains(p) }) { return .shape(it.id) }
-            if let path = it.path {
-                let band = path.cgPath.copy(strokingWithWidth: max(12, it.lineWidth + 8), lineCap: .round, lineJoin: .round,
-                                            miterLimit: 4)
-                if band.contains(p) { return .shape(it.id) }
-            }
+            if solids.contains(where: { $0.contains(p) }) || band?.contains(p) == true { return .shape(it.id) }
         }
         return nil
     }
@@ -209,7 +208,7 @@ public final class DrawOverlayController {
     public let store: DrawingStore
     var panels: [OverlayPanel] = []
     private var hadDrawings = false
-    var displays: [DisplayGeometry] = []
+    var displays: [DisplayGeometry] = [] { didSet { store.layout = nil; store.cardFrames.removeAll() } }
     var lastTrack: Double = 0
     var windowOrigins: [UInt32: CGPoint] = [:]
     var elementFrames: [String: CGRect] = [:]
@@ -261,28 +260,40 @@ public final class DrawOverlayController {
         OverlayGeometry.display(for: p, in: displays).map(OverlayGeometry.frame(of:))
     }
 
+    private var layout: DrawHitTest {
+        if let cached = store.layout { return cached }
+        let current = DrawHitTest(store.items, bounds: bounds(for:))
+        store.layout = current
+        return current
+    }
+
     /// One frame (main thread, 60 Hz).
     func step(pointer: CGPoint, now t: Double) {
         guard hadDrawings || !store.items.isEmpty else { return }
         store.tick(t)
         let items = store.items
         hadDrawings = !items.isEmpty
-        let hit = items.isEmpty ? nil : DrawHitTest.hit(pointer, items: items, cards: store.cardFrames, hover: store.hover,
-                                                        time: t, bounds: bounds(for:))
+        if t - lastTrack > 0.125, items.contains(where: { $0.window != nil || $0.onElement }) {
+            lastTrack = t
+            track()
+        }
+        guard pointer != store.lastPointer else { return }
+        if items.contains(where: \.isFreeAnswer), let screen = bounds(for: pointer), screen != store.answerScreen {
+            for item in items where item.isFreeAnswer { store.cardFrames[item.id] = nil }
+            store.answerScreen = screen
+        }
+        let hit = layout.hit(pointer, cards: store.cardFrames, hover: store.hover, time: t)
+        store.lastPointer = pointer
         let hover: String? = { if case .shape(let i)? = hit { return i }; if case .close(let i)? = hit { return i }; return nil }()
         if hover != store.hover { store.hover = hover }
         for panel in panels { panel.takeClicks(hit != nil, at: pointer) }
         // Drive mode treats these as windows on top (OwnWindows).
         var rects = Array(store.cardFrames.values)
-        if let h = store.hover, let it = items.first(where: { $0.id == h }) {
-            rects.append(DrawMetrics.closeRect(for: it))
-            rects += DrawHitTest.solids(it, bounds: bounds(for: it.place.anchor))
+        if let h = store.hover, let region = layout.regions.first(where: { $0.item.id == h }) {
+            rects.append(DrawMetrics.closeRect(for: region.item))
+            rects += region.solids
         }
         OwnWindows.setTakingClicks(rects, source: "drawings")
-        if t - lastTrack > 0.125, items.contains(where: { $0.window != nil || $0.onElement }) {
-            lastTrack = t
-            track()
-        }
     }
 
     // MARK: clicks
@@ -291,8 +302,7 @@ public final class DrawOverlayController {
     func handle(_ e: NSEvent, in panel: OverlayPanel) -> Bool {
         guard e.type == .leftMouseDown || e.type == .rightMouseDown else { return false }
         let p = Displays.pointer
-        guard let hit = DrawHitTest.hit(p, items: store.items, cards: store.cardFrames, hover: store.hover, time: store.now,
-                                        bounds: bounds(for:)) else { return false }
+        guard let hit = layout.hit(p, cards: store.cardFrames, hover: store.hover, time: BuddyModel.now) else { return false }
         let right = e.type == .rightMouseDown || e.modifierFlags.contains(.control)
         switch hit {
         case .card:
@@ -396,17 +406,16 @@ struct DrawLayerView: View {
 
     var body: some View {
         DrawLayerContent(items: store.items.filter { touches($0) }, time: store.now, bounds: bounds, hover: store.hover,
-                         pointer: Displays.pointer,
                          onDismiss: { [weak store] id in store?.dismiss(id: id) },
-                         onCardFrame: { [weak store] id, r in store?.cardFrames[id] = r })
+                         onCardFrame: { [weak store] id, r in
+                             if let store, store.items.contains(where: { $0.id == id }) { store.cardFrames[id] = r }
+                         })
     }
 
     func touches(_ it: DrawItem) -> Bool {
         if it.isCard {
             // A card belongs to the display of its anchor (or the pointer's, for an answer without one).
-            let p = it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil ? Displays.pointer : it.place.anchor
-            return bounds.contains(p) || (OverlayGeometry.display(for: p, in: Displays.all()).map {
-                OverlayGeometry.frame(of: $0) == bounds } ?? false)
+            return (it.isFreeAnswer ? store.answerScreen : controller?.bounds(for: it.place.anchor)) == bounds
         }
         return bounds.intersects(it.place.rect.insetBy(dx: -40, dy: -40)) || bounds.contains(it.place.anchor)
     }

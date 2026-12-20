@@ -101,8 +101,7 @@ public enum DrawShots {
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             FixtureWindow(image: fixture, scale: scale, dark: s.dark)
                 .offset(x: windowOrigin.x, y: windowOrigin.y)
-            DrawLayerContent(items: s.items, time: s.time, bounds: bounds, hover: s.hover,
-                             pointer: CGPoint(x: size.width - 40, y: 40), reduceMotion: false)
+            DrawLayerContent(items: s.items, time: s.time, bounds: bounds, hover: s.hover, reduceMotion: false)
             if let tip {
                 Canvas { ctx, _ in
                     for (p, d, a) in trail {
@@ -129,8 +128,7 @@ public enum DrawShots {
             } else {
                 Rectangle().fill(dark ? Color(white: 0.12) : Color(white: 0.96))
             }
-            DrawLayerContent(items: items, time: time, bounds: bounds, hover: hover, pointer: CGPoint(x: size.width - 40, y: 40),
-                             reduceMotion: reduceMotion)
+            DrawLayerContent(items: items, time: time, bounds: bounds, hover: hover, reduceMotion: reduceMotion)
         }
         .environment(\.colorScheme, dark ? .dark : .light)
         return render(view, size: size, scale: scale)
