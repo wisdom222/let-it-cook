@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LetItCookCore
 
 /// Visible document windows in front-to-back order. Drive's obstruction
 /// check separately includes panels, banners and higher window levels.
@@ -7,6 +8,7 @@ struct AppWindow: Equatable {
     let id: CGWindowID
     let pid: pid_t
     let frame: CGRect
+    var bounds: CaptureSource.Bounds { (frame.minX, frame.minY, frame.width, frame.height) }
 
     static func at(_ point: CGPoint, excluding pid: pid_t = getpid()) -> AppWindow? {
         visible().first { $0.pid != pid && $0.frame.contains(point) }

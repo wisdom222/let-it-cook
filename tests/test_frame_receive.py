@@ -49,6 +49,25 @@ def test_heartbeat_reuses_only_the_pixels(session):
     assert (session.ring.changes, session.ring.last_changed_t) == (1, 10.0)
 
 
+@pytest.mark.parametrize("bad", [True, -2, 2.0, 2**32, "2", None])
+def test_private_frame_revision_must_be_a_counter(session, bad):
+    data = dict(seq=1, window_revision=bad)
+    with pytest.raises(ValueError, match="invalid frame metadata"):
+        asyncio.run(session.receive(json.dumps(dict(type="media.frame.meta", data=data))))
+
+
+def test_planner_drops_heartbeats_and_frames_from_previous_views(session):
+    jpeg = encode_jpeg(Image.new("RGB", (128, 96)))
+    session.media(packet(1, jpeg))
+    source = session.ring.newest()
+    session.media(packet(2, jpeg))
+    assert session.ring.for_turn(4, source) == ([session.ring.newest()], True)
+    session._front_changes += 2
+    session.media(packet(3, jpeg))
+    assert session.ring.for_turn(4, source) == ([session.ring.newest()], False)
+    assert len(session.ring.latest(4)) == 3  # feedback still sees every timestamp
+
+
 @pytest.mark.parametrize("size", [(1280, 800), (721, 1123), (9200, 32), (17, 9)])
 def test_sample_keeps_the_original_frame_and_dimensions(session, size):
     jpeg = encode_jpeg(Image.new("RGB", size, "red"))

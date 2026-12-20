@@ -598,6 +598,9 @@ class Session:
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
+        meta = {"client_ts": ts, "display": self.display}
+        if self._front_changes and (not self.target_app or self.mode == "drive"):
+            meta["front"] = self._front_changes
         self.ring.push(
             Frame(
                 payload,
@@ -606,7 +609,7 @@ class Session:
                 self.clock.now(),
                 changed=not prev or prev.jpeg != payload,
                 sample=sample,
-                meta={"client_ts": ts, "display": self.display},
+                meta=meta,
             ),
             seq=seq,
         )
@@ -843,14 +846,14 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or (
-                    "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
+                if type(d["seq"]) is not int or any(
+                    k in d and (type(d[k]) is not int or not 0 <= d[k] <= 0xFFFFFFFF)
+                    for k in ("display", "window_revision")
                 ):
                     raise ValueError("invalid frame metadata")
                 if f := self.ring.get(d["seq"]):
-                    f.meta.update(
-                        {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
-                    )
+                    fields = ("display", "scale", "changed_rect", "region", "windows", "window_revision")
+                    f.meta.update({k: d[k] for k in fields if k in d})
                     # When the pixels were captured (client clock). Only a
                     # real time at or before the frame's own `ts` counts:
                     # _settle trusts it to place the frame after an input.

@@ -488,12 +488,14 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// Target-app capture: the number of the app's windows in the frame. A
     /// change (a dialog or sheet opened) always matters, however small.
     public var windows: Int?
+    /// Local counter for changes in the private window list, its order or bounds.
+    public var window_revision: Int?
     /// When the pixels were captured (session clock, never after the frame's
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, windowRevision: Int? = nil, captured: Double? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -502,6 +504,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.changed_rect = changedRect
         self.region = region
         self.windows = windows
+        self.window_revision = windowRevision
         self.captured = captured
     }
 }

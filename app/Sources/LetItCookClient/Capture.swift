@@ -21,6 +21,7 @@ public struct CapturedFrame: Sendable {
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
+    public var windowRevision: Int?
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
@@ -29,7 +30,7 @@ public struct CapturedFrame: Sendable {
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
-                  captured: captured.map { min($0, ts) })
+                  windowRevision: windowRevision, captured: captured.map { min($0, ts) })
     }
 }
 
@@ -226,7 +227,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CaptureSource.cropRegion(windows: windowBounds(pid: pid), display: display, pad: pad)
     }
 
-    var appWindows: (pid_t) -> [CaptureSource.Bounds] = ScreenCapturer.windowBounds
+    private var lastWindows: [AppWindow] = []
+    private var windowRevision = 0
+    lazy var appWindows: (pid_t) -> [CaptureSource.Bounds] = { [weak self] pid in
+        self?.maskBounds(Array(AppWindow.visible(pid: pid))) ?? []
+    }
+
+    /// Reuse the mask lookup. Equal rectangles can belong to different documents.
+    func maskBounds(_ windows: [AppWindow]) -> [CaptureSource.Bounds] {
+        if windows != lastWindows {
+            windowRevision += 1
+            lastWindows = windows
+        }
+        return windows.map(\.bounds)
+    }
     var displays: () -> [DisplayGeometry] = Displays.all
 
     /// A failed configuration may leave the filter on a different display.
@@ -635,7 +649,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// On-screen normal windows of one process, Quartz global points.
     static func windowBounds(pid: pid_t) -> [CaptureSource.Bounds] {
-        AppWindow.visible(pid: pid).map { ($0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height) }
+        AppWindow.visible(pid: pid).map(\.bounds)
     }
 
     /// The pure part of emit() for target-app capture: black out everything
@@ -683,7 +697,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastCaptured = captured
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows,
+                              windowRevision: windows == nil ? nil : windowRevision, captured: captured))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

@@ -102,6 +102,24 @@ class FrameRing:
         with self._lock:
             return self._frames[-1] if self._frames else None
 
+    def for_turn(self, count: int, inspected: Frame | None) -> tuple[list[Frame], bool]:
+        """Only the most recent continuous view. Never bridge a switch away and back."""
+        if count == 1 and inspected is None:
+            return self.latest(), False
+        with self._lock:
+            newest = self._frames[-1]
+            frames, found = [], False
+            for i, f in enumerate(reversed(self._frames)):
+                if f.layout != newest.layout or f.meta.get("front") != newest.meta.get("front"):
+                    break
+                if i < count and (not frames or frames[-1].changed or f.jpeg != frames[-1].jpeg):
+                    frames.append(f)
+                found |= f is inspected
+                if i + 1 >= count and (found or inspected is None):
+                    break
+        frames.reverse()
+        return frames, found
+
     def get(self, seq: int) -> Frame | None:
         with self._lock:
             for f in reversed(self._frames):

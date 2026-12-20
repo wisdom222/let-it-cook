@@ -60,7 +60,7 @@ class Frame:
 
     @property
     def layout(self):
-        return self.generation, self.viewport, self.meta.get("windows")
+        return self.generation, self.viewport, self.meta.get("windows"), self.meta.get("window_revision")
 
     @property
     def changed_rect(self) -> list[int] | None:

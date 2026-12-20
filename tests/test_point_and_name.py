@@ -225,7 +225,8 @@ def test_point_maps_into_current_image_and_is_not_reused(monkeypatch):
     ["click here", "scroll down", "What does this do?", "press tab", "Read this label", "Read the status label"],
 )
 @pytest.mark.parametrize(
-    "change", ["crop", "display", "windows", "queued", "planning", "same", "late", "late-crop", "missing"]
+    "change",
+    ["crop", "display", "windows", "replacement", "queued", "planning", "same", "late", "late-crop", "missing"],
 )
 def test_speech_cannot_reinterpret_a_point_on_another_view(tmp_path, monkeypatch, words, change):
     from test_routines import app
@@ -235,7 +236,7 @@ def test_speech_cannot_reinterpret_a_point_on_another_view(tmp_path, monkeypatch
             planner = FakeProvider(script='done "explained"\n')
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
             s = sim.session
-            meta = dict(region=[-128, 32, 128, 96], display=7, windows=1, scale=2)
+            meta = dict(region=[-128, 32, 128, 96], display=7, windows=1, scale=2, window_revision=1)
             sim.frame(LABEL)
             await sim.receive("media.frame.meta", seq=s.ring.seq, **meta)
 
@@ -248,6 +249,8 @@ def test_speech_cannot_reinterpret_a_point_on_another_view(tmp_path, monkeypatch
                     new["display"] += 1
                 if change == "windows":
                     new["windows"] += 1
+                if change == "replacement":
+                    new["window_revision"] += 1
                 if change in ("late", "late-crop", "missing"):
                     frame = s.ring.newest()
                     del frame.meta["meta_received"], frame.meta["captured"]

@@ -1,12 +1,81 @@
 """Keep the planner's zooms and accessibility hints tied to the same region."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
+from letitcook.capture import encode_jpeg
+from letitcook.commands import parse_line
 from letitcook.types import DisplayGeometry, Frame
 
 from test_guide import guide_brain
+from test_server import frame as packet
+
+
+@pytest.mark.parametrize("history", [1, 4])
+@pytest.mark.parametrize("change", ["display", "scale", "region", "windows", "window_revision", "return", "hold"])
+def test_zoom_and_ax_never_cross_a_change_of_view(history, change):
+    brain, _ = guide_brain(['say "OK"\n'])
+    brain.cfg.frames_per_turn = history
+    old = brain.ring.newest()
+    old.display = DisplayGeometry(1, -300, -50, 256, 192)
+    old.meta.update(display=1, scale=2, region=[-300, -50, 256, 192], windows=1, window_revision=1)
+    brain.ax_chain = lambda x, y: [SimpleNamespace(label=lambda: "old document")]
+    brain._inspect(parse_line("inspect 1 2 20 15"), old)
+
+    def push(**meta):
+        brain.ring.push(Frame(old.jpeg, old.width, old.height, 0.4, display=old.display, meta=old.meta | meta))
+
+    if change == "hold":
+        brain.ring.set_held(True)
+        brain.ring.set_held(False)
+        push()
+    elif change == "return":
+        push(region=[-400, -50, 256, 192])
+        push()
+    else:
+        push(**{change: [-301, -50, 256, 192] if change == "region" else 3})
+    asyncio.run(brain.run("Explain the field"))
+    call = brain.provider.calls[0]
+    assert call["images"] == 1 and "old document" not in call["messages"][1].content
+    assert "shows inspect" not in call["messages"][1].content
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_an_inspection_uses_one_current_copy_and_no_stale_pixels(changed):
+    brain, _ = guide_brain(['say "OK"\n'])
+    old = brain.ring.newest()
+    for _ in range(3):
+        brain._inspect(parse_line("inspect 1 2 20 15"), old)
+    jpeg = packet(color="black")[13:] if changed else old.jpeg
+    brain.ring.push(Frame(jpeg, old.width, old.height, 0.2))
+    asyncio.run(brain.run("Explain the field"))
+    call = brain.provider.calls[0]
+    assert call["images"] == (1 if changed else 2)
+    assert call["messages"][1].content.count("shows inspect") == int(not changed)
+
+
+def test_animation_away_from_the_box_keeps_only_the_unchanged_zoom():
+    brain, _ = guide_brain(['say "OK"\n'])
+    old = brain.ring.newest()
+    brain._inspect(parse_line("inspect 0 0 32 32"), old)
+    brain._inspect(parse_line("inspect 96 64 32 32"), old)
+    image = Image.new("RGB", (old.width, old.height), "white")
+    image.paste("black", (112, 80, 128, 96))
+    brain.ring.push(Frame(encode_jpeg(image), *image.size, 0.2))
+    asyncio.run(brain.run("Explain the fields"))
+    call = brain.provider.calls[0]
+    assert call["images"] == 2 and "shows inspect (0, 0, 32, 32)" in call["messages"][1].content
+    assert "shows inspect (96" not in call["messages"][1].content
+
+
+def test_final_reply_does_not_decode_an_unused_zoom(monkeypatch):
+    brain, _ = guide_brain(['inspect 0 0 10 10\ndone "Explained"\n'])
+    monkeypatch.setattr(Image, "open", lambda *_: pytest.fail("no next turn"))
+    asyncio.run(brain.run("Explain the field"))
+    assert len(brain.provider.calls) == 1
 
 
 @pytest.mark.parametrize("screens", [1, 2, 3])

@@ -56,7 +56,7 @@ def crop_png(frame, a):
 
 
 # Coordinate lines that post no input and read the turn's own frame (the
-# brain crops inspect's zoom from it before the client runs the line): a
+# brain verifies the same pixels before sending the zoom next turn): a
 # screen that changed since cannot make them act on the wrong thing.
 READS_ITS_FRAME = frozenset({"inspect"})
 

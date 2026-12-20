@@ -38,6 +38,24 @@ import LetItCookCore
         #expect(!c.queue.sync { c.regionPending })
     }
 
+    @Test func privateFramesDistinguishReplacementWindowsWithoutSharingIdentifiers() throws {
+        var frames = [CapturedFrame]()
+        let c = try capture(cropped: false) { frames.append($0) }
+        let first = AppWindow(id: 93301, pid: 731, frame: original.bounds)
+        let second = AppWindow(id: 93302, pid: first.pid, frame: first.frame)
+        let moved = AppWindow(id: second.id, pid: first.pid, frame: first.frame.offsetBy(dx: 1, dy: 0))
+        let pixels = try SecureFieldMaskTests.white()
+        for visible in [[first], [first], [second], [first], [first, second], [second, first], [moved, first]] {
+            c.appWindows = { [weak c] _ in c?.maskBounds(visible) ?? [] }
+            c.emit(pixels, width: 160, height: 120, changed: [], area: original)
+        }
+        #expect(frames.map { $0.meta.window_revision } == [1, 1, 2, 3, 4, 5, 6])
+        #expect(frames[0].jpeg == frames[2].jpeg && frames[0].meta.windows == frames[2].meta.windows)
+        let json = String(decoding: try JSONEncoder().encode(frames.map(\.meta)), as: UTF8.self)
+        #expect(json.contains("window_revision") && !json.contains("93301") && !json.contains("93302"))
+        c.stop()
+    }
+
     @Test func aMoveRejectsTheOldBufferEvenAtExactlyTheNewSize() async throws {
         var frames: [CapturedFrame] = []
         let c = try capture { frames.append($0) }

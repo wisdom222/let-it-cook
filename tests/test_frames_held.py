@@ -251,6 +251,7 @@ def test_an_instant_command_does_nothing_and_names_a_hold_that_lasts():
 
 
 def test_resume_needs_a_post_clear_frame_even_for_same_pixels_time_and_restarted_sequence(monkeypatch):
+    from letitcook.commands import parse_line
     from letitcook.providers.fake import FakeProvider
 
     async def run():
@@ -273,7 +274,7 @@ def test_resume_needs_a_post_clear_frame_even_for_same_pixels_time_and_restarted
             b = s.brain(planning=True, model=planner)
             b.cfg.frames_per_turn = 4
             b.cfg.verify_done = False
-            b.extra_images.append(old)
+            b._inspect(parse_line("inspect 10 12 30 25"), old)
             work = asyncio.create_task(b.run("Read label"))
             cmd = (await until(ws, "computer.commands"))["cmds"][0]
             await ack(ws, cmd)

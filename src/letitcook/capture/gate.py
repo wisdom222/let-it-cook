@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import nullcontext
 
 from PIL import Image, ImageChops, ImageStat
 
@@ -33,6 +34,25 @@ def encode_jpeg(img: Image.Image, quality: int = 70) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality, optimize=False)
     return buf.getvalue()
+
+
+def zooms(source: Frame, current: Frame, boxes):
+    """Decode each masked view once. An animation outside the box can leave a valid zoom."""
+    previous = nullcontext() if source.jpeg == current.jpeg else Image.open(io.BytesIO(source.jpeg))
+    with previous as earlier, Image.open(io.BytesIO(current.jpeg)) as image:
+        for box in boxes:
+            crop = image.crop(box)
+            if earlier and crop != earlier.crop(box):
+                continue
+            scale = min(4, 640 / max(crop.size))
+            if scale > 1:
+                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            yield (
+                box,
+                Frame(
+                    encode_jpeg(crop, 80), *crop.size, current.t, label=f"inspect {box}", generation=current.generation
+                ),
+            )
 
 
 def thumbnail(img: Image.Image) -> Image.Image:

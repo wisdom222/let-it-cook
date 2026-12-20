@@ -287,6 +287,20 @@ On a Mac with one active display, the same FixtureApp window moved 80 points hor
 
 Separate tests simulated switching between 1× and 2× displays, including identical output dimensions, a failed update, a move back, and late pixels and password scans. Physical multi-display behavior still needs a second monitor.
 
+### Inspecting the same view
+
+Each service ran 960 two-turn Guide requests with a scripted planner, synthetic 1,280 × 800 JPEGs and a simulated Accessibility hint. Seven changes covered the display, scale, crop, number of windows, a replacement at the same bounds, a switch back and a change to the requested pixels. Both [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) and [Let it Cook e8aa4d9](https://github.com/wisdom222/let-it-cook/commit/e8aa4d9) reused the old zoom and hint in all 560 changed cases. The revised planner reused neither. It retained the requested detail in the other 400 cases.
+
+| Two local turns, p50 / p95 ms | Freefall | e8aa4d9 | View checks |
+|---|---:|---:|---:|
+| Four different regions | 10.33 / 12.43 | 10.33 / 12.30 | 4.14 / 4.38 |
+| Same region four times | 11.17 / 13.48 | 11.29 / 13.54 | 2.88 / 3.10 |
+| Animation away from region | 3.06 / 3.97 | 3.04 / 3.95 | 4.67 / 5.06 |
+
+Second-turn image bytes fell from 220.9 MB on each previous build to 191.5 MB. Peak memory was 42.3 / 42.8 / 44.9 MiB. Median CPU time with four regions was 10.20 / 10.18 / 4.07 ms. Checking an animation costs an extra decode. All runs kept two planner calls per request, with no paid tokens, network access or real input.
+
+A separate 288-request socket test changed the private window counter during simulated speech recognition. The service stopped 144 stale clicks, scrolls and pointer questions that e8aa4d9 let through. All 72 stable requests and 72 independent Tab presses still passed. A Swift test supplied replacement windows and checked the outgoing counter on identical pixels. Neither test measures how quickly macOS reports a window switch.
+
 ### Starting and stopping on the Mac
 
 A debug Swift harness started a real local Python service with a demo planner on a free loopback port. Each comparison ran eight launches in each of four blocks, earlier then revised then revised then earlier. Start time ends at the launcher's ready result. Each trial also verified a listening socket and the selected planner before timing shutdown.

@@ -351,7 +351,10 @@ class Brain:
         self.recall: Callable[[], list[str]] | None = None
         self.handoff = ""
         self.timings: list[ActionTiming] = []
-        self.extra_images: list[Frame] = []
+        self._turn_scope = None
+        self._inspect_source: Frame | None = None
+        self._inspect_view = None
+        self._boxes: dict[tuple[int, int, int, int], None] = {}
         self.interrupted = asyncio.Event()
         self._reads: set[asyncio.Timeout] = set()
         # A terminal confirmation is open, and when the last one opened and
@@ -1447,41 +1450,37 @@ class Brain:
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
 
     def _inspect(self, cmd: Command, frame: Frame) -> None:
-        """Crop the region from the newest frame for the next turn, plus AX info."""
-        from io import BytesIO
-
-        from PIL import Image
-
+        """Remember the bounds only. A final reply needs no crops or Accessibility reads."""
         a = cmd.args
         left, top = max(0, a["x"]), max(0, a["y"])
         right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
         if right <= left or bottom <= top:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
-        box = (left, top, right, bottom)
+        self._inspect_source = frame
+        self._inspect_view = frame.layout, self._turn_scope, self._plan_app
+        self._boxes[left, top, right, bottom] = None
+
+    def _zooms(self, frame, continuous):
+        from ..capture.gate import zooms
+
+        source, self._inspect_source = self._inspect_source, None
+        boxes, self._boxes = self._boxes, {}
+        if not continuous or self._inspect_view != (frame.layout, self._turn_scope, self._plan_app):
+            return []
+        images = []
         try:
-            img = Image.open(BytesIO(frame.jpeg))
-            crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
-            self.extra_images.append(
-                Frame(
-                    buf.getvalue(),
-                    crop.width,
-                    crop.height,
-                    frame.t,
-                    label=f"inspect {box}",
-                    generation=frame.generation,
-                )
-            )
-        except Exception as exc:
-            self.feedback.append(f"inspect failed: {exc}")
-            return
+            for box, crop in zooms(source, frame, boxes):
+                images.append(crop)
+                self._inspect_center(box, frame)
+        except (OSError, ValueError):
+            self.feedback.append("inspect failed: could not read this region")
+        return images
+
+    def _inspect_center(self, box, frame):
         if self.ax_chain and frame.display is not None:
             # The right and bottom edges are exclusive. Mapping uses pixel centers.
+            left, top, right, bottom = box
             gx, gy = Mapping.for_frame(frame).to_global((left + right - 1) / 2, (top + bottom - 1) / 2)
             try:
                 chain = self.ax_chain(gx, gy)
@@ -1603,10 +1602,9 @@ class Brain:
         if self._stopping() or self.clock.now() >= self._deadline or (self.frame_ready and not self.frame_ready(start)):
             return 0  # an accessibility read or target decision can outlast the request
         # A newer screenshot may have arrived during either read.
-        frames = self.ring.latest(self.cfg.frames_per_turn)
+        frames, continuous = self.ring.for_turn(self.cfg.frames_per_turn, self._inspect_source)
         frame = frames[-1]
-        if self.extra_images:
-            self.extra_images = [f for f in self.extra_images if f.generation == frame.generation]
+        crops = self._zooms(frame, continuous) if self._boxes else []
         self.table = table = self.elements.for_frame(frame) if self.elements else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1620,11 +1618,9 @@ class Brain:
                 self._clock_changed(t)
             else:
                 self._awaiting_feedback.append((generation, t))
-        if self.extra_images:
+        if crops:
             # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
-            )
+            zooms = ". ".join(f"Image {i} shows {crop.label}" for i, crop in enumerate(crops, len(frames) + 1))
             self.feedback.append(
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
@@ -1659,8 +1655,7 @@ class Brain:
             parts["hints"] = [*hints, ground[1]]
         context = build_context(**parts)
         self.feedback = []
-        images = list(frames) + self.extra_images
-        self.extra_images = []
+        images = frames + crops
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,

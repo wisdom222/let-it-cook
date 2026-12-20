@@ -106,18 +106,26 @@ def test_once_per_turn_a_later_turn_may_be_planned_again_too():
 
 
 def test_transient_failure_recovers_with_feedback_and_one_copy_of_inspected_pixels():
+    from PIL import Image
+
+    from letitcook.capture import encode_jpeg
+    from letitcook.commands import parse_line
+
     brain, _, backend, _ = _live("", max_turns=1)
     brain.provider = Planner(httpx.ConnectError("test outage"), "click 100 200\n")
     brain.feedback.append("The app refused Save.")
-    zoom = Frame(b"crop", 40, 20, 0.0, label="previous zoom")
-    brain.extra_images.append(zoom)
+    screen = brain.ring.newest()
+    screen.jpeg = encode_jpeg(Image.new("RGB", (screen.width, screen.height)))
+    brain._inspect(parse_line("inspect 10 20 10 5"), screen)
     result = asyncio.run(brain.run("open the report"))
     assert result.status != "error" and result.turns == 1 and _clicks(backend) == 1
     first, second = brain.provider.calls
-    assert first["images"] == second["images"] == [brain.ring.newest(), zoom]
+    assert len(first["images"]) == 2 and first["images"] == second["images"]
+    original, zoom = first["images"]
+    assert original is screen and (zoom.width, zoom.height) == (40, 20)
     for call in (first, second):
         context = call["messages"][1].content
-        assert context.count("The app refused Save.") == context.count("previous zoom") == 1
+        assert context.count("The app refused Save.") == context.count("shows inspect (10, 20, 20, 25)") == 1
 
 
 @pytest.mark.parametrize("output", ["click 10", "click 10 20\n", Delta("click", 9), " "])
