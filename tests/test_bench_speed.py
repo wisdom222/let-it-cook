@@ -76,6 +76,17 @@ def test_silence_has_no_speech_end(bench):
     assert bench.last_voiced_s(b"\0\0" * bench.RATE) == 0.0
 
 
+def test_visible_reactions_have_changed_pixels_and_matching_controls(bench):
+    fixture = bench.BenchFixture()
+    first = fixture.render()
+    assert fixture.apply("press cmd+f")
+    opened = fixture.render()
+    assert opened != first
+    assert any(e.get("placeholder") == "Find" for e in fixture.elements())
+    assert not fixture.apply("press cmd+f") and fixture.render() == opened
+    assert fixture.apply("scroll 10 20 0 -4") and fixture.render() != opened
+
+
 def test_replay_covers_every_fixture_a_fan_and_a_cough(bench, tmp_path):
     results = bench.replay(args(tmp_path, runs=2))
     assert {"pause", "trailing", "scroll+fan", "scroll+cough", *bench.SCENARIOS} <= set(results)

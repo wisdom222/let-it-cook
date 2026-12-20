@@ -110,6 +110,7 @@ def count_model_frames():
 
 FIELD = (40, 120, 652, 168)
 BUTTON = (668, 120, 800, 168)
+FIND = (544, 44, 800, 82)
 
 
 def pct(xs: list[float], q: float) -> float | None:
@@ -181,6 +182,12 @@ class BenchFixture:
         d.rectangle(BUTTON, fill=(60, 120, 255))
         d.text((BUTTON[0] + 40, BUTTON[1] + 16), "Search", fill=(255, 255, 255))
         d.text((40, 220), self.result, fill=(0, 0, 0))
+        if self.find_open:
+            d.rectangle(FIND, fill="white", outline=(60, 120, 255), width=2)
+            d.text((FIND[0] + 8, FIND[1] + 12), "Find", fill="gray")
+        if self.scrolled:
+            top = 18 + self.scrolled * 25
+            d.rectangle((W - 14, top, W - 6, top + 60), fill="gray")
         if self.busy:  # a live banner (a video, a ticker): pixels change, the accessibility table does not
             d.rectangle(BANNER, fill=(30, 30, 40))
             d.rectangle((0, BANNER[1], (self.tick * 53) % W, BANNER[1] + 12), fill=(255, 170, 0))
@@ -195,7 +202,7 @@ class BenchFixture:
         def box(r):
             return dict(x=r[0], y=r[1], w=r[2] - r[0], h=r[3] - r[1])
 
-        return [
+        rows = [
             dict(
                 n=1,
                 role="AXTextField",
@@ -207,6 +214,9 @@ class BenchFixture:
             dict(n=2, role="AXButton", title="Search", id="search-button", **box(BUTTON)),
             dict(n=3, role="AXStaticText", value=self.result, id="result-label", **box((40, 220, 400, 236))),
         ]
+        if self.find_open:
+            rows.append(dict(n=4, role="AXTextField", placeholder="Find", id="find-bar", **box(FIND)))
+        return rows
 
     def search(self) -> None:
         self.result = f"Results for {self.query}" if self.query else "Type something first"

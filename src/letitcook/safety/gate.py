@@ -289,7 +289,7 @@ def join_continuations(text: str) -> str:
 def _bare_words(value: str) -> str:
     if "'" in value or '"' in value:
         value = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", value)
-    return re.sub(r"\\(?=[A-Za-z0-9])", "", value) if "\\" in value else value
+    return re.sub(r"\\(?=[A-Za-z0-9./-])", "", value) if "\\" in value else value
 
 
 def normalize_for_deny(text: str) -> str:

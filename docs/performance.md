@@ -143,6 +143,8 @@ Run `make bench RUNS=8 SEED=23`. For the baseline, run `python scripts/bench_spe
 
 Median completion was 2.20× faster for search, 2.44× faster for the button and 2.95× faster for reading a visible static label. The other timings are close to baseline. Reading the named label required no model frames. The two controls each reduced model-bound frames from four to one. The safety decision still sees a frame in this setup.
 
+The historical Find and Scroll scenarios above changed internal state without drawing the result. The current fixture draws a Find field and includes it in the accessibility table, and moves a scroll indicator. Two four-trial pairs alternated the previous and corrected fixtures against the **same** Let it Cook runtime at 4ba7d92 (Find only, seed 23). Median first action took 2,068 and 2,071 ms. Median completion took 3,974 and 2,633 ms. The older fixture made the service wait out its 1.5 second screen response timeout. This difference measures the fixture correction. Use one fixture version for both sides of any new comparison.
+
 For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
 
 ### A spoken request through a simulated app
@@ -366,6 +368,8 @@ Four pairs of runs alternated 70d2423 and 875e177. Each cell is the median of fo
 | 1,730 characters in numbered Chinese lines | 408.91 | 124.84 |
 | 2,000 distinct Chinese characters, Command held | 2,391.85 | 616.95 |
 | 1,981 characters ending in Q, Command held | 2,449.64 | 178.50 |
+
+The [subsequent upstream fixture](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/clients/brain/gate/tests/fixtures/gate_cases.json) expanded coverage to 52,103 text rows. Treating escaped punctuation in paths and flags consistently removed 22 missed denials. The revised checks agreed on normalization and denial across all rows and on all 4,294 macOS actions.
 
 ### Resolving a named Mac control
 
