@@ -47,7 +47,7 @@ import Testing
         let s = verifiedSession(config: cfg, overlay: overlay)
         s.latest = map
         var window: UInt32 = 1
-        s.windowAt = { _ in (window, 42) }
+        s.windowAt = { _ in AppWindow(id: window, pid: getpid(), frame: screen) }
         var events = [Envelope]()
         s.connection.sentTap = { events.append($0) }
         s.beginPointing(at: point)
@@ -82,7 +82,7 @@ import Testing
         s.handle(Envelope(type: EventType.sessionCreated, ts: 0,
                           data: ["session": "s", "audio_cancel": .bool(supported)]))
         s.latest = map
-        s.windowAt = { _ in (1, 42) }
+        s.windowAt = { _ in AppWindow(id: 1, pid: getpid(), frame: screen) }
         var events = [Envelope]()
         s.connection.sentTap = { events.append($0) }
         s.beginPointing(at: point)
@@ -101,7 +101,7 @@ import Testing
         let overlay = OverlayController()
         let s = verifiedSession(config: cfg, overlay: overlay)
         s.latest = map
-        s.windowAt = { _ in (1, 42) }
+        s.windowAt = { _ in AppWindow(id: 1, pid: getpid(), frame: screen) }
         s.beginPointing(at: point)
         #expect(overlay.model.anchor == nil)
     }

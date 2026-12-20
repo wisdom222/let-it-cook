@@ -160,6 +160,11 @@ class Intent:
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
+    point_id: str | None = None  # the Mac retains the window for this push-to-talk request
+
+    @property
+    def gesture(self) -> bool:
+        return self.kind in ("click", "scroll", "repeat")
 
     @property
     def review_key(self) -> str | None:

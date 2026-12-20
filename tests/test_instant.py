@@ -957,6 +957,59 @@ def test_direct_input_stays_on_the_app_that_matched_the_request(monkeypatch, tex
     assert not net.calls
 
 
+@pytest.mark.parametrize("words", ["click", "double click", "right click", "scroll down", "press tab"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_only_a_direct_spoken_gesture_echoes_its_recording(monkeypatch, words, pinned):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run", stt=f"fake:{words}", capabilities=["point.window"]) as (ws, s):
+            data = dict(pointer=dict(x=110, y=60)) if pinned else {}
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x20" * 24000)
+            await ws.send(json.dumps(dict(type="input.audio.end", id="spoken", data=data)))
+            if not pinned and "click" in words:
+                assert "pointer" in (await until(ws, "error", code="instant"))["message"]
+                assert not s.acted
+                return
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c.get("point_id") == ("spoken" if words != "press tab" else None)
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert "point_id" not in c and c["line"] == "scroll 64 48 0 360"
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("token", [None, "", 12, "r" * 129])
+def test_a_missing_recording_id_cannot_turn_a_bound_scroll_into_an_unbound_one(monkeypatch, token):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run", stt="fake:scroll down", capabilities=["point.window"]) as (ws, s):
+            await s.listen(b"\x00\x20" * 24000, point=dict(x=110, y=60), request_id=token)
+            assert not s.acted and s.job is None
+            assert "point" in (await until(ws, "error", code="audio"))["message"].lower()
+
+    asyncio.run(run())
+
+
+def test_scroll_outside_the_display_cannot_fall_back_to_the_center(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run", stt="fake:scroll down", capabilities=["point.window"]) as (ws, s):
+            await s.listen(b"\x00\x20" * 24000, point=dict(x=164, y=60), request_id="edge")
+            assert "pointer" in (await until(ws, "error", code="instant"))["message"].lower()
+            assert not s.acted
+
+    asyncio.run(run())
+
+
 def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
     """Voice: synthesized PCM and a fake recognizer, never the microphone."""
     NoNetwork(monkeypatch)

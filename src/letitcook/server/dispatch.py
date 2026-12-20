@@ -219,7 +219,7 @@ class WireSink(Executor):
         self.scripted = scripted
         self.clipboard_said = False
         self.instant_target = None  # app and capture layout that matched a direct request
-        self.browser_only = False
+        self.instant = None
         self.bound_table = self.search = None  # reviewed controls and direct named actions
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
@@ -253,8 +253,11 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
-        if self.browser_only and cmd.verb == "press":
-            item["browser_only"] = True
+        if self.instant:
+            if self.instant.browser and cmd.verb == "press":
+                item["browser_only"] = True
+            if self.instant.point_id and cmd.verb in ("click", "double", "scroll"):
+                item["point_id"] = self.instant.point_id
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.

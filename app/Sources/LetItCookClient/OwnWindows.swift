@@ -3,10 +3,14 @@ import Foundation
 
 /// Visible document windows in front-to-back order. Drive's obstruction
 /// check separately includes panels, banners and higher window levels.
-struct AppWindow {
+struct AppWindow: Equatable {
     let id: CGWindowID
     let pid: pid_t
     let frame: CGRect
+
+    static func at(_ point: CGPoint, excluding pid: pid_t = getpid()) -> AppWindow? {
+        visible().first { $0.pid != pid && $0.frame.contains(point) }
+    }
 
     static func visible(pid: pid_t? = nil, in rows: NSArray? = nil) -> some Sequence<AppWindow> {
         // Bridge only the rows we visit. A point lookup stops on the first match.

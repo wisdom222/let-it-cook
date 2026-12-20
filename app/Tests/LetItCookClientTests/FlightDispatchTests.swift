@@ -76,6 +76,82 @@ import Testing
         #expect(!s.inputUnfinished)
     }
 
+    @MainActor @Test(arguments: [InputMode.drive, .background],
+                     ["click", "double", "scroll", "toolbar", "window", "moved", "owner", "lost", "release",
+                      "pixel", "stale", "new", "escape", "other", "remapped", "held", "live", "copy", "rebound",
+                      "between", "previous"])
+    func spokenGesturesUseOnePointAfterTheQueueWait(mode: InputMode, scenario: String) async throws {
+        let poster = RecordingPoster()
+        var cfg = SessionConfig()
+        cfg.mode = mode
+        cfg.captureEnabled = false
+        cfg.driveConsent = true
+        let s = verifiedSession(config: cfg, poster: poster)
+        let app = try #require(ProcessIdentity.of(getpid()))
+        s.executor.boundTarget = { app }
+        s.executor.frontmostPID = { app.pid }
+        s.executor.preferAX = false
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: s.clock.now(), changedRect: nil)
+        var win: AppWindow? = AppWindow(id: 1, pid: app.pid, frame: Self.display.bounds)
+        s.windowAt = { _ in win }
+        var end: Envelope?, result: ExecOutcome?
+        s.connection.sentTap = { if $0.type == EventType.inputAudioEnd { end = $0 } }
+        s.events.commandDone = { _, out in result = out }
+        s.beginAudio()
+        if scenario != "toolbar" { s.beginPointing(at: CGPoint(x: 21.4, y: 61.5)) }
+        if scenario == "previous" {
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+        }
+        if scenario == "release" { win = nil }
+        s.endAudio()
+        let request = try #require(end)
+        #expect(s.capabilities.contains("point.window"))
+        let lines = ["toolbar": "scroll 756 491 0 120", "release": "scroll 756 491 0 120", "scroll": "scroll 21 61 0 120",
+                     "double": "double 21 61", "pixel": "click 22 61", "other": "press a", "copy": "copy 1 2 30 40"]
+        var c = WireCommand(cmdID: "voice", line: lines[scenario] ?? "click 21 61", frameSeq: 1, mode: mode.rawValue)
+        c.point_id = scenario == "stale" ? "earlier" : request.id
+        if scenario == "rebound" {
+            s.executor.boundTarget = { ProcessIdentity(pid: app.pid, startSec: app.startSec + 1, startUsec: 0) }
+            s.executor.targetAlive = { _ in true }
+        }
+        s.work.suspend()
+        s.queue = [c]
+        s.pump()
+        switch scenario {
+        case "window": win = AppWindow(id: 2, pid: app.pid, frame: Self.display.bounds)
+        case "moved": win = AppWindow(id: 1, pid: app.pid, frame: Self.display.bounds.offsetBy(dx: 1, dy: 0))
+        case "owner": s.executor.targetAlive = { _ in false }
+        case "lost": win = nil
+        case "new": s.beginAudio()
+        case "live": s.startLive()
+        case "between": s.windowAt = { _ in poster.log.isEmpty ? win : nil }
+        case "escape": s.escapePressed()
+        case "remapped": s.latest?.display.x += 1
+        case "held":
+            #expect(s.executor.execute(.hold(key: "shift"), mapping: nil).ok)
+            poster.clear()
+        default: break
+        }
+        s.work.resume()
+        await waitUntil { result != nil }
+        if scenario == "between" {
+            #expect(result?.error == "action_unverified" && poster.log.map(\.0.kind) == [.mouseMove])
+            return
+        }
+        if let count = ["click": 3, "double": 5, "scroll": 2, "toolbar": 2, "previous": 3][scenario] {
+            #expect(result?.ok == true && poster.log.count == count)
+            poster.clear()
+            result = nil
+            c.cmd_id = "again"
+            s.queue = [c]
+            s.pump()
+            await waitUntil { result != nil }
+        }
+        #expect(result?.error == "stale_target" && poster.log.isEmpty)
+        _ = s.executor.releaseAll()
+    }
+
     @MainActor @Test(arguments: [InputMode.drive, .background], ["browser", "other", "explicit", "held", "changed"])
     func browserPhraseChecksTheActualRecipient(mode: InputMode, scenario: String) async throws {
         let poster = RecordingPoster()

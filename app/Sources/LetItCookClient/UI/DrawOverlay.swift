@@ -323,7 +323,7 @@ public final class DrawOverlayController {
     public static func window(at p: CGPoint, excluding pid: pid_t = ProcessInfo.processInfo.processIdentifier)
         -> (id: UInt32, origin: CGPoint, pid: pid_t)?
     {
-        AppWindow.visible().first { $0.pid != pid && $0.frame.contains(p) }.map { ($0.id, $0.frame.origin, $0.pid) }
+        AppWindow.at(p, excluding: pid).map { ($0.id, $0.frame.origin, $0.pid) }
     }
 
     static func origin(of window: UInt32) -> CGPoint? {

@@ -594,6 +594,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var front_revision: UInt32?
     /// Require a registered web handler for a browser shortcut.
     public var browser_only: Bool?
+    /// The push-to-talk event whose window the Mac must still see at this point.
+    public var point_id: String?
     public var element: ElementRef?
     /// The line took the brain's fast safety path: act through AX only, and
     /// refuse with `ax_focus_failed` rather than click or type at the

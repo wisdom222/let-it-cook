@@ -492,6 +492,7 @@
         "frame_seq": {"type": "integer", "minimum": 0},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "On direct Drive input and unbound Background keys going to the foreground, the client.state revision used to choose the action. Reject if the foreground process or key recipient changed."},
         "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
+        "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},

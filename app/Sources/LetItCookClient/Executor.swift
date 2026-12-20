@@ -64,6 +64,8 @@ public final class Executor {
     /// Scoped to one command on the serial input queue. Releases bypass it.
     enum Interruption { case stopping, moved }
     var interruption: () -> Interruption? = { nil }
+    /// A spoken gesture already resolved the window under the point.
+    var pointPID: pid_t?
     var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -451,7 +453,7 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor, waitForLaunch: cursor == nil) else { return fail("no_target_app") }
+        guard let pid = pointPID ?? targetPID(at: cursor, waitForLaunch: cursor == nil) else { return fail("no_target_app") }
         if browserOnly, let failure = checkBrowser(pid) { return failure }
         if !held.isEmpty && lastPID != pid {
             releaseAll()

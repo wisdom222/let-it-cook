@@ -295,6 +295,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = LetItCook.capabilities
+        c.append("point.window")
         if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
            config.captureMode == .screen, config.targetApp == nil {
             c.append("open.active")
@@ -601,10 +602,10 @@ public final class ClientSession {
 
     // MARK: - Outgoing
 
-    func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false) {
+    func send<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false, id: String = Envelope.newID()) {
         guard brainVerified, let data = try? JSONValue.from(payload) else { return }
-        let event = Envelope(type: type, session: sessionID, ts: clock.now(), data: data)
-        if type == EventType.liveStart { discardAudioRetry(); liveRequest = event.id }
+        let event = Envelope(type: type, id: id, session: sessionID, ts: clock.now(), data: data)
+        if type == EventType.liveStart { discardAudioRetry(); clearPoint(); liveRequest = event.id }
         if type == EventType.inputAudioEnd, let take = retryAudio {
             take.id = event.id
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, id = event.id] in
@@ -661,6 +662,8 @@ public final class ClientSession {
 
     public func beginAudio() {
         discardAudioRetry()
+        clearPoint()
+        centerScroll = true
         if brainVerified, !stopped, live == nil, config.ownerToken != nil, config.localRetry != nil {
             retryAudio = AudioRetry()
         }
@@ -695,30 +698,32 @@ public final class ClientSession {
         take.pcm = Data()
     }
 
-    // Only the global talk shortcut supplies a point. A toolbar click is
-    // over our UI. Bind at key-down and recheck the same window at release.
-    private var pin: (point: CGPoint, mapping: Mapping, window: UInt32, owner: pid_t)?
-    var windowAt: (CGPoint) -> (id: UInt32, pid: pid_t)? = { p in
-        DrawOverlayController.window(at: p).map { ($0.id, $0.pid) }
-    }
-
-    private func pointedWindow(_ p: CGPoint) -> (id: UInt32, pid: pid_t)? {
-        guard framesHeld == nil, let map = latest, map.toShot(p.x, p.y) != nil,
-              let w = windowAt(p) else { return nil }
-        if config.targetApp != nil || config.captureMode == .app, w.pid != executor.appPID { return nil }
-        return w
-    }
+    // A toolbar request can scroll the center. A lost shortcut point never can.
+    private typealias Pin = (point: CGPoint, mapping: Mapping, window: AppWindow, owner: ProcessIdentity)
+    private var pin: Pin?
+    private var centerScroll = false
+    private typealias SubmittedPoint = (id: String, pin: Pin?, until: ContinuousClock.Instant)
+    private var submitted: SubmittedPoint?
+    var windowAt: (CGPoint) -> AppWindow? = { AppWindow.at($0) }
 
     public func beginPointing(at p: CGPoint = Displays.pointer) {
         clearPoint()
-        guard !stopped, let map = latest, let w = pointedWindow(p) else { return }
-        pin = (p, map, w.id, w.pid)
+        guard !stopped, framesHeld == nil, let map = latest, map.toShot(p.x, p.y) != nil,
+              let w = windowAt(p), let owner = ProcessIdentity.of(w.pid) else { return }
+        if !canPoint(to: owner) { return }
+        pin = (p, map, w, owner)
         overlay?.model.anchor = p
     }
 
     private func clearPoint() {
         pin = nil
+        centerScroll = false
+        generationLock.withLock { submitted = nil }
         overlay?.model.anchor = nil
+    }
+
+    private func canPoint(to owner: ProcessIdentity) -> Bool {
+        (executor.boundTarget == nil && config.targetApp == nil) || executor.keyTarget() == owner
     }
 
     private var canCancelAudio = false
@@ -737,14 +742,30 @@ public final class ClientSession {
     }
 
     public func endAudio() {
-        defer { clearPoint() }
         if capturer != nil { publishState() }
+        let id = Envelope.newID()
         var data = [String: ClientState.Point]()
-        if let pin, pin.mapping == latest, let w = pointedWindow(pin.point),
-           pin.window == w.id, pin.owner == w.pid {
+        if let pin, pin.mapping == latest, framesHeld == nil, canPoint(to: pin.owner),
+           executor.targetAlive(pin.owner), windowAt(pin.point) == pin.window {
             data["pointer"] = ClientState.Point(x: pin.point.x, y: pin.point.y)
         }
-        send(EventType.inputAudioEnd, data, lookup: true)
+        let accepted = centerScroll || !data.isEmpty, saved = pin
+        clearPoint()
+        if accepted { generationLock.withLock { submitted = (id, saved, .now + .seconds(30)) } }
+        send(EventType.inputAudioEnd, data, lookup: true, id: id)
+    }
+
+    /// Check on the input queue, including between moving and pressing.
+    private func acceptsPoint(_ id: String, _ command: Command, mapping: Mapping?) -> Bool {
+        guard let request = generationLock.withLock({ submitted }), request.id == id,
+              .now < request.until, let mapping, let p = command.point else { return false }
+        guard let pin = request.pin else {
+            return command.verb == "scroll" && p == (mapping.shotW / 2, mapping.shotH / 2)
+        }
+        let actual = mapping.toGlobal(Double(p.x), Double(p.y))
+        return mapping == pin.mapping && mapping.toShot(pin.point.x, pin.point.y).map { $0 == p } == true
+            && canPoint(to: pin.owner) && executor.targetAlive(pin.owner)
+            && windowAt(CGPoint(x: actual.x, y: actual.y)) == pin.window
     }
 
     public private(set) var supportsRoutines = false
@@ -1478,6 +1499,10 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        if cmd.point_id != nil, !["click", "double", "scroll", "release"].contains(command.verb) {
+            finish(cmd, .staleTarget)
+            return
+        }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type = command {
             insertPending = false
@@ -1563,6 +1588,8 @@ public final class ClientSession {
         }
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil
         let expected = command.isMutating ? cmd.front_revision : nil
+        let pointID = command.isMutating ? cmd.point_id : nil
+        let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
         let recipient = lastFront
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
@@ -1573,15 +1600,19 @@ public final class ClientSession {
                     return positioned && self.geometry != revision ? .moved : nil
                 }
                 if let change { return change }
+                if let pointID, backend.held.button == nil, !self.acceptsPoint(pointID, command, mapping: mapping) {
+                    return .moved
+                }
                 if expected != nil {
                     guard let recipient, backend.frontmostPID() == recipient.pid, backend.targetAlive(recipient) else { return .moved }
                     if backend.mode == .background, backend.targetPID(at: nil) != recipient.pid { return .moved }
                 }
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
-            defer { backend.interruption = { nil } }
+            backend.pointPID = pointPID
+            defer { backend.interruption = { nil }; backend.pointPID = nil }
             let out: ExecOutcome
-            if backend.interrupted {
+            if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
@@ -1617,6 +1648,7 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        if let id = cmd.point_id, submitted?.id == id { generationLock.withLock { submitted = nil } }
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
@@ -1657,6 +1689,7 @@ public final class ClientSession {
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
         generation = UUID()
+        if scope != nil { clearPoint() }  // an earlier task can finish while the user is speaking
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

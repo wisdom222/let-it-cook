@@ -169,6 +169,10 @@ class NoModel:
         raise RuntimeError("direct commands never call the planner")
 
 
+def _request_id(value):
+    return isinstance(value, str) and 0 < len(value) <= 128
+
+
 def _point(value):
     """A client-sent {x, y} in global points, or None."""
     if not isinstance(value, dict):
@@ -711,12 +715,7 @@ class Session:
         ):
             return False
         self.idle()
-        if (
-            self.live is not None
-            or self.guard_tripped()
-            or not isinstance(request_id, str)
-            or not 0 < len(request_id) <= 128
-        ):
+        if self.live is not None or self.guard_tripped() or not _request_id(request_id):
             raise ValueError("memory lookup unavailable")
         self.break_continuity()
         await self.label("Listening")
@@ -727,13 +726,7 @@ class Session:
         return True
 
     def mac_retry(self, request_id):
-        return (
-            self.owner
-            and "speech.local" in self.capabilities
-            and self.live is None
-            and isinstance(request_id, str)
-            and 0 < len(request_id) <= 128
-        )
+        return self.owner and "speech.local" in self.capabilities and self.live is None and _request_id(request_id)
 
     async def transcribe(self, pcm, early=None, request_id=None):
         """Recover short push-to-talk requests locally without another upload."""
@@ -808,7 +801,7 @@ class Session:
                     self.validate_mode(self.mode)
                     self.start_instant(text, intent, user=True, point=point)
                     return
-            await self.start(text, user=True, point=point, review_keys=check)
+            await self.start(text, user=True, point=point, spoken_id=request_id or "")
         except instant.InstantError as exc:
             self.break_continuity()
             await self.emit("error", code="audio", message=str(exc))
@@ -1326,7 +1319,7 @@ class Session:
         user=False,
         point=None,
         routine_only=False,
-        review_keys=False,
+        spoken_id=None,
     ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1374,7 +1367,12 @@ class Session:
                     intent = instant.named(text, self.current_table(pending=True))
             if intent is not None:
                 target = None
-                if review_keys and (name := intent.review_key):
+                if spoken_id is not None and intent.gesture and "point.window" in self.capabilities:
+                    if not _request_id(spoken_id):
+                        raise instant.InstantError("Point again and repeat the request.")
+                    intent = replace(intent, point_id=spoken_id)
+                review = spoken_id is not None and self.confirmations and mode in ("background", "drive")
+                if review and (name := intent.review_key):
                     with self.input_review("target") as target:
                         if not await self.confirm(f"Press the {name.upper()} key?"):
                             raise instant.InstantError("Key press canceled.")
@@ -1670,7 +1668,7 @@ class Session:
         t = self._begin_task(text, user, instant=intent.kind)
         self.break_continuity()
         targeted = (
-            intent.kind in ("scroll", "repeat")
+            intent.gesture
             or (self.mode == "drive" and intent.kind not in ("open", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
@@ -1690,7 +1688,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
                 b = self.brain(decider=decider, model=NoModel())
-                b.executor.browser_only = intent.browser
+                b.executor.instant = intent
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1709,6 +1707,8 @@ class Session:
                     table = await self.synced_table()
                     frame = self.ring.newest() or frame
                 px = instant.pointer_in_frame(point["x"], point["y"], frame, self.displays) if point else None
+                if point and px is None and intent.gesture:
+                    raise instant.InstantError("The pointer left the shared view. Point again.")
                 lines = [] if reading else instant.plan(intent, frame.width, frame.height, px)
                 if intent.table:
                     bound, layout = binding
@@ -1810,7 +1810,7 @@ class Session:
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
-        if request_id is not None and not (isinstance(request_id, str) and 0 < len(request_id) <= 128):
+        if request_id is not None and not _request_id(request_id):
             raise ValueError("invalid live request id")
         self._live_request = request_id
         self._live_generation += 1  # A refusal also supersedes a previous disconnect.
