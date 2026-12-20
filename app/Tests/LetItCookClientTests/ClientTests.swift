@@ -86,6 +86,35 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(!out.ok && out.error?.hasPrefix("bad_command") == true)
     }
 
+    @Test func aForeignAXLinkIsNotAMissingLink() throws {
+        let root = AXNode.application(pid: .max), foreign = AXNode.application(pid: .max - 1)
+        let e = Executor(mode: .background, poster: RecordingPoster())
+        #expect(try root.owned(root)?.pid == .max)
+        #expect(try root.owned(nil) == nil)
+        #expect(throws: AXNode.OffTarget.self) { try root.owned(foreign) }
+        #expect(throws: AXNode.OffTarget.self) { try e.axClick(foreign, app: root, planned: [], cursor: .zero) }
+        #expect(e.postedCount == 0)
+    }
+
+    @Test(arguments: ["cmd", "shift", "control", "option", "rightshift", "fn"])
+    func backgroundChordsKeepHeldModifiers(key: String) throws {
+        let poster = RecordingPoster(), mapping = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        let e = Executor(mode: .background, poster: poster)
+        e.boundTarget = { ProcessIdentity(pid: .max, startSec: 1, startUsec: 0) }
+        e.targetAlive = { _ in true }
+        #expect(e.execute(.hold(key: key), mapping: nil).ok)
+        for s in ["press return", "press escape", "click 60 40"] {
+            poster.clear()
+            var held = e.held
+            let events = try EventPlanner.plan(line(s), mapping: mapping, held: &held)
+            let out = e.execute(line(s), mapping: mapping)
+            #expect(out.ok && out.via == "pid-events" && e.held.keys == [key])
+            #expect(poster.log.map(\.0) == events && !events.isEmpty)
+            #expect(poster.log.allSatisfy { $0.1 == .process(.max) && $0.0.flags == held.flags })
+        }
+        #expect(e.releaseAll() == [key])
+    }
+
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {
         // A field that takes AX focus but rejects AX text (web views, Electron),
         // while another app (pid 999) stays frontmost: no key event may be posted.
@@ -96,18 +125,18 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
         var clicks = 0
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: true, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { clicks += 1; return ExecOutcome(ok: true, via: "stub-click") })
         #expect(!out.ok && out.error == "off_target_element")
         #expect(clicks == 1)  // it tried to bring the target forward first
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A refused click (e.g. another window covers the field) also posts no keys.
-        let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, matchesFocus: { true }, axInsert: { nil },
+        let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: nil, matchesFocus: { true }, axInsert: { nil },
                                         clickCenter: { ExecOutcome(ok: false, error: "off_target_window: blocked", via: "none") })
         #expect(blocked.error == "off_target_window: blocked" && poster.log.isEmpty)
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
-        let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
+        let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: true, matchesFocus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
     }
@@ -179,7 +208,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(!e.waitFrontmost(42) && checks == 1)
         func press() -> Bool { presses += 1; return true }
         #expect(!e.axAction(press()).ok && presses == 0)
-        let out = e.typeIntoElement("hello", pid: 42, mapping: nil, focus: { false }, axOnly: true,
+        let out = e.typeIntoElement("hello", pid: 42, mapping: nil, focusSet: nil, axOnly: true,
                                     matchesFocus: { true }, axInsert: { nil }, clickCenter: { .staleTarget })
         #expect(out.error == "action_unverified" && e.postedCount == 0)
     }
@@ -406,7 +435,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
             let poster = RecordingPoster()
             let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
             e.frontmostPID = { 42 }
-            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axOnly: true, matchesFocus: { true }, axInsert: { nil },
+            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: nil, axOnly: true, matchesFocus: { true }, axInsert: { nil },
                                         clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
             #expect(!out.ok && out.error == "ax_focus_failed")
             #expect(poster.log.isEmpty && e.postedCount == 0)
@@ -415,13 +444,13 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axOnly: true, matchesFocus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: true, axOnly: true, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
         #expect(!out.ok && out.error == "ax_focus_failed" && poster.log.isEmpty)
         // Without the flag (the normal path) the click fallback is unchanged.
         var clicks = 0
         let normal = Executor(mode: .background, targetApp: "FixtureApp", poster: RecordingPoster())
-        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, matchesFocus: { true }, axInsert: { nil },
+        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: nil, matchesFocus: { true }, axInsert: { nil },
                                    clickCenter: { clicks += 1; return ExecOutcome(ok: false, error: "stub", via: "none") })
         #expect(clicks == 1)
         // The wire field decodes.
@@ -436,7 +465,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
                 let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
                 e.frontmostPID = { 42 }
                 var checked = 0, attempted = 0
-                let out = e.typeIntoElement("example", pid: 42, mapping: nil, focus: { true }, axOnly: scenario == "axOnly",
+                let out = e.typeIntoElement("example", pid: 42, mapping: nil, focusSet: true, axOnly: scenario == "axOnly",
                     matchesFocus: {
                         checked += 1
                         if scenario == "unknown" { return nil }
@@ -455,13 +484,19 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let ex = Executor(mode: .background, poster: RecordingPoster())
         var calls = 0
         func timedOut() -> Bool { calls += 1; return false }
-        for via in ["ax-confirm", "ax-press"] {
+        for via in ["ax-confirm", "ax-press", "ax-focus"] {
             let out = ex.axAction(timedOut(), via: via)
             #expect(!out.ok && out.error == "action_unverified" && out.observed.isEmpty)
             let ok = ex.axAction(true, via: via)
             #expect(ok.ok && ok.via == via && ok.observed.isEmpty)
         }
-        #expect(calls == 2 && ex.postedCount == 0)
+        for fast in [true, false] {
+            let out = ex.typeIntoElement("draft", pid: 42, mapping: nil, focusSet: false, axOnly: fast,
+                matchesFocus: { true }, axInsert: { Issue.record("unexpected edit"); return nil },
+                clickCenter: { Issue.record("unexpected click"); return .staleTarget })
+            #expect(out.error == "action_unverified")
+        }
+        #expect(calls == 3 && ex.postedCount == 0)
     }
 
     @Test func backgroundTypeIntoElementKeepsItsKeyFallback() {
@@ -469,7 +504,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let poster = RecordingPoster()
         let e = Executor(mode: .background, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, matchesFocus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focusSet: true, matchesFocus: { true }, axInsert: { nil },
                                     clickCenter: { Issue.record("no click in background"); return ExecOutcome(ok: true, via: "x") })
         // Not refused for frontmost; whatever it posts goes to one process, never the system stream.
         #expect(out.error != "off_target_element")

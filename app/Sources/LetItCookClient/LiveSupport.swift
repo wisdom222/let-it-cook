@@ -62,7 +62,7 @@ public enum AXSearch {
     static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
                              row: (AXNode, AXElementInfo, ElementReader.Control, CGRect) -> Row) -> (String?, [Row], Bool) {
         guard let a, let m = mapping else { return (nil, [], false) }
-        let root = AXNode.application(pid: a.processIdentifier)
+        let pid = a.processIdentifier, root = AXNode.application(pid: pid)
         var out = [Row]()
         let windows = root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
@@ -81,6 +81,9 @@ public enum AXSearch {
         var seen = 0, incomplete = false
         while seen < maxNodes, out.count < limit, let (n, ancestor, dialog, inherited, isRoot) = stack.popLast() {
             seen += 1
+            // Children from a batched read bypass AXNode.children. A skipped
+            // control makes exact matches in this table ambiguous.
+            guard n.pid == pid else { incomplete = true; continue }
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).

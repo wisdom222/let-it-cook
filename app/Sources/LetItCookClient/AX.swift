@@ -1,15 +1,14 @@
 import AppKit
 import ApplicationServices
 
-/// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
-/// or false instead of throwing, so the executor can fall back to events.
+/// Accessibility reads stay in one process. Input distinguishes an absent
+/// attribute from an explicit reference to a different process.
 public struct AXNode: CustomStringConvertible {
     public let element: AXUIElement
 
     public init(_ element: AXUIElement) { self.element = element }
 
     public static func application(pid: pid_t) -> AXNode { AXNode(AXUIElementCreateApplication(pid)) }
-    public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
 
     public func attr(_ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
@@ -88,12 +87,31 @@ public struct AXNode: CustomStringConvertible {
     public var focused: AXNode? { node(kAXFocusedUIElementAttribute) }
 
     private func nodes(_ name: String) -> [AXNode] {
-        (attr(name) as? [AXUIElement])?.map(AXNode.init) ?? []
+        guard let items = attr(name) as? [AXUIElement], !items.isEmpty else { return [] }
+        let owner = pid
+        guard owner > 0 else { return [] }
+        return items.lazy.map(AXNode.init).filter { $0.pid == owner }
     }
 
-    func node(_ name: String) -> AXNode? {
+    /// A missing link may allow an event fallback. A link to another process must stop input.
+    struct OffTarget: Error {}
+    func owned(_ candidate: AXNode?) throws -> AXNode? {
+        guard let candidate else { return nil }
+        let owner = pid
+        guard owner > 0, candidate.pid == owner else { throw OffTarget() }
+        return candidate
+    }
+
+    func node(_ name: String) -> AXNode? { try? related(name) }
+
+    func related(_ name: String) throws -> AXNode? {
         guard let v = attr(name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
+        return try owned(AXNode(v as! AXUIElement))
+    }
+
+    func matchesFocus(_ node: AXNode) -> Bool? {
+        do { return try related(kAXFocusedUIElementAttribute).map { CFEqual($0.element, node.element) } }
+        catch { return false }
     }
 
     /// Every window we can reach. `AXWindows` can come back empty (for example
@@ -145,22 +163,25 @@ public struct AXNode: CustomStringConvertible {
 
     /// Hit test. On an application element the app itself answers, so this
     /// works even when other windows cover the point.
-    public func element(at point: CGPoint) -> AXNode? {
+    public func element(at point: CGPoint) -> AXNode? { try? hit(at: point, refine: false) }
+
+    func hit(at point: CGPoint, refine: Bool) throws -> AXNode? {
         var out: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &out) == .success, let e = out else {
-            return nil
-        }
-        return AXNode(e)
+        let status = AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &out)
+        let hit = try owned(status == .success ? out.map(AXNode.init) : nil)
+        return refine ? deepest(at: point, hit: hit) : hit
     }
 
     /// Hit test with a fallback: when the app does not answer the hit test
     /// (seen right after launch), walk its windows for the smallest element
     /// whose frame holds the point.
-    public func elementOrDeepest(at p: CGPoint) -> AXNode? {
+    public func elementOrDeepest(at p: CGPoint) -> AXNode? { try? hit(at: p, refine: true) }
+
+    private func deepest(at p: CGPoint, hit: AXNode?) -> AXNode? {
         // Inactive apps can answer with an element that does not hold the point
         // (often their menu bar); ignore such hits.
         var stack: [AXNode] = []
-        if let hit = element(at: p) {
+        if let hit {
             let role = hit.role
             if role != "AXApplication", hit.frame?.contains(p) == true {
                 // Refine coarse hits on containers. A hit on a leaf is final.
@@ -200,10 +221,6 @@ public struct AXNode: CustomStringConvertible {
     ]
 
     public var isText: Bool { Self.textRoles.contains(role) }
-    public var isPressable: Bool {
-        let role = self.role
-        return Self.pressRoles.contains(role) || (role != "AXWindow" && actions.contains(kAXPressAction))
-    }
 
     /// A password field (NSSecureTextField reports role AXTextField with
     /// subrole AXSecureTextField). Its value is never read back or reported.

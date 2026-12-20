@@ -190,7 +190,7 @@ import Testing
                 input.value = "other " + text
                 return reportedSuccess
             }
-            let out = ex.typeIntoElement("X", pid: 42, mapping: nil, focus: { true },
+            let out = ex.typeIntoElement("X", pid: 42, mapping: nil, focusSet: true,
                 matchesFocus: { true }, axInsert: { ex.axType("X", field: field, planned: []) },
                 clickCenter: { Issue.record("unexpected click"); return .staleTarget })
             #expect(out.error == "input_unverified" && input.writes == [kAXSelectedTextAttribute])
