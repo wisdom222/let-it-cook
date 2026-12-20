@@ -426,21 +426,19 @@ public final class ClientSession {
     func opened() {
         guard !stopped, onDesktop else { return }
         let displays = Displays.all().map(Displays.info)
-        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
+        var create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
-        var data = (try? JSONValue.from(create)) ?? [:]
-        if case .object(var o) = data {
-            o["drive_consent"] = .bool(config.driveConsent)
-            if let token = config.ownerToken {
-                // Prove the token without sending it, and ask the brain to prove it too.
-                let nonce = BrainLaunch.newOwnerToken()
-                o["owner_nonce"] = .string(nonce)
-                o["owner_proof"] = .string(BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce))
-                expectedBrainProof = BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce)
-            }
-            data = .object(o)
+        create.drive_consent = config.driveConsent
+        if let token = config.ownerToken {
+            // Prove the token without sending it, and ask the brain to prove it too.
+            let nonce = BrainLaunch.newOwnerToken()
+            create.owner_nonce = nonce
+            create.owner_proof = BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce)
+            expectedBrainProof = BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce)
         }
-        connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
+        let event = WireEnvelope(type: EventType.sessionCreate, ts: clock.now(), data: create)
+        guard let text = try? event.encoded() else { terminate("Could not prepare the session."); return }
+        connection.send(encoded: text)
         events.log("connected to brain, mode \(config.mode.rawValue)")
         // A listener that never answers session.created gets nothing either;
         // the session ends instead of waiting forever.
@@ -629,26 +627,26 @@ public final class ClientSession {
 
     /// Frame metadata and command results share their caller's synchronous desktop check.
     private func sendChecked<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false, id: String = Envelope.newID()) {
-        guard brainVerified, let data = try? JSONValue.from(payload) else { return }
-        let event = Envelope(type: type, id: id, session: sessionID, ts: clock.now(), data: data)
+        guard brainVerified,
+              let text = try? WireEnvelope(type: type, id: id, session: sessionID, ts: clock.now(), data: payload).encoded() else { return }
         if type == EventType.liveStart {
             discardAudioRetry()
             guard brainVerified else { return }
             clearPendingInput()
-            liveRequest = event.id
+            liveRequest = id
         }
         if type == EventType.inputAudioEnd, let take = retryAudio {
-            take.id = event.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, id = event.id] in
+            take.id = id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
                 if self?.retryAudio?.id == id { self?.discardAudioRetry() }
             }
         }
         if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
-            pendingLookup = (event.id, .now + .seconds(30))
+            pendingLookup = (id, .now + .seconds(30))
         } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
             pendingLookup = nil
         }
-        connection.send(event)
+        connection.send(encoded: text)
     }
 
     private var resumedAt: Double = -.infinity
@@ -1195,6 +1193,7 @@ public final class ClientSession {
                                    hasTarget: restricted, targetPID: bound?.pid),
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_front = keysFront
+        s.drive_consent = config.driveConsent
         s.frames_held = framesHeld?.why.rawValue
         if config.mode == .drive || trackBackgroundKeys, lastFront != nil { s.front_revision = frontRevision }
         s.frames_held_since = framesHeld?.since
@@ -1203,12 +1202,7 @@ public final class ClientSession {
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
         guard coarse != lastState else { return }
         lastState = coarse
-        var data = (try? JSONValue.from(s)) ?? [:]
-        if case .object(var o) = data {
-            o["drive_consent"] = .bool(config.driveConsent)
-            data = .object(o)
-        }
-        connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
+        sendChecked(EventType.clientState, s)
     }
 
     // MARK: - Incoming

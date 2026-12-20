@@ -89,6 +89,43 @@ func drainCallbacks() async {
         return Envelope(type: EventType.sessionCreated, ts: 0, data: .object(data))
     }
 
+    @MainActor @Test func encodingFailureCannotStartLiveOrConsumeTheAudioRetry() throws {
+        let (s, sent) = session(owner: true, retry: { _ in nil })
+        defer { s.close() }
+        s.opened()
+        s.handle(created(proof: s.expectedBrainProof))
+        s.beginAudio()
+        let take = try #require(s.retryAudio)
+        let count = sent.value.count
+        s.send(EventType.inputAudioEnd, ["x": Double.nan], id: "broken")
+        s.send(EventType.liveStart, ["x": Double.infinity])
+        #expect(s.retryAudio === take && take.id == nil)
+        #expect(sent.value.count == count && s.connection.sentEvents == count)
+        s.endAudio()
+        #expect(sent.value.last?.type == EventType.inputAudioEnd && take.id == sent.value.last?.id)
+    }
+
+    @MainActor @Test(arguments: [false, true]) func consentIsExplicitAtCreationAndOnHold(_ consent: Bool) throws {
+        var cfg = SessionConfig()
+        cfg.driveConsent = consent
+        cfg.captureEnabled = false
+        cfg.inputTap = false
+        cfg.mode = .dryRun
+        let s = ClientSession(config: cfg)
+        defer { s.close() }
+        var sent = [Envelope]()
+        s.connection.sentTap = { sent.append($0) }
+        s.opened()
+        let create = try #require(sent.first)
+        #expect(create.data["drive_consent"] == .bool(consent))
+        #expect(create.data["owner_nonce"] == nil && create.data["owner_proof"] == nil)
+        s.handle(created(proof: nil))
+        s.heldFrames(.noBounds, since: 1)
+        let state = try #require(sent.last)
+        #expect(state.type == EventType.clientState && state.session == "s_fake")
+        #expect(state.data["drive_consent"] == .bool(consent))
+    }
+
     @Test func localRecognitionRequiresWholeAudioAndNeverRequestsServerSpeech() throws {
         #expect(MacSpeech.request(Data()) == nil)
         #expect(MacSpeech.request(Data([0])) == nil)

@@ -50,15 +50,16 @@ public enum EventType {
     public static let error = "error"
 }
 
-/// `{"type", "id", "session", "ts", "data"}`.
-public struct Envelope: Codable, Equatable, Sendable {
+/// Encode outgoing payloads directly. Only incoming events need dynamic fields.
+public typealias Envelope = WireEnvelope<JSONValue>
+public struct WireEnvelope<Payload: Encodable>: Encodable {
     public var type: String
     public var id: String
     public var session: String?
     public var ts: Double
-    public var data: JSONValue
+    public var data: Payload
 
-    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double, data: JSONValue = [:]) {
+    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double, data: Payload = JSONValue.object([:])) {
         self.type = type
         self.id = id
         self.session = session
@@ -75,7 +76,12 @@ public struct Envelope: Codable, Equatable, Sendable {
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try enc.encode(self), as: UTF8.self)
     }
+}
 
+extension WireEnvelope: Sendable where Payload: Sendable {}
+extension WireEnvelope: Equatable where Payload: Equatable {}
+extension WireEnvelope: Decodable where Payload: Decodable {}
+extension WireEnvelope where Payload == JSONValue {
     public static func decode(_ text: String) throws -> Envelope {
         try JSONDecoder().decode(Envelope.self, from: Data(text.utf8))
     }
@@ -117,6 +123,9 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var modes: [String]
     public var mode: String
     public var input_backend: String
+    public var drive_consent: Bool?
+    public var owner_nonce: String?
+    public var owner_proof: String?
     public var target_app: String?
     /// "screen" (whole display) or "app" (Private mode: only target_app's windows).
     public var capture: String?
@@ -442,6 +451,7 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var after_cmd: String?
     }
     public var held: [String]
+    public var drive_consent: Bool?
     public var frontmost_app: String?
     /// The bundle id of the app `frontmost_app` names, under the same rule.
     public var frontmost_bundle: String? = nil

@@ -3,6 +3,23 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct ProtocolTests {
+    @Test func typedEventsKeepTheExistingWireFormat() throws {
+        func check(_ kind: String, _ data: some Encodable) throws {
+            let typed = WireEnvelope(type: kind, id: "e", session: "s", ts: 1.25, data: data)
+            let old = Envelope(type: kind, id: "e", session: "s", ts: 1.25, data: try JSONValue.from(data))
+            let text = try typed.encoded()
+            #expect(try text.utf8.elementsEqual(old.encoded().utf8))
+            #expect(try Envelope.decode(text) == old)
+        }
+        let row = AXElementInfo(role: "AXButton", title: "查找… / Find", x: 12, y: 1, w: 5, h: 40, n: 1, enabled: false)
+        try check(EventType.axElements, AXElements(table: "a", frameSeq: .max, frame: [960, 600], elements: [row]))
+        try check(EventType.mediaFrameMeta, FrameMeta(seq: 4, width: 960, height: 600, display: 1, scale: 2, changedRect: [],
+                                                  region: [-480, -0.25, 480, 300], windows: 1, captured: 1.2))
+        try check(EventType.inputTextAppend, InputTextAppend(text: "hello\n👩‍💻 “你好” \\ \""))
+        try check(EventType.inputAudioCancel, [String: String]())
+        try check(EventType.commandResults, CommandResults(results: [.init(cmdID: "c", ok: true, at: 0.1, observed: ["x": 1])]))
+    }
+
     @Test func envelopeRoundTrip() throws {
         let create = SessionCreate(
             displays: [DisplayInfo(id: 1, widthPt: 1512, heightPt: 982, scale: 2, originX: 0, originY: 0)],

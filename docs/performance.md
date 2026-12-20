@@ -288,6 +288,12 @@ A loopback test connected the Swift client to the Python service and submitted a
 
 For the command-line startup path, a second test varied the first frame delay from 1 to 143 ms, followed by a control read taking half as long and a one-second heartbeat. All 24 trials per build returned the correct command. From the connected callback to sending the text, the median fell from 1,574 to 75 ms and p95 from 1,576 to 230 ms. The previous client always scheduled a 1.5-second wait. The new client keeps that deadline only as a fallback when capture or controls are delayed. These are synthetic startup measurements. They exclude real screen capture, speech, inference and application response time.
 
+### Sending Mac control tables
+
+The Mac encodes each typed message once. In an optimized Swift build, all seven sample messages were byte-for-byte identical to the previous JSON conversion. Encoding a changed table of 150 synthetic controls took 3.30 ms before and 0.33 ms after. Eleven controls took 246 and 27 µs. An unchanged table took 15 and 4 µs. These are medians of 17 alternating batches after two warm-ups, with 6, 30 and 180 encodes per batch respectively. They exclude Accessibility reads and transport.
+
+A separate loopback test compared [9ed968a](https://github.com/wisdom222/let-it-cook/commit/9ed968a486e4ee3a0dd12aa1c729aac76bf516bf) and the new client in debug builds. Each ran 864 first requests with 150 controls, split evenly across English, simplified Chinese and traditional Chinese. Half also sent an unchanged table. All requests found the current table and received one correct dry-run command. From the connected callback to task completion, median / p95 times were 10.10 / 15.02 ms before and 7.45 / 10.46 ms after. Each number is the median across nine alternating pairs of 96 requests. The test included simulated delays before publishing the frame and table. No real app or model ran.
+
 ### Connection reuse
 
 The Mac WebSocket client at 3f996d6 held onto all 96 connection objects after 48 client closes and 48 server closes. A local echo service and weak Swift references measured this after releasing each client and draining the run loop. Finishing each URLSession with its socket reduced that count to zero. All 96 messages came back in both runs. A separate check repeated a connection before its handshake finished. Each of 32 replacements received one reply. Another 32 failed handshakes left no live clients.

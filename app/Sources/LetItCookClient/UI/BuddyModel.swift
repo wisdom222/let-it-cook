@@ -33,7 +33,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say, spoken }
+        public enum Style: Equatable, Sendable { case transcript, say, spoken }
         let style: Style
         let start: Double
         let pages: [String]

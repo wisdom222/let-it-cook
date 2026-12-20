@@ -36,9 +36,12 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     var sentTap: ((Envelope) -> Void)?
 
     public func send(_ env: Envelope) {
-        guard let text = try? env.encoded() else { return }
+        if let text = try? env.encoded() { send(encoded: text) }
+    }
+
+    func send(encoded text: String) {
         sentEvents += 1
-        sentTap?(env)
+        if let sentTap, let event = try? Envelope.decode(text) { sentTap(event) }
         write(.string(text))
     }
 
