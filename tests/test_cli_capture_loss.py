@@ -22,6 +22,38 @@ def synthetic_login(monkeypatch):
     monkeypatch.setattr(displays, "desktop_active", lambda: True)
 
 
+@pytest.mark.parametrize("provider_timeout", [False, True])
+def test_cli_time_limit_covers_silence_with_a_key_held(tmp_path, monkeypatch, capsys, provider_timeout):
+    recorder, closed = DryRunBackend(), asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        try:
+            yield "hold shift\n"
+            while not recorder.posted:
+                await asyncio.sleep(0)
+            if provider_timeout:
+                raise TimeoutError("model timeout")
+            await asyncio.Future()
+        finally:
+            closed.set()
+
+    fake = SimpleNamespace(name="synthetic", grab=lambda *_: Image.new("RGB", (64, 48)))
+    monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 48))
+    monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
+    monkeypatch.setattr(backends, "make_backend", lambda *_: fake)
+    monkeypatch.setattr(backend, "make_input_backend", lambda live: recorder)
+    monkeypatch.setattr(FakeProvider, "stream", stream)
+    cfg = Config(provider="fake", decider="local", max_seconds=0.25, data_dir=str(tmp_path), runs_dir=str(tmp_path))
+    args = cli.build_parser().parse_args(["run", "--no-tap", "--text", "test"])
+    assert asyncio.run(asyncio.wait_for(cli._run_async(args, cfg), 2)) == 1
+    status = "error" if provider_timeout else "timeout"
+    assert closed.is_set() and f"result: {status}" in capsys.readouterr().out
+    assert [(e.kind, e.key) for e in recorder.posted] == [("key_down", "shift"), ("key_up", "shift")]
+    log = read_run(next(tmp_path.glob("*.jsonl")))
+    assert [e["status"] for e in log if e["type"] == "run_done"] == [status]
+    assert not any(t.name == "letitcook-capture" for t in threading.enumerate())
+
+
 @pytest.mark.parametrize("source", ["voice", "planner"])
 @pytest.mark.parametrize("stop", ["desktop", "escape", "capture"])
 def test_cli_stop_cancels_silent_microphone_and_stalled_planner(tmp_path, monkeypatch, capsys, source, stop):

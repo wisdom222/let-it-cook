@@ -120,6 +120,66 @@ def test_piped_stdin_is_read_as_before(monkeypatch):
     assert confirm_send() is False  # EOF still means no
 
 
+@pytest.mark.parametrize("pipe", [False, True])
+def test_cancelled_prompt_does_not_keep_the_cli_alive(tty, monkeypatch, pipe):
+    master = tty()
+    if pipe:
+        reader, writer = os.pipe()
+        stream = os.fdopen(reader)
+        monkeypatch.setattr(sys, "stdin", stream)
+        os.write(writer, b"y")  # even a partial answer must not block Stop
+    forced = threading.Event()
+
+    def rescue():
+        forced.set()
+        os.write(writer if pipe else master, b"\n")
+
+    async def run():
+        cmd = parse_line("press return")
+        job = asyncio.create_task(terminal_confirm(cmd, Verdict("confirm", reason="review")))
+        text = b""
+        async with asyncio.timeout(1):
+            while b"[y/N] " not in text:
+                if select.select([master], [], [], 0)[0]:
+                    text += os.read(master, 1024)
+                await asyncio.sleep(0.001)
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+
+    timer = threading.Timer(2, rescue)
+    timer.start()
+    try:
+        asyncio.run(run())  # shuts down the default executor too
+        assert not forced.is_set()
+    finally:
+        timer.cancel()
+        timer.join()
+        if pipe:
+            stream.close()
+            os.close(writer)
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_redirected_answers_stay_in_order_across_prompts(tmp_path, monkeypatch, pipe):
+    from letitcook.safety.terminal import ask_line
+
+    answers = b"live\nyes\nn\ny"
+    if pipe:
+        reader, writer = os.pipe()
+        os.write(writer, answers)
+        os.close(writer)
+        source = os.fdopen(reader)
+    else:
+        path = tmp_path / "answers"
+        path.write_bytes(answers)
+        source = path.open()
+    with source:
+        monkeypatch.setattr(sys, "stdin", source)
+        assert ask_line("Start? ") == "live"
+        assert [confirm_send() for _ in range(4)] == [True, False, True, False]
+
+
 def test_the_live_prompt_ignores_live_typed_before_it(tty, monkeypatch):
     start = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "_run_async", start)

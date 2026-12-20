@@ -823,7 +823,15 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
         brain.note_task_id = request.id
         out(f"task: {task_text}")
         running = asyncio.create_task(brain.run(task_text))
-        result = await running
+        try:
+            async with asyncio.timeout(cfg.max_seconds) as deadline:
+                result = await running
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            out("result: timeout (task exceeded its time limit)")
+            tele.event("run_done", status="timeout")
+            return 1
     except asyncio.CancelledError:
         if not killswitch.stopped or asyncio.current_task().cancelling():
             raise

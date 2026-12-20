@@ -71,7 +71,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
-from .terminal import ask_line
+from .terminal import read_answer
 
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
@@ -1124,7 +1124,7 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed
             # discard raises, so it counts as no.
-            answer = await asyncio.to_thread(ask_line, prompt)
+            answer = await read_answer(prompt)
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}

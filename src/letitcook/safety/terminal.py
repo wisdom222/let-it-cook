@@ -1,22 +1,16 @@
-"""Read an answer from the terminal without the keys typed before it.
-
-Keys that reached the terminal before a prompt opened (the agent typing
-while the terminal was in front, or the user typing ahead) wait in the
-terminal's input buffer. Read as they are, a waiting `y` and Return would
-answer the next confirmation without the user ever seeing it. Every
-terminal prompt reads through `ask_line`, which discards them first.
-"""
+"""Neither the agent nor the user can pre-answer a terminal prompt by typing ahead."""
 
 from __future__ import annotations
 
+import asyncio
+import io
+import os
+import stat
 import sys
 
 
 def discard_typeahead(stream=None) -> None:
-    """Discard the keys waiting in the terminal input buffer of `stream`
-    (stdin by default). Does nothing when it is not a terminal: piped input
-    is read as before. Raises when the flush fails, so the caller can refuse
-    instead of reading keys that may have been typed before the prompt."""
+    """Fail closed on a terminal flush error. Preserve redirected answers."""
     stream = sys.stdin if stream is None else stream
     if stream is None or not stream.isatty():
         return
@@ -25,8 +19,37 @@ def discard_typeahead(stream=None) -> None:
     termios.tcflush(stream.fileno(), termios.TCIFLUSH)
 
 
-def ask_line(prompt: str) -> str:
-    """`input(prompt)` that never reads keys typed before the prompt opened.
-    A failed flush raises, never returns an answer."""
+async def read_answer(prompt: str) -> str:
+    """Wait for one answer without leaving a blocking reader after Stop."""
     discard_typeahead()
-    return input(prompt)
+    try:
+        fd = sys.stdin.fileno()
+    except io.UnsupportedOperation:
+        fd = None
+    if fd is None or stat.S_ISREG(os.fstat(fd).st_mode):
+        return input(prompt)  # in-memory input or a regular file
+
+    print(prompt, end="", flush=True)
+    loop = asyncio.get_running_loop()
+    ready = asyncio.Event()
+    line = bytearray()
+    while True:
+        # A pipe can have part of an answer or several replies queued. Read
+        # only what is ready and leave the next reply for its own prompt.
+        loop.add_reader(fd, ready.set)
+        try:
+            await ready.wait()
+        finally:
+            loop.remove_reader(fd)
+        ready.clear()
+        char = os.read(fd, 1)
+        if not char and not line:
+            raise EOFError
+        if not char or char == b"\n":
+            return line.decode()
+        line.extend(char)
+
+
+def ask_line(prompt: str) -> str:
+    """Synchronous startup prompt, before the CLI event loop starts."""
+    return asyncio.run(read_answer(prompt))
