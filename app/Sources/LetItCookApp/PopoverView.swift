@@ -67,6 +67,7 @@ struct PopoverView: View {
                 ScrollView {
                     activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
                 }
+                .id(state.answerKind == .live ? state.answer : nil)
                 .frame(idealHeight: activityHeight, maxHeight: activityHeight)
                 .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -329,6 +330,10 @@ struct PopoverView: View {
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
+            if state.latestLiveReply != nil {
+                Button("Read latest") { state.readLatestLiveReply() }.buttonStyle(LinkButton())
+                    .help("Read the latest complete Live reply. It stays here until you dismiss it or disconnect.")
+            }
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 .accessibilityLabel("Live mode")
@@ -348,15 +353,16 @@ struct PopoverView: View {
 
     func answerCard(_ text: String) -> some View {
         let memory = state.answerKind == .memory
+        let heading = memory ? "Memory" : state.answerKind == .live ? "Live reply" : state.answerIsProblem ? "What happened" : "Answer"
         let body = Text(verbatim: text).font(T.body).foregroundStyle(P.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
         return VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(text: memory ? "Memory" : state.answerIsProblem ? "What happened" : "Answer",
+            SectionHeader(text: heading,
                           trailing: AnyView(Button("Dismiss") { state.dismissAnswer() }.buttonStyle(LinkButton())))
             if let review = state.nameReview {
                 PreferenceField(state: state, scope: review.scope, review: review, text: text).id(review.id)
             } else if memory { body.privacySensitive() }
-            else { body.lineLimit(state.answerKind == .quote ? nil : 6).textSelection(.enabled) }
+            else { body.fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
             HStack(spacing: 8) {
                 if !memory { Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton()) }
                 if state.answerKind == .reply {

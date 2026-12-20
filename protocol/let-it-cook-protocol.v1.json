@@ -641,8 +641,11 @@
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
       "type": "object", "required": ["role", "text"], "additionalProperties": false,
-      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}},
-      "examples": [{"role": "agent", "text": "Opening the search field", "final": false}]
+      "properties": {
+        "role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 65537, "description": "With live.delta, UTF-8 bytes preceding this agent fragment. An empty final marker ends the turn. Offset 65537 means the 64 KiB limit was exceeded."}
+      },
+      "examples": [{"role": "agent", "text": "Opening the search field", "final": false}, {"role": "agent", "text": "打开", "offset": 0, "final": false}, {"role": "agent", "text": "", "offset": 6, "final": true}]
     },
     "LiveActivity": {
       "x-events": ["live.activity"], "x-direction": "brain-to-client", "x-swift": "LiveActivity",

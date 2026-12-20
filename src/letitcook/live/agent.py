@@ -59,6 +59,7 @@ Tools:
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
+LIVE_REPLY_BYTES = 64 * 1024
 LIVE_CLOSE_S = 2
 
 TOOLS = [
@@ -260,12 +261,17 @@ class LiveAgent:
         # denied one (waiting on act_lock) sees it change and does not run.
         self.denials = 0
         self.last_act_t: float | None = None
-        self.agent_text = ""
+        self.deltas = getattr(session, "owner", False) and "live.delta" in session.capabilities
+        self._reset_reply()
         self.user_text = ""
         self.user_speaking = False
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
+    def _reset_reply(self):
+        self.agent_text = ""
+        self.reply_bytes = 0
+
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
         if asyncio.current_task().cancelling():
@@ -307,6 +313,7 @@ class LiveAgent:
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
+        self._reset_reply()  # Session.stop also flushes the Mac's pending reply.
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
@@ -449,7 +456,7 @@ class LiveAgent:
         if self.closed:
             return
         paused = self.share_after == math.inf
-        if (paused or self.user_speaking) and ev.kind in ("transcript_out", "audio_out"):
+        if ev.kind in ("transcript_out", "audio_out") and (paused or self.user_speaking or s.stopping):
             return
         if ev.kind == "tool_call":
             reply = {"ok": False, "error": "stopped by the user"} if paused else self._answered.get(ev.call_id)
@@ -494,7 +501,6 @@ class LiveAgent:
             if ev.final and is_stop(ev.text):
                 self.share_after = math.inf
                 self.refs.clear()
-                self.agent_text = ""
                 if not paused and self.loops:
                     self.frame_task.cancel()  # also drop pending sends and the crop baseline
                 await s.stop()
@@ -510,9 +516,18 @@ class LiveAgent:
             if self.trace is not None:
                 self.trace.append({"t": round(s.clock.now(), 3), "user": text[-200:]})
             await s.emit("live.transcript", role="user", text=text, final=ev.final)
-        elif ev.kind == "transcript_out":
-            self.agent_text = (self.agent_text + ev.text)[-400:]
-            await s.emit("live.transcript", role="agent", text=self.agent_text, final=False)
+        elif ev.kind == "transcript_out" and ev.text:
+            if not self.deltas or self.trace is not None:
+                self.agent_text = (self.agent_text + ev.text[-400:])[-400:]
+            if not self.deltas:
+                await s.emit("live.transcript", role="agent", text=self.agent_text, final=False)
+            elif self.reply_bytes <= LIVE_REPLY_BYTES:
+                # One past the limit tells the Mac not to offer a partial reply for reading.
+                offset = self.reply_bytes
+                limit = LIVE_REPLY_BYTES + 1
+                self.reply_bytes = min(limit, offset + len(ev.text[: limit - offset].encode()))
+                if self.reply_bytes <= LIVE_REPLY_BYTES:
+                    await s.emit("live.transcript", role="agent", text=ev.text, offset=offset, final=False)
         elif ev.kind == "audio_out":
             if self.speak:
                 await s.emit_media(3, ev.audio)
@@ -522,19 +537,22 @@ class LiveAgent:
             self.user_speaking = ev.active
             if ev.active:
                 # The Mac flushes on speech start, before a provider confirms cancellation.
-                self.agent_text = self.user_text = ""
+                self._reset_reply()
+                self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
-            self.agent_text = ""
+            self._reset_reply()
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
-            if self.agent_text.strip():
-                if self.trace is not None:
-                    self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+            if self.trace is not None and self.agent_text.strip():
+                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+            if self.deltas:
+                await s.emit("live.transcript", role="agent", text="", offset=self.reply_bytes, final=True)
+            elif self.agent_text.strip():
                 await s.emit("live.transcript", role="agent", text=self.agent_text, final=True)
-            self.agent_text = ""
+            self._reset_reply()
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":

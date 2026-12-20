@@ -153,6 +153,12 @@ Seven [Live interruption cases](../tests/test_live.py) used simulated Gemini and
 
 A separate test sent 700 interruptions per build over a local socket to the Swift client and rendered the next buffer through AVAudioEngine offline. At 8aa5141, 400 buffers had wrong samples and 300 final texts were missing or incorrect. The revised service produced 700 matching buffers and captions, with no premature full caption. The test used synthetic data and no screen, model or microphone. It cannot measure how quickly a remote service detects speech or an output device falls silent.
 
+### Live text and reading
+
+An offline probe sent 40 answers each at 48, 360 and 800 fragments. English, simplified and traditional Chinese, emoji and combining marks were split every 2, 4 or 6 Unicode scalars. Freefall 67d3757 and Let it Cook 2966450 retained only the last 400 scalars of all 80 long answers. With [byte offsets](../protocol/README.md), all 120 matched. At 800 fragments the serialized events occupied 7.97 MB, down from 65.83 MB in both earlier versions.
+
+With a local WebSocket and Swift client, 32/96 answers matched before and 96/96 after. For 800 fragments in a burst, client elapsed time fell from 93.35 / 264.99 to 24.20 / 24.45 ms (median / p95), median process CPU from 130.37 to 41.69 ms, bubble updates from 801 to 2 and peak RSS from 45.72 to 42.22 MiB. The first update still took about 0.08 ms. Mixed old and new connections retained rolling captions. Another 3,000 generated replies produced 38,156 complete spoken prefixes. The change adds 102 runtime lines. These tests cover local delivery and layout with simulated events. They exclude model generation, network latency and on-screen paint.
+
 ### Missed and false voice stops
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --interruptions --auto` and repeat without `--auto`. The [challenge set](../tests/fixtures/voice-bench/stops.json) uses 40 ms packets and the push-to-talk recognizer. The short set pairs six stop phrases with 14 distractors per language at 145, 195 and 235 words per minute. The test sends no commands.

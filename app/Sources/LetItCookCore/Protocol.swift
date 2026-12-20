@@ -274,6 +274,7 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+    public var offset: Int?  // UTF-8 byte count before this fragment, absent for snapshots
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {

@@ -512,8 +512,9 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
-    enum AnswerKind { case reply, quote, problem, memory }
+    enum AnswerKind { case reply, quote, live, problem, memory }
     @Published private(set) var answer: String?
+    @Published private(set) var latestLiveReply: String?
     @Published private(set) var answerKind = AnswerKind.reply
     @Published private(set) var answerNote: String?
     var answerIsProblem: Bool { answerKind == .problem }
@@ -615,6 +616,7 @@ final class AppState: ObservableObject {
     var session: ClientSession? {
         didSet {
             guard session !== oldValue else { return }
+            discardLiveReplies()
             discardMemoryCard()
             discardQuote()
             if listening { abortMicrophone() }
@@ -1139,6 +1141,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.discardLiveReplies()
             self.discardQuote()
             self.discardMemoryCard()
             self.status = .unreachable(why)
@@ -1157,8 +1160,12 @@ final class AppState: ObservableObject {
         }
         s.events.say = { text in
             guard let self = current() else { return }
+            if self.live { self.offerLiveReply(text); return }
             self.demoSaid = text
             self.showAnswer(text)
+        }
+        s.events.liveTranscript = { t in
+            if t.role == "agent", t.final == true, t.offset == 0 { current()?.offerLiveReply(t.text) }
         }
         s.events.selectionAnswer = { current()?.showAnswer($0, kind: .quote) }
         func memoryCard(_ slot: MemoryTopic, draft: String? = nil) {
@@ -1403,6 +1410,24 @@ final class AppState: ObservableObject {
     }
 
     func showProblem(_ text: String) { showAnswer(text, kind: .problem) }
+
+    // Keep the reader still while Live talks. A new reply replaces only the unopened one.
+    private func offerLiveReply(_ text: String) {
+        guard live, status == .connected, session?.config.ownerToken?.isEmpty == false, !sharesOwnWindows,
+              !text.allSatisfy(\.isWhitespace) else { return }
+        latestLiveReply = text
+    }
+
+    func readLatestLiveReply() {
+        guard let text = latestLiveReply, !sharesOwnWindows, status == .connected else { return }
+        latestLiveReply = nil
+        showAnswer(text, kind: .live)
+    }
+
+    private func discardLiveReplies() {
+        latestLiveReply = nil
+        if answerKind == .live { dismissAnswer() }
+    }
 
     func dismissAnswer() {
         answerExpiry?.cancel()

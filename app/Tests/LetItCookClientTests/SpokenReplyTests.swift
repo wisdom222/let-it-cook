@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import LetItCookCore
 @testable import LetItCookClient
 
 /// Spoken replies: the on-device voice renders real audio for a `say` line.
@@ -161,5 +162,147 @@ import Testing
         session.say("刚才的回答")
         session.sendText("下一条")
         #expect(overlay.model.bubble == nil)
+    }
+
+    private func liveSession(speak: Bool) -> ClientSession {
+        var cfg = SessionConfig()
+        cfg.ownerToken = "fixture"
+        cfg.speakLive = speak
+        let s = verifiedSession(config: cfg, overlay: OverlayController())
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true]))
+        return s
+    }
+
+    private func fragment(_ s: ClientSession, _ text: String, _ offset: Int, final: Bool = false) {
+        s.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: [
+            "role": "agent", "text": .string(text), "offset": .number(Double(offset)), "final": .bool(final)
+        ]))
+    }
+
+    @Test(arguments: [false, true])
+    func longLiveRepliesKeepTheirBeginningAndRestartAfterInterruptions(_ spoken: Bool) {
+        let s = liveSession(speak: spoken)
+        #expect(s.capabilities.contains("live.delta"))
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true { finals.append($0.text) } }
+        for _ in 0..<2 {
+            fragment(s, "drop this", 0)
+            s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "agent", "active": false, "interrupted": true]))
+            var expected = ""
+            for part in ["开头 ", "👨", "🏽", "\u{200d}", "💻", " e", "\u{301}", String(repeating: "Text 回答 ", count: 130), "end"] {
+                fragment(s, part, expected.utf8.count)
+                expected += part
+            }
+            fragment(s, "", expected.utf8.count, final: true)
+            #expect(finals.removeFirst().utf8.elementsEqual(expected.utf8))
+            #expect(s.overlay?.model.bubble?.shown(at: BuddyModel.now).hasSuffix("end") == true)
+        }
+    }
+
+    @Test func missingRepeatedOrOversizedFragmentsCannotCompleteALiveReply() {
+        let s = liveSession(speak: false)
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true { finals.append($0.text) } }
+        for offset in [-1, 0, 2, 4, 65537] {
+            fragment(s, "你", 0)
+            fragment(s, "goodbye", offset)
+            fragment(s, "", 3, final: true)
+        }
+        fragment(s, String(repeating: "界", count: 22000), 0)
+        fragment(s, "", 66000, final: true)
+        fragment(s, "OK", 0)
+        fragment(s, "", 2, final: true)
+        #expect(finals == ["OK"])
+    }
+
+    @Test func escapeDiscardsTheRestOfTheCurrentLiveReplyOnly() {
+        let s = liveSession(speak: false)
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true { finals.append($0.text) } }
+        fragment(s, "A", 0)
+        s.escapePressed()
+        fragment(s, "B", 1)
+        fragment(s, "", 2, final: true)
+        #expect(s.overlay?.model.bubble == nil)
+        fragment(s, "fresh", 0)
+        fragment(s, "", 5, final: true)
+        s.escapePressed()  // The turn already finished. No VAD marker is required to start another one.
+        fragment(s, "next", 0)
+        fragment(s, "", 4, final: true)
+        #expect(finals == ["fresh", "next"])
+    }
+
+    @Test func lateScalarsNeverShowPartOfASpokenGrapheme() async {
+        let sink = DelayedSink()
+        var frames = [String]()
+        let line = AudioCaption { frames.append($0) }
+        line.play(Data(count: 96000), on: sink)
+        sink.callbacks.removeFirst()()
+        await drainCallbacks()
+        let answer = "你👨🏽‍💻e\u{301}🇫🇷。"
+        var text = ""
+        for scalar in answer.unicodeScalars {
+            text.unicodeScalars.append(scalar)
+            line.update(text, final: false, extending: true)
+        }
+        line.update(text, final: true, extending: true)
+        #expect(frames == (1...answer.count).map { String(answer.prefix($0)) })
+    }
+
+    @Test func silentBurstsCoalesceAndNeverOutliveTheTurn() async throws {
+        let s = liveSession(speak: false)
+        var shown: String? { s.overlay?.model.bubble?.shown(at: BuddyModel.now) }
+        fragment(s, "start", 0)
+        #expect(shown == "start")
+        for i in 5..<105 { fragment(s, "a", i) }
+        #expect(shown == "start")
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(shown?.hasSuffix("aaa") == true)
+        fragment(s, "END", 105)
+        fragment(s, "", 108, final: true)
+        #expect(shown?.hasSuffix("END") == true)
+        fragment(s, "1", 0)
+        fragment(s, "2", 1)
+        s.escapePressed()
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(shown == nil)
+    }
+
+    @Test func voiceSettingChangesDoNotDropOrRestartTheCurrentText() {
+        for initial in [false, true] {
+            let s = liveSession(speak: initial)
+            var last = ""
+            s.events.liveTranscript = { if $0.final == true { last = $0.text } }
+            fragment(s, "你好", 0)
+            s.speakLive = !initial
+            #expect(s.overlay?.model.bubble?.shown(at: BuddyModel.now) == "你好")
+            fragment(s, "世界", 6)
+            s.speakLive = initial
+            fragment(s, "", 12, final: true)
+            #expect(last == "你好世界")
+            #expect(s.overlay?.model.bubble?.shown(at: BuddyModel.now) == last)
+        }
+    }
+
+    @Test func textRequestsDiscardOldFragmentsAndSnapshotsCannotCompleteADelta() {
+        let s = liveSession(speak: false)
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true { finals.append($0.text) } }
+        fragment(s, "old", 0)
+        s.sendText("next")
+        fragment(s, " reply", 3)
+        fragment(s, "", 9, final: true)
+        #expect(s.overlay?.model.bubble == nil)
+        let legacy = Envelope(type: EventType.liveTranscript, ts: 0, data: [
+            "role": "agent", "text": "tail", "final": true
+        ])
+        fragment(s, "partial", 0)
+        s.handle(legacy)
+        #expect(finals.isEmpty)
+        s.handle(legacy)  // an older service can still show standalone snapshots
+        #expect(finals == ["tail"])
+        fragment(s, String(repeating: "🎧", count: 16384), 0)
+        fragment(s, "", 65536, final: true)
+        #expect(finals.last?.utf8.count == 65536)
     }
 }

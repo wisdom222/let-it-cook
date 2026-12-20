@@ -29,6 +29,7 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | Hold ⌃Space | Speak, then release to submit. The default moves to ⌃⇧Space if macOS uses ⌃Space for input sources. |
 | ⇧⌘Space | Open the command box. With selection preview enabled, review the selected text before asking about it. |
 | Esc | Clear drawings. Press twice to stop the current task. |
+| Read latest | Open the latest complete Live reply. New replies leave your reading position alone. You can scroll and copy the text. |
 | `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
@@ -59,6 +60,8 @@ For “What is this?” or “这个按钮有什么用？”, point before holdi
 For a question about general knowledge, try “Without looking at my screen, explain tides” or “不看屏幕，解释一下潮汐”. The built-in service sends only the question and a short instruction to the configured answer model. It can also recognize some self-contained questions automatically. Other wording or a transcription error may still lead to screen sharing. This shortcut leaves local capture, History and any active Live stream unchanged.
 
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
+
+Live reading requires the built-in service and excludes sessions that share Let it Cook’s own windows. The Mac keeps the open reply and at most one unread reply in memory until you disconnect, even after you turn off Live. Interrupted or incomplete transcripts and replies over 64 KiB are unavailable for reading.
 
 If the planner is briefly unavailable before its first output, the built-in service can send the same screen and request to that planner once more. This can incur another charge. It checks the target and screen again and skips the retry if input is held, you interrupt or the service asks to wait longer than five seconds.
 

@@ -119,7 +119,7 @@ public final class ClientSession {
     public var confirmCountdown: Double
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
-    public var speakLive: Bool { didSet { if oldValue, !speakLive { resetLiveCaption() } } }
+    public var speakLive: Bool { didSet { if oldValue, !speakLive { resetLiveCaption(keepText: true) } } }
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -213,6 +213,11 @@ public final class ClientSession {
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
     private var liveLine: AudioCaption?
+    private var liveReply: String? = ""  // nil discards the rest of an interrupted or incomplete reply
+    private var captionTick: DispatchWorkItem? { didSet { oldValue?.cancel() } }
+    private var voiceRequested: Bool
+    // A stream started without voice has no audio clock. Unmuting mid-sentence waits for the next reply.
+    private var playVoice: Bool { speakLive && voiceRequested && (liveLine != nil || liveReply?.isEmpty == true) }
     private var captionGeneration = 0
 
     private func liveCaption() -> AudioCaption {
@@ -226,11 +231,58 @@ public final class ClientSession {
         return line
     }
 
-    func resetLiveCaption() {
+    func resetLiveCaption(keepText: Bool = false) {
+        captionTick = nil
+        if !keepText { liveReply = "" }
         captionGeneration &+= 1
         liveLine = nil
         voice.flush()
-        overlay?.model.bubble = nil
+        if keepText, let text = liveReply, !text.isEmpty { overlay?.model.caption(text) }
+        else { overlay?.model.bubble = nil }
+    }
+
+    private func transcript(_ event: LiveTranscript) {
+        guard live != nil, !stopped else { return }
+        if event.role == "user" {
+            captionTick = nil
+            overlay?.model.transcript(event.text)
+            events.liveTranscript(event)
+            return
+        }
+        guard event.role == "agent" else { return }
+        var t = event
+        let final = t.final == true, spoken = playVoice
+        defer { if final { captionTick = nil; liveLine = nil; liveReply = "" } }
+        guard let count = liveReply?.utf8.count else { return }
+        if t.offset != nil || count > 0 {
+            guard config.ownerToken?.isEmpty == false else { return }
+            let offset = t.offset ?? -1, limit = 64 * 1024
+            guard offset == count, t.text.utf8.count <= limit - count, t.text.isEmpty == final else {
+                resetLiveCaption()
+                liveReply = nil
+                overlay?.model.caption(offset > limit ? "Live reply too long to show in full" : "Incomplete Live reply")
+                return
+            }
+            liveReply?.append(t.text)
+            t.text = liveReply ?? ""
+            t.offset = 0  // local consumers receive a complete snapshot
+            if t.text.isEmpty { return }  // audio-only turn
+        }
+        if spoken {
+            liveCaption().update(t.text, final: final, extending: t.offset != nil)
+        } else if final || count == 0 || t.offset == nil {
+            overlay?.model.caption(t.text)
+        } else if captionTick == nil, overlay != nil {
+            // First and last words are immediate. Lay out a burst only once per frame.
+            let tick = DispatchWorkItem { [weak self] in
+                guard let self, let text = self.liveReply else { return }
+                self.captionTick = nil
+                self.overlay?.model.caption(text)
+            }
+            captionTick = tick
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(33), execute: tick)
+        }
+        events.liveTranscript(t)
     }
 
     /// For a drawing at a point: the window under it (the drawing follows it)
@@ -250,6 +302,7 @@ public final class ClientSession {
         self.config = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
+        voiceRequested = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, poster: poster, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
@@ -284,7 +337,9 @@ public final class ClientSession {
         pendingLookup = nil
         clearPendingInput()
         speaker?.stop()
+        let interrupt = live != nil && (liveLine != nil || liveReply?.isEmpty != true)
         resetLiveCaption()
+        if interrupt { liveReply = nil }
     }
 
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
@@ -299,7 +354,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = LetItCook.capabilities
         c.append("point.window")
-        if config.ownerToken?.isEmpty == false { c.append("point.read") }
+        if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta"] }
         if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
            config.captureMode == .screen, config.targetApp == nil {
             c.append("open.active")
@@ -352,7 +407,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.speakLive, !self.stopped,
+            guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.playVoice, !self.stopped,
                   self.onDesktop else { return }
             self.liveCaption().play(m.payload, on: self.voice)
         }
@@ -640,6 +695,7 @@ public final class ClientSession {
             guard brainVerified else { return }
             clearPendingInput()
             liveRequest = id
+            voiceRequested = speakLive
         }
         if type == EventType.inputAudioEnd, let take = retryAudio {
             take.id = id
@@ -1363,18 +1419,7 @@ public final class ClientSession {
                 events.liveState(l)
             }
         case EventType.liveTranscript:
-            if let t = try? env.payload(LiveTranscript.self) {
-                guard live != nil, !stopped else { return }
-                if t.role == "user" {
-                    overlay?.model.transcript(t.text)
-                } else if speakLive {
-                    liveCaption().update(t.text, final: t.final == true)
-                    if t.final == true { liveLine = nil }
-                } else {
-                    overlay?.model.caption(t.text)
-                }
-                events.liveTranscript(t)
-            }
+            if let t = try? env.payload(LiveTranscript.self) { transcript(t) }
         case EventType.liveActivity:
             if live != nil, !stopped, let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
@@ -1452,6 +1497,7 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         guard !stopped else { return }
+        captionTick = nil
         if live == nil, let speaker {
             speaker.speak(text)
         } else {

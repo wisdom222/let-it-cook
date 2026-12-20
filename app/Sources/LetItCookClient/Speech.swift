@@ -160,10 +160,16 @@ final class AudioCaption {
         self.display = display
     }
 
-    func update(_ value: String, final: Bool) {
-        // A transcript correction can replace even the first word.
-        remaining = value[...]
-        spent = 0
+    func update(_ value: String, final: Bool, extending: Bool = false) {
+        // A verified append keeps the spoken prefix. The next fragment can still extend the last grapheme.
+        if extending, let end = value.utf8.index(value.startIndex, offsetBy: last.utf8.count, limitedBy: value.endIndex),
+           let cursor = String.Index(end, within: value) {
+            remaining = value[cursor...]
+            if !final { remaining = remaining.dropLast() }
+        } else {
+            remaining = value[...]
+            spent = 0
+        }
         self.final = final
         render()
     }

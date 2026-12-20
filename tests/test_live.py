@@ -915,6 +915,74 @@ def test_frame_pacing_fast_when_speaking_slow_when_idle():
     assert idle == 3.0 and talking == 1.0
 
 
+@pytest.mark.parametrize(("owner", "enabled"), [(True, True), (False, True), (True, False)])
+def test_live_reply_fragments_are_opt_in_and_restart_at_user_boundaries(owner, enabled):
+    async def run():
+        s, _ = local_session()
+        s.owner = owner
+        s.capabilities = {"live.delta"} if enabled else set()
+        s.emit = AsyncMock()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            for stop in ("interrupted", "activity", "turn_complete"):
+                await agent._on_event(LiveEvent("transcript_out", text="abandoned"))
+                await agent._on_event(LiveEvent(stop, active=True))
+                if stop == "activity":
+                    await agent._on_event(LiveEvent("activity", active=False))
+                s.emit.reset_mock()
+                parts = ["Résumé. ", "请点击搜索", "🎧", "e", "\u0301", "第一个答案。" * 200]
+                for part in parts:
+                    await agent._on_event(LiveEvent("transcript_out", text=part))
+                assert len(agent.agent_text) <= 400
+                await agent._on_event(LiveEvent("turn_complete"))
+                rows = [call.kwargs for call in s.emit.await_args_list]
+                assert rows[-1]["final"] and not any(r["final"] for r in rows[:-1])
+                if owner and enabled:
+                    restored = ""
+                    for row in rows:
+                        assert row["offset"] == len(restored.encode())
+                        restored += row["text"]
+                    assert restored == "".join(parts) and not rows[-1]["text"]
+                else:
+                    assert not any("offset" in r for r in rows)
+                    assert rows[-1]["text"] == "".join(parts)[-400:]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_delta_byte_limit_and_session_stop_restart_next_reply():
+    async def run():
+        s, _ = local_session()
+        s.owner = True
+        s.capabilities.add("live.delta")
+        s.emit = AsyncMock()
+        await s.live_start()
+        a = s.live
+        try:
+            await a._on_event(LiveEvent("transcript_out", text="old"))
+            await s.stop()
+            for parts, offsets in [
+                (["🎧" * 16383, "🎧"], [0, 65532, 65536]),
+                (["a" * 65534, "界", "x"], [0, 65537]),
+                (["x" * 1_000_000], [65537]),
+                ([], [0]),
+                (["OK"], [0, 2]),
+            ]:
+                s.emit.reset_mock()
+                for part in parts:
+                    await a._on_event(LiveEvent("transcript_out", text=part))
+                await a._on_event(LiveEvent("turn_complete"))
+                rows = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.transcript"]
+                assert [row["offset"] for row in rows] == offsets
+                assert rows[-1]["final"] and not rows[-1]["text"]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_live_keeps_only_the_display_tail_and_bounded_diagnostics_by_default():
     async def run():
         s, _ = local_session()
