@@ -972,8 +972,11 @@ def test_late_live_audio_cannot_reach_push_to_talk_or_early_transcription():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("request_text", ["stop the timer", "停止计时器", "don't stop"])
-def test_spoken_stop_is_a_complete_command_and_only_fresh_screens_resume(request_text):
+@pytest.mark.parametrize(
+    ("request_text", "stop"),
+    [("stop the timer", "Stop right now!"), ("停止计时器", "请先停一下"), ("don't stop", "停止！")],
+)
+def test_spoken_stop_is_a_complete_command_and_only_fresh_screens_resume(request_text, stop):
     async def run():
         s, _ = local_session()
         s.emit = AsyncMock()
@@ -1004,7 +1007,7 @@ def test_spoken_stop_is_a_complete_command_and_only_fresh_screens_resume(request
             assert not a.frame_task.done()
             await a._on_event(LiveEvent("transcript_out", text="Almost"))
             a.refs["t1"] = object()
-            await say("停止！")
+            await say(stop)
             assert s.live is a and a.frame_task.cancelled() and not a.refs
             assert any(c.kwargs.get("interrupted") for c in s.emit.await_args_list)
             s.emit.reset_mock()

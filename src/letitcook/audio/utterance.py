@@ -67,93 +67,31 @@ def _norm(text: str) -> str:
     return " ".join(s.split()).strip(" '-")
 
 
-_STOP_WORDS = {
-    # English
-    "stop",
-    "stop it",
-    "stop now",
-    "stop that",
-    "stop stop",
-    "cancel",
-    "cancel that",
-    "cancel it",
-    "abort",
-    "halt",
-    "never mind",
-    "nevermind",
-    "freeze",
-    # French
-    "arrête",
-    "arrete",
-    "arrêtez",
-    "arretez",
-    "arrête-toi",
-    "arrête toi",
-    "arrête ça",
-    "stoppe",
-    "annule",
-    "annuler",
-    # Spanish, Portuguese
-    "para",
-    "pare",
-    "detente",
-    "alto",
-    "cancela",
-    "basta",
-    "parar",
-    # German
-    "stopp",
-    "abbrechen",
-    "aufhören",
-    "hör auf",
-    # Arabic (with and without the article and hamza forms)
-    "توقف",
-    "وقف",
-    "قف",
-    "أوقف",
-    "اوقف",
-    "كفى",
-    "إلغاء",
-    "الغاء",
-    "ألغ",
-    "الغ",
-    # Hindi, Chinese, Japanese, Korean, Russian
-    "रुको",
-    "बंद करो",
-    "रुक जाओ",
-    "停",
-    "停止",
-    "停下",
-    "别动",
-    "別動",
-    "请停止",
-    "請停止",
-    "请取消",
-    "請取消",
-    "取消",
-    "止めて",
-    "やめて",
-    "ストップ",
-    "止まれ",
-    "멈춰",
-    "그만",
-    "정지",
-    "стоп",
-    "остановись",
-    "хватит",
-    "отмена",
-}
-_STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
+# Keep each phrase literal. A stop must account for the whole transcript,
+# including any repetitions, so "stop the timer" and "don't stop" stay tasks.
+_STOP_WORDS = (
+    "stop|stop it|stop now|stop right now|stop immediately|stop that|stop this task|stop the current task|"
+    "stop what you're doing|stop what you are doing|cancel|cancel that|cancel it|cancel now|cancel this task|"
+    "cancel the current task|abort|halt|never mind|nevermind|freeze|"
+    "arrête|arrêtez|arrête-toi|arrête toi|arrête ça|stoppe|annule|annuler|"
+    "para|pare|detente|alto|cancela|basta|parar|stopp|abbrechen|aufhören|hör auf|"
+    "توقف|وقف|قف|أوقف|كفى|إلغاء|ألغ|रुको|बंद करो|रुक जाओ|"
+    "止めて|やめて|ストップ|止まれ|멈춰|그만|정지|стоп|остановись|хватит|отмена"
+)
+_LITERAL = "|".join(re.escape(_norm(w)) for w in _STOP_WORDS.split("|"))
+# A short “停一下” can be a clipped “停一下音乐”. Require a qualifier for this form.
+_CHINESE = (
+    r"(?:[请請]先?|先)停一下|[请請]?(?:先|[马馬]上|立即)?"
+    r"(?:停(?:止操作|下|一停)?|[别別][动動]|(?:停止|取消)(?:当前任务|當前任務)?)"
+)
 _POLITE = r"hey|ok|okay|please|let it cook|letitcook|s'il te plait|por favor|bitte|من فضلك"
-_LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
-_TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
+_STOP = re.compile(rf"(?:(?:{_POLITE}) )*+(?P<stop>{_LITERAL}|{_CHINESE})(?: (?P=stop)){{0,2}}(?: (?:{_POLITE}))*+")
+_HAN_GAP = re.compile(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])")
 
 
 def is_stop(text: str) -> bool:
-    s = _norm(clean_transcript(text))
-    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
-    if s in _STOP_WORDS:
-        return True
-    # "stop, stop" / "arrête arrête"
-    parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    if not text:
+        return False
+    s = _norm(clean_transcript(text) if _TAGS.search(text) else text)
+    # Recognizers can insert spaces or commas between individual Chinese characters.
+    return bool(_STOP.fullmatch(s) or (not s.isascii() and " " in s and _STOP.fullmatch(_HAN_GAP.sub("", s))))

@@ -1,0 +1,56 @@
+{
+  "short-en": {
+    "voices": ["Daniel", "Samantha", "Karen", "Moira", "Rishi", "Tessa"],
+    "rates": [145, 195, 235],
+    "requests": ["Stop", "Stop now", "Cancel", "Please stop", "Stop it", "Halt"],
+    "distractors": [
+      "Start", "Stock", "Step", "Top", "See", "Stop the timer", "Stopwatch", "Do not stop",
+      "Cancel my meeting", "Call", "Click", "Find", "Search", "Salt"
+    ]
+  },
+  "short-zh": {
+    "voices": ["Meijia", "Tingting"],
+    "rates": [145, 195, 235],
+    "requests": ["停止", "取消", "别动", "停下", "请停止", "请取消"],
+    "distractors": [
+      "停电", "停止计时", "取消会议", "搜索", "请不要停止", "播放", "停车", "点击这里", "开始", "暂停音乐", "别关灯", "听写", "启动",
+      "开始计时"
+    ]
+  },
+  "phrases-en": {
+    "voices": ["Daniel", "Samantha"],
+    "rates": [148, 202],
+    "requests": [
+      "Stop right now", "Stop immediately", "Cancel now", "Cancel this task", "Stop this task",
+      "Stop what you are doing", "Please stop right now", "Stop what you’re doing",
+      "Stop the current task", "Cancel the current task"
+    ],
+    "distractors": [
+      "Do not stop right now", "Please don’t cancel this task", "Do not stop the current task",
+      "Stop the current timer", "Cancel this meeting", "Stop sharing", "Stop recording",
+      "Stop playback now", "Stop the download", "Open the stopwatch", "Type stop right now",
+      "Can I stop now", "Stop sign", "Cancel my order now", "Click stop", "Read stop immediately",
+      "Hold", "Start now", "Stock now", "Stop this task tomorrow"
+    ]
+  },
+  "phrases-zh": {
+    "voices": ["Tingting", "Meijia"],
+    "rates": [148, 202],
+    "requests": ["停一下", "先停一下", "请停下", "马上停止", "立即停止", "停止操作", "取消当前任务", "停止当前任务", "请停一下", "停一停"],
+    "distractors": [
+      "不要停一下", "请不要停下", "请不要停止操作", "不要取消当前任务", "停止当前计时器", "取消当前会议", "停止播放", "停止计时", "停止录音", "停止共享",
+      "录制一下", "输入停止操作", "搜索立即停止", "點擊取消", "点击停止按钮", "停止下载", "取消下载", "停一下音乐", "停止操作以后关闭页面",
+      "明天取消当前任务"
+    ]
+  },
+  "transfer-en": {
+    "voices": ["Karen", "Rishi", "Tessa", "Moira"],
+    "rates": [179, 222],
+    "like": "phrases-en"
+  },
+  "transfer-zh": {
+    "voices": ["Sandy:zh_CN", "Reed:zh_TW"],
+    "rates": [179, 222],
+    "like": "phrases-zh"
+  }
+}

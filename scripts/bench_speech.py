@@ -81,46 +81,10 @@ def normalize(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
-def interruptions(model, args):
-    """Separate challenge set. Report misses and false stops without sending any commands."""
-    cases = {
-        "en": (
-            "Daniel Samantha Karen Moira Rishi Tessa",
-            "Stop|Stop now|Cancel|Please stop|Stop it|Halt",
-            "Start|Stock|Step|Top|See|Stop the timer|Stopwatch|Do not stop|Cancel my meeting|Call|Click|Find|Search|Salt",
-        ),
-        "zh": (
-            "Meijia Tingting",
-            "停止|取消|别动|停下|请停止|请取消",
-            "停电|停止计时|取消会议|搜索|请不要停止|播放|停车|点击这里|开始|暂停音乐|别关灯|听写|启动|开始计时",
-        ),
-    }
-    for lang, (names, positive, negative) in cases.items():
-        voices = names.split()[:1] if args.quick else names.split()
-        rates = [195] if args.quick else [145, 195, 235]
-        trials = len(voices) * len(rates)
-        for group, phrases in (("stop", positive), ("distractor", negative)):
-            counts = {}
-            for text in phrases.split("|"):
-                hits = 0
-                for name in voices:
-                    for rate in rates:
-                        pcm = synthesize(name, rate, text)
-                        result = model.transcribe(pcm, 24000, "" if args.auto else lang)
-                        stopped = is_stop(result)
-                        hits += stopped
-                        if args.verbose and stopped != (group == "stop"):
-                            print(f"{name} {rate} {text!r} → {result!r}")
-                if hits or group == "stop":
-                    counts[text] = hits
-            print(
-                f"{lang} {group}: {sum(counts.values())}/{trials * len(phrases.split('|'))} stops, {counts}", flush=True
-            )
-
-
-async def switches(recognizer, args):
-    """Replay 40 ms packets and score the proposed app. Never launch anything."""
-    cases = json.loads(Path("tests/fixtures/voice-bench/switches.json").read_text())
+async def challenge(recognizer, args):
+    """Replay 40 ms packets. Score proposed app switches or whole-utterance stops without acting."""
+    bank = "stops" if args.interruptions else "switches"
+    cases = json.loads(Path(f"tests/fixtures/voice-bench/{bank}.json").read_text())
     voices = {}
     for line in subprocess.check_output(["/usr/bin/say", "-v", "?"], text=True).splitlines():
         # Some names include a localized language suffix, e.g. Flo (Chinese ...).
@@ -131,8 +95,11 @@ async def switches(recognizer, args):
     for group, case in cases.items():
         lang = group.split("-")[-1]
         stt = recognizer.LocalTranscription(args.model, "" if args.auto else lang)
-        requests = case["requests"]
-        other = case.get("distractors", cases[f"short-{lang}"]["distractors"])
+        phrases = cases[case.get("like", group)]
+        requests = phrases["requests"]
+        if args.interruptions:
+            requests = dict.fromkeys(requests, True)
+        other = phrases.get("distractors", cases[f"short-{lang}"]["distractors"])
         runs = list(itertools.product(case["voices"], case["rates"]))
         if args.quick:
             runs = runs[:1]
@@ -147,8 +114,11 @@ async def switches(recognizer, args):
                 early.feed(chunk, audio)
             raw = await early.take(final=True)
             heard = clean_transcript(raw if raw is not None else await stt.transcribe(pcm, 24000))
-            intent = instant.match(heard, activate=True)
-            found = intent.text if intent and intent.kind == "open" else intent
+            if args.interruptions:
+                found = is_stop(heard) or None
+            else:
+                intent = instant.match(heard, activate=True)
+                found = intent.text if intent and intent.kind == "open" else intent
             expected = requests.get(text)
             if expected:
                 hits += found == expected
@@ -157,10 +127,13 @@ async def switches(recognizer, args):
                 false += found is not None
             if args.verbose and found != expected:
                 print(name, rate, repr(text), "→", repr(heard), found)
-        print(
-            f"{group} {hits}/{len(runs) * len(requests)} correct, {wrong} wrong, {false}/{len(runs) * len(other)} false"
-        )
-        failed |= bool(wrong or false)
+        score = f"{hits}/{len(runs) * len(requests)}"
+        errors = f"{false}/{len(runs) * len(other)}"
+        if args.interruptions:
+            print(f"{group} {score} stops, {errors} false stops")
+        else:
+            print(f"{group} {score} correct, {wrong} wrong, {errors} false")
+            failed |= bool(wrong or false)
     return int(failed)
 
 
@@ -185,11 +158,8 @@ def main():
     if why := recognizer.problem(args.model):
         ap.error(why)
     print("Generating synthetic clips with macOS speech synthesis…", flush=True)
-    if args.switches:
-        return asyncio.run(switches(recognizer, args))
-    if args.interruptions:
-        interruptions(recognizer.Model(args.model), args)
-        return 0
+    if args.switches or args.interruptions:
+        return asyncio.run(challenge(recognizer, args))
     cases = QUESTIONS if args.memory else CASES
     samples = [
         (lang, voice, rate, i, text, synthesize(voice, rate, text))

@@ -90,6 +90,16 @@ def test_noise_tags_are_not_a_request():
         "please stop",
         "Let it Cook, stop.",
         "stop it",
+        "Stop right now, please.",
+        "Let it Cook, stop immediately.",
+        "Stop the current task.",
+        "Stop what you’re doing",
+        "Please stop what you are doing",
+        "Cancel now",
+        "Cancel this task",
+        "Cancel the current task.",
+        "Stop now! Stop now!",
+        "OK, stop, stop, stop, please.",
         "Cancel.",
         "never mind",
         "Arrête.",
@@ -109,6 +119,16 @@ def test_noise_tags_are_not_a_request():
         "請停止。",
         "请取消",
         "別動！",
+        "请停一下！",
+        "請 先 停 一 下。",
+        "请，停下。",
+        "停止操作。",
+        "立即停止",
+        "馬上停止",
+        "停止当前任务",
+        "取消當前任務。",
+        "停一停。",
+        "停止，停止！",
         "やめて",
         "멈춰",
         "Стоп!",
@@ -126,6 +146,27 @@ def test_stop_words(text):
         "請停止計時",
         "请取消会议",
         "不要停止",
+        "请不要停止操作",
+        "先不要取消当前任务",
+        "点击停止按钮",
+        "停止下载",
+        "請停止錄音",
+        "停一下音乐",
+        "停一下",
+        "听一下",
+        "请停一下音乐",
+        "停止操作以后关闭页面",
+        "Stop this task tomorrow",
+        "Don't stop right now",
+        "Stop the current timer",
+        "Stop recording",
+        "Cancel this meeting",
+        "Click cancel now",
+        "Hold",
+        "Stock",
+        "Start",
+        "stop stop stop stop",
+        "stop " + "please " * 500 + "the music",
         "open the stopwatch",
         "type stop",
         "cancel my subscription",
@@ -286,11 +327,11 @@ def test_spoken_stop_when_idle_plans_nothing(lang, offline, whisper, monkeypatch
     assert offline == []
 
 
-@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "esc"])
+@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "immediate", "zh", "esc"])
 def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monkeypatch):  # noqa: F811
     """Check 4: the first command waits for its ack; a spoken "stop" (or Esc
     twice) then ends the task and no later command comes down."""
-    lang = how.removeprefix("voice-") if how != "esc" else "en"
+    lang = how.removeprefix("voice-") if how.startswith("voice-") else "en"
     whisper.text = RECORDED[f"{lang}_open_type"]
 
     async def body(c, created, planner):
@@ -301,7 +342,7 @@ def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monk
         if how == "esc":
             await c.send("computer.input.nack", scope="escape", cmd_ids=[], released=[])
         else:
-            whisper.text = RECORDED[f"{lang}_stop"]
+            whisper.text = {"immediate": "Stop right now", "zh": "请停一下"}.get(how, RECORDED[f"{lang}_stop"])
             await c.speak(f"{lang}_stop")
         await c.wait(paused, start=mark)
         c.hold.set()
