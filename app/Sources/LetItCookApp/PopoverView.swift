@@ -12,11 +12,6 @@ struct PopoverView: View {
     var maximumHeight: CGFloat?
     @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
-    @ViewState private var searchTerm: String?
-    @ViewState private var lookup: WebLookup?
-    @ViewState private var result: AttributedString?
-    @ViewState private var lookupError: String?
-
     /// The controller for the popover or the floating window. AppKit places
     /// the popover from the view's size when the controller is attached, so
     /// the measured size is set first: a size that changed after placing
@@ -57,38 +52,24 @@ struct PopoverView: View {
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .confirmationDialog("Send this query to a search service?", isPresented: Binding(
-            get: { searchTerm != nil }, set: { if !$0 { searchTerm = nil } }), presenting: searchTerm
-        ) { query in
-            Button("Wikipedia") { search(.wikipedia, query) }
-            if state.keyIsSaved("OPENAI_API_KEY") {
-                Button("OpenAI Web Search · paid API") { search(.web, query) }
+        .confirmationDialog("Send this query to a search service?", isPresented: $state.web.confirming,
+                            presenting: state.web.prompt) { request in
+            if request.followUp {
+                Button("One more OpenAI search · paid API") { state.search(request) }
+            } else {
+                Button("Wikipedia") { state.search(request) }
+                if state.keyIsSaved("OPENAI_API_KEY"), let web = WebLookup(.web, query: request.query) {
+                    Button("OpenAI Web Search · paid API") { state.search(web) }
+                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { query in
-            Text("Only these words will be sent for search.\n\n\(query)")
-        }
-        .task(id: lookup) {
-            guard let request = lookup else { return }
-            do {
-                let answer = try await request.run(key: request.service == .web ? KeychainStore.read(account: "OPENAI_API_KEY") : nil)
-                if !Task.isCancelled { result = answer }
-            } catch {
-                if !Task.isCancelled { lookupError = "No verified sources returned. Check the service or try a different query." }
-            }
+            Button("Cancel", role: .cancel) { state.web.prompt = nil }
+        } message: { request in
+            Text("Only these words will be sent for search.\n\n\(request.query)")
         }
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
-    }
-
-    private func search(_ service: WebLookup.Service, _ query: String) {
-        guard BuddyModel.liveInjectedReason() == nil, let request = WebLookup(service, query: query) else { return }
-        result = nil
-        lookupError = nil
-        state.draft = ""
-        lookup = request
     }
 
     private func submit() {
@@ -101,8 +82,8 @@ struct PopoverView: View {
             state.showProblem("Enter /search followed by up to 256 characters. Leave out passwords and keys.")
             return
         }
-        lookup = nil
-        searchTerm = q.query
+        state.web.clear()
+        state.web.prompt = q
     }
 
     // Keep the controls in place when the answer, steps and Recent need to scroll.
@@ -119,21 +100,22 @@ struct PopoverView: View {
 
     private var activity: some View {
         VStack(spacing: 0) {
-            if let lookup {
+            if let lookup = state.web.lookup {
                 Divider().overlay(P.hairline)
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeader(text: lookup.service.rawValue, trailing: AnyView(
-                        Button(result == nil && lookupError == nil ? "Cancel" : "Dismiss") {
-                            self.lookup = nil
-                            result = nil
-                        }.buttonStyle(LinkButton())))
-                    Text(verbatim: lookup.query).font(T.headline).foregroundStyle(P.ink).lineLimit(2)
-                    if let result {
-                        Text(result).font(T.body).tint(P.canopy).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    } else if let lookupError {
-                        Text(lookupError).font(T.callout).foregroundStyle(P.ink2)
-                    } else {
+                        Button(state.web.task != nil ? "Cancel" : "Dismiss") { state.web.clear() }.buttonStyle(LinkButton())))
+                    Text(verbatim: lookup.query).font(T.headline).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(state.web.reports.enumerated()), id: \.offset) { i, report in
+                        if i > 0 { SectionHeader(text: "Second search") }
+                        SearchReport(report: report)
+                    }
+                    if state.web.failed {
+                        Text("No usable sources returned. Check the service or try a different query.").font(T.callout).foregroundStyle(P.ink2)
+                    } else if state.web.task != nil {
                         ProgressView("Looking up sources…").controlSize(.small)
+                    } else if let next = state.web.reports.last?.next {
+                        Button("Check again with OpenAI · paid API…") { state.web.prompt = next }.buttonStyle(LinkButton(color: P.canopy))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(14)
@@ -499,5 +481,77 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+/// One approved request survives a move from the menu bar into a floating panel.
+struct WebSearch {
+    var prompt: WebLookup? { didSet { confirming = prompt != nil } }
+    var confirming = false
+    var lookup: WebLookup?
+    var task: Task<Void, Never>?
+    var reports = [WebLookup.Report]()
+    var failed = false
+
+    mutating func clear() {
+        task?.cancel()
+        self = WebSearch()
+    }
+}
+
+extension AppState {
+    @MainActor func search(_ request: WebLookup, send: @escaping (WebLookup) async throws -> WebLookup.Report = {
+        try await $0.report(key: $0.service == .web ? KeychainStore.read(account: "OPENAI_API_KEY") : nil)
+    }) {
+        guard quote == nil, BuddyModel.liveInjectedReason() == nil, desktop?.check() != false,
+              let prompt = web.prompt, web.task == nil, !web.failed,
+              request.followUp ? prompt == request && web.reports.last?.next == request && web.reports.count == 1
+                  : !prompt.followUp && prompt.query == request.query && web.lookup == nil else { return }
+        web.prompt = nil
+        web.lookup = request
+        if !request.followUp { draft = "" }
+        web.task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                let report = try await send(request)
+                guard !Task.isCancelled else { return }
+                self?.web.reports.append(report)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.web.failed = true
+            }
+            self?.web.task = nil
+        }
+    }
+}
+
+struct SearchReport: View {
+    let report: WebLookup.Report
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(report.text).font(T.body).tint(P.canopy).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if !report.citations.isEmpty {
+                Text("Compared with search excerpts only").font(T.caption).foregroundStyle(P.ink2)
+                ForEach(Array(report.citations.enumerated()), id: \.offset) { n, source in
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Answer").font(T.caption).foregroundStyle(P.ink2)
+                            Text(verbatim: source.claim)
+                            if let excerpt = source.excerpt {
+                                Text("Search excerpt").font(T.caption).foregroundStyle(P.ink2)
+                                Text(verbatim: excerpt)
+                            }
+                            Text(verbatim: source.url.absoluteString).font(T.caption).foregroundStyle(P.ink2)
+                        }
+                        .font(T.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    } label: {
+                        Text("\(n + 1) · \(source.url.host ?? "") · \(source.check.rawValue)").font(T.callout)
+                            .foregroundStyle(source.check == .different ? P.canopy : P.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 }

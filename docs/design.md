@@ -19,7 +19,9 @@ The [Live reader](../app/Sources/LetItCookClient/ClientSession.swift) assembles 
 
 The [selection editor](../app/Sources/LetItCookClient/Selection.swift) reads accessible selected text without a clipboard operation. Up to 64 KiB can be edited on the Mac. Larger selections prompt reselection. The current connection identifies the recipient. Submission rechecks the source process, scope and session, then sends the edited passage and question alone for a read-only answer. Neither field can become a command or search query. The connected screen stream has its own sharing controls.
 
-Search uses a separate, ephemeral network session. Only provider source annotations produce clickable citations. A valid citation identifies a source and says nothing about whether a claim is accurate.
+[Web search](../app/Sources/LetItCookCore/WebLookup.swift) uses an ephemeral session. Only structured [OpenAI citations](https://developers.openai.com/api/docs/guides/tools-web-search/) create inline links in a generated answer. Compare the nearby statement only with a [returned text excerpt](https://developers.openai.com/api/reference/resources/responses/methods/create/) for the exact URL. Keep qualifiers, years and product names. Flag different figures or units in otherwise identical sentences. No conversion or fact check is implied. A paraphrase or changed URL can miss.
+
+Missing or unclear evidence can offer one further paid query. Approval starts one request with a single tool call allowed. Moving the box keeps the request. Closing, stopping or leaving the desktop clears it and discards late replies. The app never follows links automatically.
 
 The service recognizes explicit requests to leave out the screen and a limited set of self-contained English and Chinese questions. This route shares the selection reader’s tool-free reply handling. It sends no frames, controls, memory or earlier tasks to the answer model. Stop, timeout or an incomplete reply ends the request without falling back to the planner. Reopening the question from History keeps the same restriction. Ordinary questions still have a task in History. The selection reader creates none.
 

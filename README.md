@@ -30,7 +30,7 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 | ⇧⌘Space | Open the command box. With selection preview enabled, scroll through and edit selected text before asking about it. |
 | Esc | Clear drawings. Press twice to stop the current task. |
 | Read latest | Open the latest complete Live reply. New replies leave your reading position alone. You can scroll and copy the text. |
-| `/search` followed by a query | Choose Wikipedia or, with an OpenAI key, paid web search. Review the exact query before sending. Follow the linked sources in the answer. |
+| `/search` followed by a query | Review the words and choose Wikipedia or paid OpenAI search. Follow numbered links in an OpenAI answer or expand a source to compare the wording. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
 **Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.
@@ -88,6 +88,7 @@ Quiet audio is valid. If the microphone stops delivering samples, push-to-talk w
 - **Search in the shared app** with the built-in service and suggestions on. Keep Let it Cook’s own windows out of capture. Try `Search for "Swift UI"` or `搜索「iPhone 17 价格」` with a matching empty Search field and button. Keep the quotes. History can learn the controls once results are verified. It hides the term. Enter a new one, review both steps and confirm each attempt. Changed controls stop the run. An unconfirmed search may already have gone through.
 - **History** stores local task titles, notes and timing separately. Input actions omit their text. Treat titles, workflow labels and notes as sensitive. Clearing history and clearing personal memory are separate actions.
 - **Selection questions** use a read-only path. Turn on selection preview in **Settings → Privacy**, select text in a supported app and press ⇧⌘Space. Check the recipient and choose **Ask** to send the edited passage and your question. Each field allows 2,000 Unicode scalars. **Remove** clears both. Web search is separate. Neither path adds material to personal memory or turns an answer into a computer action.
+- **Web sources** can have a link alone or a short search excerpt. Look for matching wording, a difference in figures or units, or no clear match. Check the source before relying on the answer. Missing evidence can offer one more search using your OpenAI key. Confirm separately to send the same query again.
 
 See [Privacy and safety](SECURITY.md), [architecture and research notes](docs/design.md), [measurements](docs/performance.md) and the [wire protocol](protocol/README.md).
 

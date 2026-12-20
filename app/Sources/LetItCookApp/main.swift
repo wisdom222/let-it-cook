@@ -186,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        if !movingToPanel { state.discardMemoryCard() }
+        if !movingToPanel { state.web.clear(); state.discardMemoryCard() }
         movingToPanel = false
         popoverWatch.forEach(NotificationCenter.default.removeObserver)
         popoverWatch = []
@@ -271,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 MainActor.assumeIsolated {
                     // Only this window's close: a replaced window's close must not drop the new one's watch.
                     guard let self, (note.object as? NSWindow) === self.commandPanel else { return }
+                    self.state.web.clear()
                     self.state.discardQuote()
                     self.state.discardMemoryCard()
                     self.stopPanelWatch()

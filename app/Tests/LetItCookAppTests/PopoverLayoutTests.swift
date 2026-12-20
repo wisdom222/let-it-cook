@@ -5,6 +5,61 @@ import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
+@MainActor
+@Test func webSearchNeedsFreshApprovalAndDropsLateResults() async throws {
+    let state = onboardingState()
+    let prompt = try #require(WebLookup(.wikipedia, query: "Swift"))
+    let request = try #require(WebLookup(.web, query: prompt.query))
+    let data = Data(#"{"status":"completed","output":[{"type":"web_search_call","status":"completed"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Swift[1]","annotations":[{"type":"url_citation","url":"https://example.org/one","start_index":5,"end_index":8}]}]}]}"#.utf8)
+    var sent = [WebLookup]()
+    @MainActor func send(_ q: WebLookup) async throws -> WebLookup.Report {
+        sent.append(q)
+        return try q.review(data)
+    }
+    state.search(request, send: send)
+    #expect(state.web.task == nil)
+    state.web.prompt = prompt
+    #expect(state.web.confirming)
+    state.draft = "/search Swift"
+    state.search(request, send: send)
+    state.search(request, send: send)
+    await state.web.task?.value
+    #expect(sent == [request] && state.web.reports.count == 1 && state.draft.isEmpty)
+    let next = try #require(state.web.reports.first?.next)
+    state.search(next, send: send)
+    #expect(state.web.task == nil)
+    state.draft = "New text"
+    state.web.prompt = next
+    state.web.confirming = false  // a dialog can dismiss before the action
+    state.search(next, send: send)
+    await state.web.task?.value
+    state.web.prompt = next
+    state.search(next, send: send)
+    #expect(sent == [request, next] && state.web.task == nil && state.draft == "New text")
+    #expect(state.web.reports.count == 2 && state.web.reports.last?.next == nil)
+
+    state.web.clear()
+    state.web.prompt = prompt
+    state.search(request, send: send)
+    let stopped = try #require(state.web.task)
+    state.stop()
+    await stopped.value
+    #expect(sent.count == 2 && state.web.reports.isEmpty && state.web.lookup == nil)
+
+    state.web.prompt = prompt
+    state.search(request) { q in
+        await MainActor.run { state.web.clear() }
+        return try q.review(data) // the transport ignored cancellation
+    }
+    let late = try #require(state.web.task)
+    await late.value
+    #expect(state.web.reports.isEmpty && state.web.lookup == nil && !state.web.failed)
+    state.web.prompt = prompt
+    state.leaveDesktop()
+    state.search(request, send: send)
+    #expect(state.web.task == nil && state.web.prompt == nil && !state.web.confirming)
+}
+
 /// Public #854, #1007: the real SwiftUI command box, laid out off screen with
 /// the height limit of a 1920x1080 display (CommandBox.maxHeight). It has its
 /// width before AppKit places it, grows to fit, then scrolls a long task inside

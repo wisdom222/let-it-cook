@@ -348,6 +348,14 @@ At 95b9ad0 the command box showed two lines of a 49-line selection and named the
 
 Across 180 synthetic edits, the Mac payload builder, local WebSocket and simulated model agreed on every edited passage and question. Removed suffixes, source names and previous memory were absent. All 180 command-shaped answers remained text. Another 360 attempts with stale origins or web search syntax sent nothing. Local send-to-reply time was 2.68 / 3.44 ms (median / p95). The harness supplied a synthetic selection and sent prepared payloads directly. It excluded live Accessibility reads, authorized submission from another app, model generation and external networking. The change adds 57 runtime lines.
 
+### Comparing search excerpts
+
+At 60c5618 the same inline citation appeared for matching, missing, unrelated and numerically different excerpts. The [reader](../app/Tests/LetItCookCoreTests/WebLookupTests.swift) now distinguishes these cases. Three synthetic development sets passed after tuning for spacing, multiple quantities, abbreviations and adjacent references (768, 45 and 60 cases). These measure formatting and literal comparison only.
+
+In optimized Swift, 100 parses of a 1,762-byte reply with six references took 0.09 / 0.09 ms before and 0.27 / 0.34 ms with comparison (median / p95). At 250,934 bytes with 32 references and distinct excerpts, 20 runs took 1.10 / 1.13 vs 35.69 / 36.62 ms. Very short sentences raised the latter to 82.25 / 85.01 ms. Peak process memory across the sets rose from 9.4 to 20.6 MiB. Identical excerpts are processed once per URL.
+
+In 120 rounds with 48 offscreen view rebuilds the simulated sender received the expected 600 requests, including service errors. Double submission, unapproved follow-ups, early cancellation and old replies produced no extra requests. Public Wikipedia returned links. Paid responses, dialog actions and window transitions were simulated. The change adds 166 runtime lines.
+
 ### Inspecting the same view
 
 Each service ran 960 two-turn Guide requests with a scripted planner, synthetic 1,280 × 800 JPEGs and a simulated Accessibility hint. Seven changes covered the display, scale, crop, number of windows, a replacement at the same bounds, a switch back and a change to the requested pixels. Both [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) and [Let it Cook e8aa4d9](https://github.com/wisdom222/let-it-cook/commit/e8aa4d9) reused the old zoom and hint in all 560 changed cases. The revised planner reused neither. It retained the requested detail in the other 400 cases.

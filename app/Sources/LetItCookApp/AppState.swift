@@ -552,6 +552,7 @@ final class AppState: ObservableObject {
         }
     }
     @Published var quote: SelectedText?
+    @Published var web = WebSearch()
     @Published var attachSelection = false {
         didSet {
             defaults.set(attachSelection, forKey: "attachSelection")
@@ -905,6 +906,7 @@ final class AppState: ObservableObject {
     /// A lock can also arrive between retries, during service startup or before Live connects.
     func leaveDesktop() {
         wantsLive = false
+        web.clear()
         abortMicrophone()
         disconnect()
         failPending(MacDesktop.unavailable)
@@ -1304,6 +1306,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         wantsLive = false
+        web.clear()
         discardMemoryCard()
         discardQuote()
         if status == .connecting { disconnect() }
