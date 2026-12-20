@@ -9,7 +9,7 @@ import json
 import os
 import sys
 import time
-from contextlib import aclosing, redirect_stdout
+from contextlib import AsyncExitStack, aclosing, redirect_stdout
 from pathlib import Path
 from typing import TextIO
 
@@ -634,18 +634,23 @@ def watch_user_input(brain, executor, loop):
 
 
 async def _run_async(args, cfg: Config) -> int:
+    from .providers._http import aclose_all
+
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(aclose_all)
+        return await _run_session(args, cfg, cleanup)
+
+
+async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
-    from .capture.backends import make_backend
     from .capture.capturer import Capturer
-    from .capture.displays import cursor_position, pick_display
-    from .capture.gate import ChangeGate
+    from .capture.displays import cursor_position
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
     from .providers import get_provider
-    from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
     from .telemetry import Telemetry
@@ -654,6 +659,7 @@ async def _run_async(args, cfg: Config) -> int:
     clock = SessionClock()
     out = Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
+    cleanup.callback(tele.close)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"let-it-cook {__version__} | mode={mode} | session {tele.session_id}")
 
@@ -675,13 +681,6 @@ async def _run_async(args, cfg: Config) -> int:
         config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}},
     )
 
-    try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
-    except Exception as exc:
-        out(f"capture unavailable: {exc}")
-        tele.close()
-        return 2
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
@@ -694,24 +693,16 @@ async def _run_async(args, cfg: Config) -> int:
         call_soon(executor.release_all)
 
     ring = FrameRing(cfg.ring_size)
-    capturer = Capturer(
-        backend,
-        display,
-        clock,
-        ring,
-        fps=cfg.fps,
-        max_edge=cfg.max_edge,
-        jpeg_quality=cfg.jpeg_quality,
-        gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
-        on_capture_lost=capture_lost,
-    )
-    unit = "pt"
+    try:
+        capturer = Capturer.configured(cfg, clock, ring, args.capture_backend, capture_lost)
+    except Exception as exc:
+        out(f"capture unavailable: {exc}")
+        return 2
+    display = capturer.display
     out(
-        f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
+        f"capture: {capturer.backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
     )
-    capturer.start()
-
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
@@ -723,6 +714,7 @@ async def _run_async(args, cfg: Config) -> int:
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    cleanup.callback(tasks.close)
     from .act.ax import element_chain
     from .act.focus import MacFrontApp
 
@@ -742,20 +734,9 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=MacFrontApp() if live else None,
-        config=BrainConfig(
-            max_turns=cfg.turns_for("drive" if live else "dry-run"),
-            max_seconds=cfg.max_seconds,
-            max_tokens=cfg.max_tokens,
-            frames_per_turn=cfg.frames_per_turn,
-            app_response_timeout_s=cfg.app_response_timeout_s,
-            coordinate_space=cfg.coordinate_space,
-            language=cfg.stt_language,
-            dry_run=not live,
-            show_events=not args.quiet,
-        ),
+        config=BrainConfig.for_mode(cfg, "drive" if live else "dry-run", show_events=not args.quiet),
     )
 
-    monitor = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
@@ -766,16 +747,12 @@ async def _run_async(args, cfg: Config) -> int:
             on_user_input=on_user_input if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
+        cleanup.callback(monitor.stop)
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
                 out("refusing --live without the input monitor")
-                monitor.stop()
-                tasks.close()
-                tele.close()
-                await aclose_all()
-                capturer.stop()
                 return 2
         else:
             out(
@@ -783,6 +760,8 @@ async def _run_async(args, cfg: Config) -> int:
                 + ("; your input pauses the agent" if live else "")
             )
 
+    cleanup.callback(capturer.stop)
+    capturer.start()
     task_text = args.text
     voice_task = None
     try:
@@ -827,12 +806,9 @@ async def _run_async(args, cfg: Config) -> int:
             tasks.done(request.id)
     finally:
         executor.release_all()
-        capturer.stop()
-        if monitor:
-            monitor.stop()
         if voice_task:
             voice_task.cancel()
-        await aclose_all()
+            await asyncio.gather(voice_task, return_exceptions=True)
 
     if result.status == "unverified":
         out(
@@ -857,8 +833,6 @@ async def _run_async(args, cfg: Config) -> int:
         f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
     )
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
@@ -977,13 +951,9 @@ def cmd_run(args) -> int:
         if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
             print(f"error: {why}", file=sys.stderr)
             return 2
-    if args.live:
-        if split_spec(cfg.provider)[0] == "fake":
-            print(
-                f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
-                "so it runs in dry-run only. Pick a real model for --live."
-            )
-            return 2
+    if args.live and split_spec(cfg.provider)[0] == "fake":
+        print(f"refusing --live: {cfg.provider} is scripted and runs in dry-run only. Pick a real model for --live.")
+        return 2
     # Before the live confirmation and before capture starts.
     if not (args.voice or args.voice_file or (args.text or "").strip()):
         print("nothing to do: pass --text or --voice/--voice-file")

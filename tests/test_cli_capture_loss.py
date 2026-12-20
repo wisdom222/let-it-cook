@@ -17,6 +17,62 @@ from letitcook.telemetry import read_run
 from letitcook.types import DisplayGeometry
 
 
+def test_startup_failure_does_not_leave_a_display_worker_or_log_open(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from letitcook.capture.capturer import Capturer
+
+    display = DisplayGeometry(1, 0, 0, 64, 48)
+    log = Mock()
+    captures = []
+    monkeypatch.setattr("letitcook.telemetry.Telemetry", log)
+    monkeypatch.setattr(displays, "pick_display", lambda _: display)
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="synthetic"))
+    monkeypatch.setattr(Capturer, "start", lambda self: captures.append(self))
+    monkeypatch.setattr("letitcook.tasks.TaskStore", Mock(side_effect=OSError("no storage")))
+    args = cli.build_parser().parse_args(["run", "--text", "test", "--no-tap"])
+    with pytest.raises(OSError, match="no storage"):
+        asyncio.run(cli._run_async(args, Config(provider="fake", decider="local", data_dir=str(tmp_path))))
+    assert captures == []  # storage must be ready before capture starts
+    log.return_value.close.assert_called_once_with()
+
+
+def test_local_control_cannot_reuse_a_frame_across_a_capture_error(monkeypatch, tmp_path):
+    from letitcook.server.session import Session
+
+    display = DisplayGeometry(1, 0, 0, 64, 48)
+    lose, resume, lost = threading.Event(), threading.Event(), threading.Event()
+
+    def grab(*_):
+        if lose.is_set() and not resume.is_set():
+            lost.set()
+            raise OSError("display unavailable")
+        return Image.new("RGB", (64, 48))
+
+    monkeypatch.setattr(displays, "pick_display", lambda _: display)
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="synthetic", grab=grab))
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local", data_dir=str(tmp_path), fps=60, heartbeat_s=60))
+        try:
+            seen = await s.call("observe")
+            lose.set()
+            assert await asyncio.to_thread(lost.wait, 1)
+            await asyncio.sleep(0.06)
+            assert s.ring.visible() is None
+            pending = asyncio.create_task(s.call("observe"))
+            await asyncio.sleep(0.06)
+            assert not pending.done()
+            resume.set()
+            current = await asyncio.wait_for(pending, 1)
+            assert current["seq"] > seen["seq"] and current["jpeg"] == seen["jpeg"]
+            assert len(s.ring.latest(8)) == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])
 def test_capture_loss(monkeypatch, tmp_path, capsys, when):
     display = DisplayGeometry(1, 0, 0, 64, 48)

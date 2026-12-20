@@ -43,9 +43,28 @@ class Capturer:
         self.on_frame = on_frame
         self.on_capture_lost = on_capture_lost
         self._stop = threading.Event()
+        self._recovering = False
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
         self.last_error: str | None = None
+
+    @classmethod
+    def configured(cls, cfg, clock, ring, backend="auto", on_capture_lost=None) -> Capturer:
+        from .backends import make_backend
+        from .displays import pick_display
+
+        display = pick_display(cfg.display)
+        return cls(
+            make_backend(backend, cfg.exclude_bundle_ids),
+            display,
+            clock,
+            ring,
+            fps=cfg.fps,
+            max_edge=cfg.max_edge,
+            jpeg_quality=cfg.jpeg_quality,
+            gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+            on_capture_lost=on_capture_lost,
+        )
 
     def capture_once(self) -> Frame | None:
         t = self.clock.now()
@@ -55,7 +74,7 @@ class Capturer:
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
         keep, changed, score = self.gate.check(img, t)
-        if not keep:
+        if not keep and not self._recovering:
             # The screen still matches the newest kept frame: record that so the
             # observation clock measures real staleness, not gate hold time.
             newest = self.ring.newest()
@@ -75,6 +94,9 @@ class Capturer:
             diff=round(score, 2),
             meta={"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name},
         )
+        if self._recovering:
+            self.ring.set_held(False)
+            self._recovering = False
         self.ring.push(frame)
         if self.on_frame:
             self.on_frame(frame)
@@ -90,9 +112,13 @@ class Capturer:
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
                 # Before the first frame there is no stale observation to act on.
-                if self.on_capture_lost is not None and not self._stop.is_set() and self.ring.newest() is not None:
-                    self.on_capture_lost()
-                    break
+                if not self._stop.is_set() and self.ring.newest() is not None:
+                    if self.on_capture_lost:
+                        self.on_capture_lost()
+                        break
+                    # Local observation can resume, even if the first good image is identical.
+                    self.ring.set_held(True)
+                    self._recovering = True
             elapsed = time.monotonic() - start
             self._stop.wait(max(0.0, period - elapsed))
 

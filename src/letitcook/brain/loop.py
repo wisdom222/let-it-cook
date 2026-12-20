@@ -210,6 +210,22 @@ class BrainConfig:
     # like Background's, with the rest of that turn.
     private_drive: bool = False
 
+    @classmethod
+    def for_mode(cls, cfg, mode: str, **options) -> BrainConfig:
+        return cls(
+            max_turns=cfg.turns_for(mode),
+            max_seconds=cfg.max_seconds,
+            max_tokens=cfg.max_tokens,
+            frames_per_turn=cfg.frames_per_turn,
+            app_response_timeout_s=cfg.app_response_timeout_s,
+            coordinate_space=cfg.coordinate_space,
+            language=cfg.stt_language,
+            dry_run=mode == "dry-run",
+            guide=mode == "guide",
+            background=mode == "background",
+            **options,
+        )
+
 
 # Match the Mac executor. Session controls reach loginwindow even when
 # posted to a single application. App-only input also excludes screenshots.
@@ -374,7 +390,8 @@ class Brain:
         self._moving_back = False  # the let-go move back is out and has not finished
         self.decider = decider
         self.ring = ring
-        self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
+        self.cfg = config or BrainConfig()
+        self.space = coordinate_space(provider, self.cfg.coordinate_space)
         self.executor = executor
         self.gate = gate
         self.clock = clock
@@ -382,7 +399,6 @@ class Brain:
         self.tasks = tasks or TaskStore()
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
-        self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
         self.cursor = cursor
         self.ax_chain = ax_chain
@@ -1597,11 +1613,11 @@ class Brain:
         self._plan_app = await self.front_bundle()
         if self.frame_ready and not self.frame_ready(frame):
             return 0, True  # capture paused during an accessibility read
-        if self.extra_images:
-            self.extra_images = [f for f in self.extra_images if f.generation == frame.generation]
         # A newer screenshot may have arrived during either read.
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        if self.extra_images:
+            self.extra_images = [f for f in self.extra_images if f.generation == frame.generation]
         self.table = table = self.elements.for_frame(frame) if self.elements else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))

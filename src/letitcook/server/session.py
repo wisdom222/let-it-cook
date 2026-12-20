@@ -1153,18 +1153,10 @@ class Session:
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=self.frame_ready,
-            config=BrainConfig(
-                dry_run=self.mode == "dry-run",
-                max_turns=cfg.turns_for(self.mode),
-                max_seconds=cfg.max_seconds,
-                max_tokens=cfg.max_tokens,
-                frames_per_turn=cfg.frames_per_turn,
-                app_response_timeout_s=cfg.app_response_timeout_s,
-                coordinate_space=cfg.coordinate_space,
-                language=cfg.stt_language,
-                guide=guide,
+            config=BrainConfig.for_mode(
+                cfg,
+                self.mode,
                 app_client=not self.local,
-                background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
@@ -1433,6 +1425,10 @@ class Session:
                     raise ValueError(self.held_message())
                 continue
             self.fresh_after = None
+        frame = self.ring.visible()
+        if frame is None and self.ring.generation and not planning:
+            raise ValueError(self.held_message())
+        return frame
 
     def _begin_task(self, title, user, key=None, **details):
         t = self.tasks.activate(key) if key else self.tasks.add(title, activate=True)
@@ -2035,21 +2031,9 @@ class Session:
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
-            from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
-            from ..capture.displays import pick_display
-            from ..capture.gate import ChangeGate
 
-            self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
-                self.clock,
-                self.ring,
-                fps=self.cfg.fps,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
-            ).start()
+            self.capture = Capturer.configured(self.cfg, self.clock, self.ring).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
         if op in ("act", "observe", "decide") and self.frames_held is not None:
@@ -2059,8 +2043,9 @@ class Session:
             case "observe":
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
-                await self.fresh()
-                f = self.ring.newest()
+                f = await self.fresh()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -2127,10 +2112,10 @@ class Session:
                 if thinking:
                     await self.label("Thinking")
                 try:
-                    await self.fresh()
+                    frame = await self.fresh()
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
-                        images=self.ring.latest(),
+                        images=[frame] if frame else [],
                     )
                 finally:
                     if thinking and self.status == "Thinking":

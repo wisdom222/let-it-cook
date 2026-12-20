@@ -84,6 +84,19 @@ def test_push_wakes_waiters_on_separate_event_loops():
         assert all(reader.result() is frame for reader in readers)
 
 
+@pytest.mark.parametrize("size", [0, 1, 8, 128])
+def test_latest_frames_preserve_order_after_eviction_and_sequence_reuse(size):
+    ring = FrameRing(size)
+    assert ring.latest() == []
+    seen = [ring.push(Frame(b"", 1, 1, i), seq=i // 2) for i in range(201)]
+    held = seen[-size:] if size else []
+    for n in (-1, 0, 1, 2, size, size + 1, 1 << 80):
+        assert ring.latest(n) == (held[-n:] if n > 0 else [])
+    assert ring.get(100) is (seen[-1] if size else None)
+    assert ring.get(99) is (seen[-2] if size >= 2 else None)
+    assert ring.get(-1) is None
+
+
 def test_explicit_poll_rechecks_a_predicate_that_changes_without_a_push():
     async def run():
         ring = FrameRing()

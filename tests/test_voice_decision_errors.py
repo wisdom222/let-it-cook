@@ -28,8 +28,9 @@ def run_file(tmp_path, monkeypatch, *decisions):
     monkeypatch.setattr(audio, "wav_chunks", lambda path, realtime: chunks(path, realtime=False))
     decide = AsyncMock(side_effect=decisions)
     monkeypatch.setattr("letitcook.decide.get_decider", lambda *args: SimpleNamespace(decide=decide))
-    monkeypatch.setattr("letitcook.tasks.TaskStore", Mock())
-    monkeypatch.setattr("letitcook.telemetry.Telemetry", Mock())
+    store, log = Mock(), Mock()
+    monkeypatch.setattr("letitcook.tasks.TaskStore", store)
+    monkeypatch.setattr("letitcook.telemetry.Telemetry", log)
     run = AsyncMock(return_value=RunResult(status="done"))
     monkeypatch.setattr("letitcook.brain.Brain.run", run)
     cfg = Config(
@@ -41,6 +42,8 @@ def run_file(tmp_path, monkeypatch, *decisions):
     )
     args = cli.build_parser().parse_args(["run", "--voice-file", str(path), "--no-tap"])
     code = asyncio.run(cli._run_async(args, cfg))
+    log.return_value.close.assert_called_once_with()
+    store.return_value.close.assert_called_once_with()
     assert decide.await_count == len(decisions)
     return code, run
 

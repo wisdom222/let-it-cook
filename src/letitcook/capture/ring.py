@@ -6,6 +6,7 @@ import asyncio
 import math
 import threading
 from collections import deque
+from itertools import islice
 
 from ..types import Frame
 
@@ -87,7 +88,15 @@ class FrameRing:
 
     def latest(self, n: int = 1) -> list[Frame]:
         with self._lock:
-            return list(self._frames)[-n:] if n > 0 else []
+            if n == 1:
+                return [self._frames[-1]] if self._frames else []
+            if n >= len(self._frames):
+                return list(self._frames)
+            if n == 2:
+                return [self._frames[-2], self._frames[-1]]
+            frames = list(islice(reversed(self._frames), max(0, n)))
+            frames.reverse()
+            return frames
 
     def newest(self) -> Frame | None:
         with self._lock:
@@ -95,7 +104,10 @@ class FrameRing:
 
     def get(self, seq: int) -> Frame | None:
         with self._lock:
-            return next((f for f in reversed(self._frames) if f.seq == seq), None)
+            for f in reversed(self._frames):
+                if f.seq == seq:
+                    return f
+            return None
 
     def mark(self) -> tuple[int, int]:
         """Read the sequence and change count from the same push."""
