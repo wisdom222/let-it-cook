@@ -967,6 +967,18 @@ def test_read_label_needs_the_right_point_or_one_exact_name():
     assert not instant.label_request("读一下密码标签")
 
 
+def test_label_matches_count_controls_once_and_keep_point_and_name_separate():
+    first = dict(LABEL, title="STATUS_label", label="状态标签")
+    second = dict(LABEL, n=9, x=30, title="狀態標籤", id="other", value="系統正常")
+    for rows in ((first, second), (second, first)):
+        t = table(*rows)
+        assert instant.read_value("status", t) == instant.read_value("状态", t) == "Ready"
+        assert instant.read_value("狀態", t) == instant.read_value("", t, (86, 40)) == "系統正常"
+        assert instant.read_value("", t, (30, 40)) is None
+    assert instant.read_value("status", table(first, dict(second, id="Status_-Label"))) is None
+    assert instant.read_value("status", table(first, dict(second, layer="menu"))) is None
+
+
 def test_missing_label_stops_without_a_planner(tmp_path, monkeypatch):
     from test_routines import app
 

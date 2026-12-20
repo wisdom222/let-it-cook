@@ -454,6 +454,10 @@ We varied English, simplified Chinese and traditional Chinese commands, control 
 
 For a two-step English search, the median time to match and produce the first command fell from 182 to 31 µs with 11 controls and from 192 to 42 µs with 150 controls. Each figure is the median of 18 batch averages after two warm-up pairs, alternating versions and doing 600 calls per batch. These timings exclude speech recognition, the confirmation, Mac input and waiting for a fresh value before submission.
 
+For static labels we compared [b2b1f8a](https://github.com/wisdom222/let-it-cook/commit/b2b1f8acb109deb6e53deb81bc936176d5b3f93e) with a lookup that prepares name variations once. Across 114,000 synthetic queries the two versions returned the same text in 5,233 cases and declined the remaining 108,767. A single control may use several names. Two matching controls still block the answer.
+
+On Python 3.13.18 with 150 static labels, returning “Ready” by name took 196 µs before and 73 µs after. Returning “系統正常” took 192 and 67 µs. Looking for an absent label took 147 and 24 µs. These are medians of 16 alternating batches of 110 lookups after two warm-up pairs. Successful reads include the privacy checks. With 12 labels the English read took 60 and 49 µs. The probe excludes the Mac accessibility read and speech.
+
 ### Localized application names
 
 The Mac consults [installed application names](../app/Sources/LetItCookClient/ApplicationNames.swift) after ordinary filename and running-app lookup fail. Each scan can discard names that disagree with the matching entry in a small translation file. The Mac still checks a candidate with Foundation. It keeps no index between requests. When no entry is available the resolver asks Foundation directly. Filenames, bundle identifiers and Info.plist names take precedence over translations and an ambiguous match at the winning level resolves to nothing.

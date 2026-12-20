@@ -43,6 +43,8 @@ def test_overlapping_controls_use_half_open_edges_and_stable_numbers():
     rows = [dict(SEARCH, n=7), SEARCH, dict(SEARCH, n=9, w=18), dict(SEARCH, n=1, role="AXStaticText", w=5)]
     for ordered in (rows, rows[::-1]):
         t = table(*ordered)
+        assert [n for n, _ in t.covering(90, 10, any_hit=True)] == [ordered[0]["n"]]
+        assert not t.covering(120, 10, any_hit=True)
         assert [n for n, _ in t.at(90, 10)] == [9, 2, 7, 1]
         assert [n for n, _ in t.at(108, 25)] == [2, 7]
         assert not t.at(120, 10) and not t.at(90, 26)

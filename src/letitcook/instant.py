@@ -295,26 +295,35 @@ def visible_control(el, table):
     return el.get("enabled") is not False and not el.get("inexact") and all(fast_name_ok(n) for n in element_names(el))
 
 
+_SEPARATORS = re.compile(r"[-_ ]+")
+
+
+def _label_matches(el, names):
+    for key in ("title", "label", "id"):
+        if name := el.get(key):
+            if "-" in name or "_" in name or "  " in name:
+                name = _SEPARATORS.sub(" ", name)
+            if name.casefold() in names:
+                return True
+    return False
+
+
 def read_value(label, table, point=None):
     """Read one current static AX value. Neither the name nor value is a command."""
     if not table or table.truncated or any(e.get("layer") or e.get("dialog") for e in table.elements.values()):
         return None
 
-    def matches(e):
-        if e["role"] != "AXStaticText":
-            return False
-        if not label:
-            return point is not None and e["x"] <= point[0] < e["x"] + e["w"] and e["y"] <= point[1] < e["y"] + e["h"]
-        for key in ("title", "label", "id"):
-            name = re.sub(r"[-_ ]+", " ", e.get(key, "").casefold())
-            if name in {label, label + " label", label + "标签", label + "標籤"}:
-                return True
-        return False
-
-    hits = [e for e in table.elements.values() if matches(e)]
-    if len(hits) != 1 or not visible_control(hits[0], table):
+    if label:
+        names = {label, label + " label", label + "标签", label + "標籤"}
+        hits = (e for e in table.elements.values() if e["role"] == "AXStaticText" and _label_matches(e, names))
+    elif point is not None:
+        hits = (e for _, e in table.covering(*point) if e["role"] == "AXStaticText")
+    else:
         return None
-    value = hits[0].get("value", "")
+    hit = next(hits, None)
+    if not hit or next(hits, None) is not None or not visible_control(hit, table):
+        return None
+    value = hit.get("value", "")
     if 0 < len(value) <= 160 and plain_line(value) and fast_name_ok(value) and retainable(value):
         return value
     return None

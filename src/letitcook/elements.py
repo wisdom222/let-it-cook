@@ -107,13 +107,19 @@ class ElementTable:
     def __len__(self) -> int:
         return len(self.elements)
 
+    def covering(self, x: int, y: int, *, any_hit: bool = False) -> list[tuple[int, dict]]:
+        """Unranked controls under the point. Only membership tests can stop early."""
+        hits = []
+        for n, el in self.elements.items():
+            if (left := el["x"]) <= x < left + el["w"] and (top := el["y"]) <= y < top + el["h"]:
+                hits.append((n, el))
+                if any_hit:
+                    break
+        return hits
+
     def at(self, x: int, y: int) -> list[tuple[int, dict]]:
         """Visible layers and interactive controls first. Keep overlaps for safety checks."""
-        hits = [
-            (n, el)
-            for n, el in self.elements.items()
-            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
-        ]
+        hits = self.covering(x, y)
         if len(hits) > 1:
             hits.sort(key=_hit_order)
         return hits

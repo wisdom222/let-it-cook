@@ -750,8 +750,9 @@ class Brain:
                 targets = self._targets(*cmd.activation)
                 if v in ("click", "double") and len(targets) == 1:
                     hit = targets[0]  # overlapping controls cannot establish text focus
-        elif app and v in ("move", "scroll") and self._pointer_at:
-            hit = next(iter(self._targets(*self._pointer_at)), None)
+        elif app and v in ("move", "scroll") and "x" in a and self.table:
+            if overlaps := self.table.covering(a["x"], a["y"], any_hit=True):
+                hit = overlaps[0][1]
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             targets = self._focused()
         if v == "hold":
@@ -778,7 +779,7 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
+        if app is not None and not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
         plan = {"targets": targets, "held": held, "app": app}
         if self.table is None and self.elements and self.elements.expected:
