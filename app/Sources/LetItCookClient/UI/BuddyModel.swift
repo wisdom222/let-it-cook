@@ -16,6 +16,13 @@ public final class BuddyModel: ObservableObject {
         public var trail: [TrailDot] = []
         public var shake: CGFloat = 0
         public var time: Double = 0
+
+        mutating func land(at point: CGPoint) {
+            tip = point
+            trail = []
+            tilt = 0
+            scale = 1
+        }
     }
 
     public struct TrailDot: Equatable, Identifiable {
@@ -127,7 +134,6 @@ public final class BuddyModel: ObservableObject {
     var onSearchEdit: ((String, String) -> Void)?
 
     var flight: Flight?
-    var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
@@ -285,57 +291,45 @@ public final class BuddyModel: ObservableObject {
         holdUntil = Self.now + hold + (flight?.duration ?? 0)
     }
 
-    /// The current flight (or where it parked) is a gate preview: nothing was
-    /// clicked, so it lands with no ripple and `cancelPreview` takes it back.
-    public private(set) var previewing = false
-    /// Whether the current flight ends with a click ripple.
-    var flightRipples = true
+    // A gate preview and the corresponding command share one flight.
+    // Only a successful acknowledgement can turn it into a click ripple.
+    private var pending: (id: String, acting: Bool)?
+    public var previewing: Bool { pending?.acting == false }
+    private var flightRipples = true
 
-    /// The gate is deciding a line that acts at `target`: fly there now, as
-    /// feedback only. No ripple on landing; the line itself, if it comes,
-    /// flies again with the normal `fly(to:)`.
-    public func preview(to target: CGPoint) {
-        fly(to: target)
+    public func preview(to target: CGPoint, id: String = "", acting: Bool = false) {
+        if pending?.id != id || (flight?.end ?? pose.tip) != target { fly(to: target) }
+        pending = (id, acting)
         flightRipples = false
-        previewing = true
     }
 
-    /// The previewed line will not run (blocked, declined, timed out, stopped,
-    /// or dropped by the brain): end the flight and go back to the pointer,
-    /// instead of staying parked on a target nothing acts on. No ripple.
+    func finishPreview(_ id: String, ok: Bool) {
+        guard let pending, pending.id == id else { return }
+        guard ok, pending.acting else { cancelPreview(); return }
+        self.pending = nil
+        flightRipples = true
+        if flight == nil, !Theme.Motion.reduce { clickRipple(at: pose.tip) }
+    }
+
     public func cancelPreview(pointer: CGPoint = Displays.pointer) {
-        guard previewing else { return }
-        previewing = false
-        holdUntil = nil
-        let home = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-        var p = pose
-        p.trail = []
-        p.tilt = 0
-        p.scale = 1
-        if Theme.Motion.reduce {
-            p.tip = home
-            flight = nil
-        } else {
-            flight = Flight.plan(from: p.tip, to: home, at: Self.now)
-        }
-        pose = p
+        guard pending != nil else { return }
+        fly(to: Self.restTip(pointer, area: nil))
         flightRipples = false
     }
 
-    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
-    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
-        let t = Self.now
+    /// Motion is visual feedback only. Never queue input for a landing.
+    public func fly(to target: CGPoint) {
         holdUntil = nil
-        previewing = false
+        tracePath = nil
+        pending = nil
+        velocity = .zero
         flightRipples = true
         if Theme.Motion.reduce {
-            pose.tip = target
             flight = nil
-            if let then { landing.append((t + 0.15, then)) }
-            return
+            pose.land(at: target)
+        } else {
+            flight = Flight.plan(from: pose.tip, to: target, at: Self.now)
         }
-        flight = Flight.plan(from: pose.tip, to: target, at: t)
-        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
     }
 
     /// Ink: fly to the start of `points`, then move along them for `duration`
@@ -353,13 +347,6 @@ public final class BuddyModel: ObservableObject {
     }
 
     var tracePath: (points: [CGPoint], start: Double, duration: Double)?
-
-    /// Async variant for the executor: returns once the pointer has landed.
-    @MainActor public func flyAndLand(to target: CGPoint) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            self.fly(to: target) { c.resume() }
-        }
-    }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }
 
@@ -384,32 +371,28 @@ public final class BuddyModel: ObservableObject {
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
         if abs(lv - micLevel) > 0.002 { micLevel = lv }
 
-        if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
+        if let anchor, pending == nil {
+            flight = nil
+            tracePath = nil
+            holdUntil = nil
+            velocity = .zero
+            p.land(at: Self.restTip(anchor, area: area))
+        } else if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
             flight = nil  // landed on the pen's start
             let done = t >= tr.start + tr.duration
-            p.tip = (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip
-            p.trail = []
-            p.tilt = 0
-            p.scale = 1
+            p.land(at: (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip)
             if done { tracePath = nil }
+        } else if let f = flight, f.finished(at: t) {
+            flight = nil
+            p.land(at: f.end)
+            if flightRipples { clickRipple(at: f.end) }
         } else if let f = flight {
             let pz = f.pose(at: t)
             p.tip = pz.point
             p.tilt = pz.tilt
             p.scale = pz.scale
             p.trail = f.trail(at: t).enumerated().map { TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2) }
-            if f.finished(at: t) {
-                flight = nil
-                p.trail = []
-                p.tilt = 0
-                p.scale = 1
-                if flightRipples { clickRipple(at: f.end) }
-            }
-        } else if let anchor {
-            p.tip = Self.restTip(anchor, area: area)
-            velocity = .zero
-            p.trail = []
-        } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
+        } else if pending == nil && followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
             let target = Self.restTip(pointer, area: area)
             let k = 120.0, damp = 2 * sqrt(k) * 0.72
@@ -423,12 +406,6 @@ public final class BuddyModel: ObservableObject {
                 p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
             }
             p.trail = []
-        }
-        // landing callbacks
-        if !landing.isEmpty {
-            let due = landing.filter { $0.0 <= t }
-            landing.removeAll { $0.0 <= t }
-            due.forEach { $0.1() }
         }
         // idle breathing 2 s after the last state change
         if !reduce, flight == nil, t - lastStateChange > 2 {

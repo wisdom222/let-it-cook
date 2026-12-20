@@ -351,6 +351,43 @@ import Testing
         Envelope(type: type, ts: 0, data: .object(data))
     }
 
+    @MainActor @Test func previewOnlyNamesALivePixelInTheCurrentCapture() {
+        let (s, overlay) = session()
+        s.history.record(seq: 2, ts: -5, changedRect: nil)
+        s.history.record(seq: 3, ts: 0, changedRect: [880, 500, 20, 20])
+        func show(_ x: Double, _ y: Double, display: JSONValue = 1, frame: JSONValue = 2) {
+            let target: JSONValue = ["x": .number(x), "y": .number(y), "display": display]
+            s.handle(Self.safety(EventType.safetyStarted, ["cmd_id": "a", "target": target, "frame_seq": frame]))
+        }
+        for (x, y) in [(-0.1, 1.0), (10, -1), (1512, 100), (100, 982), (900, 500)] {
+            show(x, y)
+            #expect(!overlay.model.previewing)
+        }
+        show(1, 1, display: 2)
+        show(1, 1, frame: 0)
+        #expect(!overlay.model.previewing)
+        show(1511, 981)
+        #expect(overlay.model.previewing)  // old frame, change elsewhere
+        overlay.model.cancelPreview()
+        _ = s.seenCmds.take("a")
+        show(900, 500, frame: 3)
+        #expect(!overlay.model.previewing)
+    }
+
+    @MainActor @Test func newRecordingLeavesOldInkAndKeepsAPendingActionOnItsTarget() throws {
+        let m = BuddyModel(), point = CGPoint(x: 100, y: 200), target = CGPoint(x: 910, y: 500)
+        m.trace([.zero, target], duration: 4)
+        m.anchor = point
+        m.advance(pointer: .zero)
+        #expect(m.pose.tip == BuddyModel.restTip(point, area: nil))
+        #expect(m.flight == nil && m.tracePath == nil && m.holdUntil == nil)
+        m.preview(to: target, id: "c1", acting: true)
+        land(m)
+        #expect(m.pose.tip == target)
+        m.finishPreview("c1", ok: true)
+        if !Theme.Motion.reduce { #expect(m.ripple?.point == target) }
+    }
+
     /// A session whose pointer is previewing cmd c1 at (900, 500) in frame 1; the global point.
     @MainActor func previewing() throws -> (ClientSession, OverlayController, CGPoint) {
         let (s, overlay) = session()
@@ -424,19 +461,48 @@ import Testing
     @MainActor @Test func theLineItselfStillFliesAndRipples() async throws {
         let (s, overlay, want) = try previewing()
         let ripples = Ripples(overlay.model)
+        let original = overlay.model.flight
         var done = 0
         s.events.commandDone = { _, _ in done += 1 }
         s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
         s.pump()
         #expect(!overlay.model.previewing)
+        #expect(overlay.model.flight == original)
         await waitUntil { done == 1 }
         land(overlay.model)
         if !Theme.Motion.reduce { #expect(ripples.points == [want]) }
         #expect(s.executor.postedCount == 0)  // dry-run
     }
 
+    @MainActor @Test(arguments: ["ok", "stale", "early", "withdrawn"])
+    func showOneRippleOnlyAfterTheActionSucceeds(_ scenario: String) async throws {
+        let (s, overlay, want) = try previewing()
+        let model = overlay.model, ripples = Ripples(model)
+        if scenario == "withdrawn" {
+            s.handle(Self.safety(EventType.safetyFinished, ["cmd_id": "earlier", "withdrawn": true]))
+            #expect(model.previewing)
+        }
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        var line = WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")
+        if scenario == "stale" { line.point_id = "revoked" }
+        if scenario == "early" { line.frame_seq = 0 }
+        s.work.suspend()
+        s.queue = [line]
+        s.pump()
+        land(model)
+        #expect(ripples.points.isEmpty)
+        s.work.resume()
+        await waitUntil { result != nil }
+        land(model)
+        let accepted = scenario == "ok" || scenario == "withdrawn"
+        #expect(result?.ok == accepted && !model.previewing)
+        #expect(ripples.points == (accepted && !Theme.Motion.reduce ? [want] : []))
+    }
+
     @MainActor @Test func elementActionRunsWhileTheCompanionIsStillFlying() async throws {
         let (s, overlay) = session()
+        let ripples = Ripples(overlay.model)
         var info = AXElementInfo(role: "AXButton", title: "Send", x: 880, y: 490, w: 40, h: 20)
         info.n = 1
         // launchd's pid: with no target app, dry-run refuses it before any AX read.
@@ -453,10 +519,13 @@ import Testing
         #expect(first.out.error == "no_target_app")
         #expect(first.flying || Theme.Motion.reduce)
         #expect(s.executor.postedCount == 0)
+        land(overlay.model)
+        #expect(ripples.points.isEmpty)
     }
 
     @MainActor @Test func stopBeforeTheActionReportsCancelsIt() async throws {
         let (s, overlay) = session()
+        let ripples = Ripples(overlay.model)
         var done = 0
         s.events.commandDone = { _, _ in done += 1 }
         s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
@@ -465,6 +534,7 @@ import Testing
         overlay.model.advance(pointer: .zero, now: BuddyModel.now + 2)
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(done == 0 && s.inFlight == nil && s.queue.isEmpty)
+        #expect(ripples.points.isEmpty)
     }
 
     /// Events the dry-run executor recorded: what a real run would have posted.

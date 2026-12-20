@@ -13,6 +13,8 @@ public struct SeenCommands: Sendable {
 
     public init(capacity: Int = 512) { self.capacity = max(1, capacity) }
 
+    package func contains(_ id: String) -> Bool { ids.contains(id) }
+
     /// True the first time an id is seen; false for a repeat.
     public mutating func take(_ id: String) -> Bool {
         guard ids.insert(id).inserted else {

@@ -1172,7 +1172,7 @@ public final class ClientSession {
                 events.safety(s, env.type == EventType.safetyFinished)
                 // Blocked, or allowed and then not sent after all (stale target,
                 // repeat guard): no click comes, so the pointer goes back now.
-                if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
+                if s.outcome == "block" || s.withdrawn == true { overlay?.model.finishPreview(s.cmd_id, ok: false) }
                 if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
         case EventType.confirmRequest:
@@ -1255,24 +1255,15 @@ public final class ClientSession {
         }
     }
 
-    /// The gate is deciding a line that acts at a point: fly the pointer there
-    /// now, so the user sees where it will act before the decision lands.
-    /// Feedback only: nothing is posted until the line itself arrives, and
-    /// the preview lands with no click ripple. A block, a declined or timed
-    /// out confirmation, a withdrawn line or Stop takes it back
-    /// (`BuddyModel.cancelPreview`).
+    /// Preview only a point we could still act on. A repeated safety event
+    /// must not restart a command's flight or undo its acknowledgement.
     func preview(_ s: SafetyEvent) {
-        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay, history.contains(s.frame_seq),
-              let p = Self.previewPoint(s, mapping: latest) else { return }
-        o.model.preview(to: p)
-    }
-
-    /// The global point a `computer.safety.started` target names, or nil.
-    static func previewPoint(_ s: SafetyEvent, mapping: Mapping?) -> CGPoint? {
-        guard let t = s.target, let m = mapping, t.x.isFinite, t.y.isFinite,
-              t.display == nil || t.display == m.display.id else { return nil }
+        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay, let t = s.target, let m = latest,
+              t.x >= 0, t.y >= 0, t.x < Double(m.shotW), t.y < Double(m.shotH),
+              t.display == nil || t.display == m.display.id, !seenCmds.contains(s.cmd_id), acceptsFrame(s.frame_seq),
+              !history.isStale(seq: s.frame_seq, now: clock.now(), point: (Int(t.x), Int(t.y))) else { return }
         let g = m.toGlobal(t.x, t.y)
-        return CGPoint(x: g.x, y: g.y)
+        o.model.preview(to: CGPoint(x: g.x, y: g.y), id: s.cmd_id)
     }
 
     /// The pill waits the shorter of the brain's countdown and Settings.
@@ -1583,7 +1574,7 @@ public final class ClientSession {
                          ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil) {
         let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
         if let target, config.flyToTargets, !command.isShow {
-            overlay?.model.fly(to: CGPoint(x: target.x, y: target.y))
+            overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
         }
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil
         let expected = command.isMutating ? cmd.front_revision : nil
@@ -1647,6 +1638,7 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        overlay?.model.finishPreview(cmd.cmd_id, ok: out.ok)
         if let id = cmd.point_id, submitted?.id == id { generationLock.withLock { submitted = nil } }
         inFlight = nil
         busy = !queue.isEmpty
