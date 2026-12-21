@@ -113,8 +113,9 @@ def test_invalid_completion_reply_cannot_verify_the_task(answer):
 
 
 @pytest.mark.parametrize("case", ["heartbeat", "replacement", "switch back", "repaint"])
-def test_completion_only_survives_heartbeats(case):
-    brain, planner, *_ = make('done "ready"\n', dry_run=False)
+@pytest.mark.parametrize("script", ['done "ready"\n', 'say "It says No search yet."\ndone "answered"\n'])
+def test_completion_only_survives_heartbeats(case, script):
+    brain, planner, *_ = make(script, dry_run=False)
 
     async def decide(*args, images, **kwargs):
         (frame,) = images

@@ -485,11 +485,11 @@ def test_a_live_tool_call_delivered_again_runs_once():
     agent = LiveAgent(S(), Backend(), None, None)
     agent.trace = []
 
-    async def tool(ev):
-        ran.append(ev.call_id)
-        await agent._reply(ev, {"ok": True, "n": len(ran)})
+    async def act(lines):
+        ran.append(lines)
+        return {"ok": True, "n": len(ran)}
 
-    agent._tool = tool
+    agent.tool_act = act
 
     async def go():
         ev = LiveEvent("tool_call", name="act", args={"lines": ["click 1 1"]}, call_id="c1")
@@ -501,7 +501,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
         await asyncio.gather(*agent.tasks)
 
     asyncio.run(go())
-    assert ran == ["c1"] and agent.repeated_calls == 2
+    assert ran == [["click 1 1"]] and agent.repeated_calls == 2
     assert replies == [("c1", {"ok": True, "n": 1}), ("c1", {"ok": True, "n": 1})]
 
 

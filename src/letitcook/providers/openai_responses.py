@@ -1,7 +1,6 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
 import json
-from dataclasses import asdict
 
 from ._http import SSEProvider, _safe_error_text, sse_json
 from .base import Frame, ProviderError, ReplyCut
@@ -9,6 +8,12 @@ from .base import Frame, ProviderError, ReplyCut
 
 def image_part(frame: Frame):
     return {"type": "input_image", "image_url": frame.data_url()}
+
+
+def function_tools(tools):
+    return [
+        {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters} for t in tools
+    ]
 
 
 def inputs(messages, images):
@@ -37,7 +42,7 @@ class OpenAIResponses(SSEProvider):
             "max_output_tokens": max_tokens,
         }
         if tools:
-            body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+            body["tools"] = function_tools(tools)
         return body
 
     async def _chunks(self, body, images, tools):

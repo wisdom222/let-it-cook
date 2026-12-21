@@ -15,7 +15,9 @@ A spoken request goes through a short sequence.
 
 The [overlay](../app/Sources/LetItCookClient/UI/Overlay.swift) measures the caption, confirmation or card at its actual width inside the display’s visible area. It tries a side gap, then a vertical gap. Long cards scroll. A visual point keeps Stop still during the approach without changing the input target. Both layers use one display snapshot. Replacing the windows drops old click regions and declines an open confirmation, even during a hover. Repeated notifications with the same layout leave the controls alone.
 
-In Live, the Mac flushes pending audio when the user starts speaking. The service discards the unfinished text and suppresses reply samples and captions until speech ends or a final user transcript arrives. Gemini can attach a tail to an interruption packet. Discard both the sound and words in that packet. The Realtime adapter remembers the last eight closed response IDs, so delayed packets and duplicate cancellations cannot reopen those replies. This relies on the provider’s speech events and identifiers.
+In Live, speech onset flushes the Mac’s playback and captions. The [service](../src/letitcook/live/agent.py) drops the unfinished reply and interrupts immediate tools, including queued actions, target lookups and pending confirmations. Previously dispatched input may still take effect. An existing planner job can continue while the user asks about progress. A full stop command cancels that job too.
+
+Gemini can include old calls, speech and text in one interruption packet. Discard them together. The Realtime adapter tracks the current utterance and eight closed responses. A receipt delayed by an interruption cannot request another reply. These checks depend on provider events and identifiers. A call arriving after speech ends without a turn identifier can be indistinguishable from a fresh request.
 
 The [Live reader](../app/Sources/LetItCookClient/ClientSession.swift) assembles up to 64 KiB per reply using authenticated byte offsets. Silent bursts refresh the bubble every 33 ms with immediate first and final updates. Spoken captions estimate progress from played samples and hold the last unfinished character. The reader keeps one pending reply and leaves an open card still. Disconnecting clears both. A Live card supports copying only.
 
@@ -41,7 +43,7 @@ Background opens leave the user's window in front. The input queue waits for the
 
 Releasing the talk shortcut binds the request to the current capture and input mode. A change during transcription or input review invalidates the request. Single letters, digits and End share the search confirmation flow. Canceling ends the request before creating a task. Approval still goes through the safety checks.
 
-Outside Guide, push-to-talk [checks for a change of mind](../src/letitcook/instant.py) before planning or reviewing input. A negated command, clipped gesture following a refusal or ambiguous string of digits can prompt a fresh request. Only the complete command grammar can propose an action. Quoted text and a button named “No” keep their ordinary meanings. This check does not cancel an existing task or cover Live.
+Push-to-talk outside Guide and Live [check for a change of mind](../src/letitcook/instant.py). A negated command, clipped gesture following a refusal or ambiguous string of digits can require a fresh request. Quoted text and a button named “No” keep their ordinary meanings. In Live, silence and noise tags cannot clear this pause. A correction arriving late cannot undo input.
 
 The Mac tracks the foreground process by PID and start time. Direct actions use a session revision so an intervening switch still counts after switching back. Private Background keeps its own app binding. With a whole screen, a foreground browser cannot authorize a shortcut for a different keyboard recipient.
 

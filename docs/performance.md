@@ -547,6 +547,19 @@ The timing column uses 24 separate serial trials per build, from fixture setup t
 
 In 450 further trials, a tone triggered Live over a local socket. A recording event sink changed a hidden AppKit tab group. The test used the Swift client's command results, JPEGs of the control and a scripted verifier comparing them with the selected tab. It counted 150 correct selections, 30 wrong tabs and 270 unconfirmed outcomes, with one key chord per trial. Median / p95 from audio submission to a ready answer was 11.52 / 21.88 ms over 30 trials. These measurements exclude human speech, app permissions, physical input and model latency. The change added 79 runtime lines.
 
+### Interrupting Live input
+
+Each configuration ran the same 26 [scenarios](../tests/test_live.py) 100 times on one Mac with a simulated Background client, scripted tool calls and a 240 × 168 JPEG per session. We counted extra commands after speech, explicit interruption or a correction. The first command in flight could still reach the client. All four configurations retained every expected command, including the new request after a correction and 700 ordinary control sequences.
+
+| Configuration | Sequences with extra input / 1,900 | Extra commands | Ordinary pair, median / p95 ms | Process CPU s / peak MB |
+|---|---:|---:|---:|---:|
+| Freefall 67d3757 | 1,900 | 3,300 | 0.33 / 0.41 | 1.29 / 46.7 |
+| Freefall with its duplex flag | 1,200 | 2,000 | 0.35 / 0.77 | 1.30 / 46.7 |
+| Let it Cook 0bc95cb | 1,900 | 3,300 | 0.32 / 0.42 | 1.37 / 54.0 |
+| With per-turn cancellation | 0 | 0 | 0.32 / 0.40 | 0.96 / 54.8 |
+
+The ordinary pair measures tool receipt through two simulated acknowledgements. Process measurements include startup and all 2,600 trials. A separate 400-trial run over a local socket used 1,200 synthetic PCM packets and 38.1 MB of JPEGs of a hidden AppKit tab group. A recording keyboard sink saw 500 chords, one per interrupted sequence and two per ordinary sequence. In 50 speech-only interruptions with an acknowledgement pending, the service returned to Listening in 0.31 / 0.64 ms median / p95 from submission of the second tone. The local detector has no network delay. These measurements exclude physical input, human speech and hosted models. No paid tokens were used. The change added 28 runtime lines.
+
 ### Live frame pacing
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.

@@ -22,8 +22,7 @@ See the Live mode section of the README.
 
 from __future__ import annotations
 
-import base64
-
+from ..providers.openai_responses import function_tools
 from ..types import Frame
 from .openai import OpenAIRealtimeBackend
 
@@ -37,9 +36,6 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     vendor = "qwen"
     function_call_event = "response.function_call_arguments.done"
 
-    def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
-
     def session_update(self, system: str, tools) -> dict:
         session = {
             "modalities": ["text", "audio"] if self.speak else ["text"],
@@ -49,18 +45,8 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
             "input_audio_transcription": {"model": "gummy-realtime-v1"},
         }
         if tools:
-            session["tools"] = [
-                {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}
-                for t in tools
-            ]
+            session["tools"] = function_tools(tools)
         return {"type": "session.update", "session": session}
-
-    async def send_audio(self, pcm: bytes, rate: int) -> None:
-        from .base import resample_pcm16
-
-        await self._send(
-            {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 16000)).decode()}
-        )
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         await self._send({"type": "input_image_buffer.append", "image": frame.b64()})

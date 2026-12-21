@@ -15,7 +15,6 @@ import json
 import ssl
 from collections import deque
 from typing import Any, AsyncIterator, Sequence
-from urllib.parse import urlencode
 
 import certifi
 from websockets.asyncio.client import connect
@@ -23,8 +22,10 @@ from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
 from ..providers.base import ProviderError
+from ..providers.openai_realtime import realtime_url
+from ..providers.openai_responses import function_tools, image_part
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage
+from .base import LiveEvent, Usage, resample_pcm16
 
 
 def usage_from(u: dict[str, Any]) -> Usage:
@@ -79,14 +80,11 @@ class OpenAIRealtimeBackend:
         self._seq = 0
         self.frames_sent = 0
         self.reconnects = 0
-        self._last_audio = 0
-
-    def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        self._interruptions = 0
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
-            "format": {"type": "audio/pcm", "rate": 24000},
+            "format": {"type": "audio/pcm", "rate": self.audio_rate},
             "turn_detection": {
                 "type": "server_vad",
                 "silence_duration_ms": self.silence_ms,
@@ -101,16 +99,13 @@ class OpenAIRealtimeBackend:
             "instructions": system,
             "output_modalities": ["audio"] if self.speak else ["text"],
             "audio": {"input": audio_in},
-            "tools": [
-                {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}
-                for t in tools
-            ],
+            "tools": function_tools(tools),
             "tool_choice": "auto",
         }
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
-        url = self.url()
+        url = realtime_url(self.base_url, self.model)
         self._cm = connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),
@@ -124,21 +119,19 @@ class OpenAIRealtimeBackend:
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
 
-    async def _send(self, payload: dict) -> None:
-        if self._ws is None:
+    async def _send(self, payload: dict, *, respond=False) -> None:
+        ws, turn = self._ws, self._interruptions
+        if ws is None:
             raise ProviderError("Realtime WebSocket is not connected")
         async with self._lock:
-            await self._ws.send(json.dumps(payload))
+            await ws.send(json.dumps(payload))
+            # A barge-in while waiting to send must not restart the old reply.
+            if respond and turn == self._interruptions:
+                await ws.send('{"type":"response.create"}')
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
-        from .base import resample_pcm16
-
-        await self._send(
-            {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 24000)).decode()}
-        )
-
-    def image_content(self, frame: Frame) -> dict:
-        return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{frame.b64()}"}
+        chunk = resample_pcm16(pcm, rate, self.audio_rate)
+        await self._send({"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode()})
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         crop = "crop" in frame.meta
@@ -146,7 +139,7 @@ class OpenAIRealtimeBackend:
             return False
         self._seq += 1
         item_id = f"img_{self._seq:06d}"
-        content = [self.image_content(frame)]
+        content = [image_part(frame)]
         if note:
             content.insert(0, {"type": "input_text", "text": note})
         await self._send(
@@ -173,21 +166,21 @@ class OpenAIRealtimeBackend:
             {
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
-            }
+            },
+            respond=True,
         )
-        await self._send({"type": "response.create"})
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
             {
                 "type": "conversation.item.create",
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
-            }
+            },
+            respond=not result.get("interrupted"),
         )
-        await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        current = None
+        current = utterance = None
         closed = deque(maxlen=8)
         while True:
             try:
@@ -199,21 +192,26 @@ class OpenAIRealtimeBackend:
             if ev.get("response_id") in closed:
                 continue  # A late chunk cannot start a new reply.
             kind = ev.get("type", "")
+            item = ev.get("item_id")
+            # A late transcript or end cannot finish the current utterance.
+            same_input = not item or not utterance or item == utterance
             if kind == "response.created":
                 current = (ev.get("response") or {}).get("id")
             elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
-            elif kind == "conversation.item.input_audio_transcription.delta":
+            elif kind == "conversation.item.input_audio_transcription.delta" and same_input:
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
-            elif kind == "conversation.item.input_audio_transcription.completed":
+            elif kind == "conversation.item.input_audio_transcription.completed" and same_input:
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
             elif kind == "input_audio_buffer.speech_started":
+                utterance = item
+                self._interruptions += 1
                 if current and current not in closed:
                     closed.append(current)  # Speech can end before cancellation arrives.
                 yield LiveEvent("activity", active=True)
-            elif kind == "input_audio_buffer.speech_stopped":
+            elif kind == "input_audio_buffer.speech_stopped" and same_input:
                 yield LiveEvent("activity", active=False)
             elif kind == self.function_call_event:
                 if kind == "response.output_item.done":
@@ -238,6 +236,7 @@ class OpenAIRealtimeBackend:
                         continue  # Do not clear a newer reply.
                 current = None
                 if resp.get("status") == "cancelled":
+                    self._interruptions += 1
                     yield LiveEvent("interrupted")
                 yield LiveEvent("turn_complete")
             elif kind == "error":

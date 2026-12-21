@@ -4,7 +4,6 @@ import asyncio
 import base64
 import json
 import ssl
-from dataclasses import asdict
 from urllib.parse import urlencode
 
 import certifi
@@ -12,7 +11,11 @@ from websockets.asyncio.client import connect
 
 from ..config import ws_proxy
 from .base import ProviderError, StreamTiming, require_key
-from .openai_responses import image_part
+from .openai_responses import function_tools, image_part
+
+
+def realtime_url(base_url: str, model: str) -> str:
+    return base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": model})
 
 
 class OpenAIRealtime:
@@ -35,7 +38,7 @@ class OpenAIRealtime:
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
         key = require_key("openai", self.api_key)
-        url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        url = realtime_url(self.base_url, self.model)
         async with connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),
@@ -59,7 +62,7 @@ class OpenAIRealtime:
                 },
             }
             if tools:
-                session["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+                session["tools"] = function_tools(tools)
             instructions = [m.content for m in messages if m.role in ("system", "developer")]
             if instructions:
                 session["instructions"] = "\n".join(instructions)

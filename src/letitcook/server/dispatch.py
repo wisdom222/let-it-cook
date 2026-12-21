@@ -450,7 +450,9 @@ class SessionBrain(Brain):
 
     def _stopping(self):
         s = self.executor.s
-        return super()._stopping() or not self._releasing and (s.stopping or s.guard_tripped())
+        # A Live interruption cancels only the owning tool. A late gate or label may have absorbed it.
+        cancelled = s.acting_owner is not None and s.acting_owner.cancelling() > 0
+        return super()._stopping() or not self._releasing and (cancelled or s.stopping or s.guard_tripped())
 
     def notes_app(self):
         """The target app when the session has one (input goes only there),

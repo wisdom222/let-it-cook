@@ -133,23 +133,27 @@ class GeminiLiveBackend:
                 err = msg["error"]
                 yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
                 continue
-            call = msg.get("toolCall")
-            if isinstance(call, dict):
-                for fc in call.get("functionCalls") or []:
-                    yield LiveEvent(
-                        "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""), args=fc.get("args") or {}
-                    )
-            cancel = msg.get("toolCallCancellation") or msg.get("tool_call_cancellation")
-            if isinstance(cancel, dict):
-                ids = [str(i) for i in (cancel.get("ids") or [])]
-                if ids:
-                    yield LiveEvent("tool_cancel", args={"ids": ids})
-            va = msg.get("voiceActivity")
-            if isinstance(va, dict):
-                if va.get("type") == "ACTIVITY_START":
-                    user = ""
-                yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
+            # A single packet can include the tail of an interrupted turn.
+            # Cancel before yielding any transcript, then admit only fresh calls.
             sc = msg.get("serverContent")
+            interrupted = isinstance(sc, dict) and sc.get("interrupted")
+            va = msg.get("voiceActivity")
+            started = isinstance(va, dict) and va.get("type") == "ACTIVITY_START"
+            call = msg.get("toolCall")
+            calls = (call.get("functionCalls") or []) if isinstance(call, dict) else []
+            cancel = msg.get("toolCallCancellation") or msg.get("tool_call_cancellation")
+            ids = [str(i) for i in (cancel.get("ids") or [])] if isinstance(cancel, dict) else []
+            if interrupted or started:
+                ids.extend(str(fc["id"]) for fc in calls if fc.get("id"))
+                calls = []
+            if ids:
+                yield LiveEvent("tool_cancel", args={"ids": ids})
+            if interrupted:
+                yield LiveEvent("interrupted")
+            if isinstance(va, dict):
+                if started:
+                    user = ""
+                yield LiveEvent("activity", active=started)
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
                 if isinstance(tx, dict):
@@ -161,13 +165,8 @@ class GeminiLiveBackend:
                         yield LiveEvent("transcript_in", text=user if final else part, final=final)
                     if final:
                         user = ""
-                # A packet can carry the tail of the reply it interrupts.
-                # Neither audio nor words in that packet may restart playback.
-                interrupted = bool(sc.get("interrupted"))
-                if interrupted:
-                    yield LiveEvent("interrupted")
                 turn = sc.get("modelTurn")
-                if isinstance(turn, dict) and not interrupted:
+                if isinstance(turn, dict) and not (interrupted or started):
                     for part in turn.get("parts") or []:
                         if not isinstance(part, dict) or part.get("thought"):
                             continue
@@ -177,10 +176,14 @@ class GeminiLiveBackend:
                         if part.get("text"):
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")
-                if isinstance(out, dict) and out.get("text") and not interrupted:
+                if isinstance(out, dict) and out.get("text") and not (interrupted or started):
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
                     yield LiveEvent("turn_complete")
+            for fc in calls:
+                cid = str(fc.get("id", ""))
+                if cid not in ids:
+                    yield LiveEvent("tool_call", call_id=cid, name=fc.get("name", ""), args=fc.get("args") or {})
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):
                 yield LiveEvent("usage", usage=usage_from(meta))

@@ -26,8 +26,8 @@ def recording_agent():
         yield True
 
     session = SimpleNamespace(ring=FrameRing(), clock=SessionClock(), live_act=act, live_turn=live_turn)
-    agent = LiveAgent(session, FakeLiveBackend(), None, None)
-    resolve = AsyncMock(side_effect=lambda line: (line, None))
+    agent = LiveAgent(session, FakeLiveBackend(), SimpleNamespace(context=lambda: None), None)
+    resolve = AsyncMock(side_effect=lambda line, **_: (line, None))
     agent._resolve_line = resolve
     return agent, act, turns, resolve
 
@@ -100,3 +100,22 @@ def test_waiting_for_a_reply_does_not_extend_the_checked_batch():
     act.side_effect = acknowledge
     reply = asyncio.run(agent.tool_act(lines))
     assert reply["ok"] and len(reply["done"]) == act.await_count == ACT_LINE_LIMIT
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        {"press tab": True},
+        ["press tab", 2],
+        ["press tab", None],
+        ["press tab", " "],
+        ["press tab", "press up\npress down"],
+    ],
+)
+@pytest.mark.parametrize("name", ["act", "draw"])
+def test_malformed_batch_never_starts_an_earlier_line(lines, name):
+    agent, act, turns, resolve = recording_agent()
+    reply = asyncio.run(getattr(agent, f"tool_{name}")(lines))
+    assert not reply["ok"] and not turns
+    act.assert_not_awaited()
+    resolve.assert_not_awaited()

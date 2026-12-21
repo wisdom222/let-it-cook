@@ -34,6 +34,7 @@ from ..capture.ring import META_GRACE_S
 from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
 from ..decide.base import Question
 from ..decide.structured import screen_answer
+from ..instant import needs_restatement
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -63,62 +64,50 @@ ACT_LINE_LIMIT = 12
 LIVE_REPLY_BYTES = 64 * 1024
 LIVE_CLOSE_S = 2
 
+
+def _spec(name, description, required, schema=None, **optional):
+    fields = {required: schema or {"type": "string"}, **optional}
+    return ToolSpec(name, description, {"type": "object", "properties": fields, "required": [required]})
+
+
+def _lines(description):
+    return {"type": "array", "items": {"type": "string"}, "description": description}
+
+
 TOOLS = [
-    ToolSpec(
+    _spec(
         "act",
         'Run Let it Cook command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
-        {
-            "type": "object",
-            "properties": {
-                "lines": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": f"One command per item, at most {ACT_LINE_LIMIT} per call.",
-                }
-            },
-            "required": ["lines"],
-        },
+        "lines",
+        _lines(f"One command per item, at most {ACT_LINE_LIMIT} per call."),
     ),
-    ToolSpec(
+    _spec(
         "find",
         "Locate a visible UI element by description. Returns a ref (t1, t2...) for act, or found=false.",
-        {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+        "target",
     ),
-    ToolSpec(
+    _spec(
         "check",
         "Ask a fast verifier a yes/no question about the current screen, e.g. 'Does the result list show Jev?'.",
-        {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
+        "question",
     ),
-    ToolSpec(
-        "say",
-        "Show a short message to the user on screen.",
-        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
-    ),
-    ToolSpec(
+    _spec("say", "Show a short message to the user on screen.", "text"),
+    _spec(
         "draw",
         'Draw on the user\'s screen to show where (circle, arrow, step badge, label, answer card, clear). Never acts. Use @"description" for a place.',
-        {
-            "type": "object",
-            "properties": {
-                "lines": {"type": "array", "items": {"type": "string"}, "description": "One draw line per item."}
-            },
-            "required": ["lines"],
-        },
+        "lines",
+        _lines("One draw line per item."),
     ),
-    ToolSpec(
+    _spec(
         "task",
         "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop.",
-        {
-            "type": "object",
-            "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
-                "text": {"type": "string"},
-            },
-            "required": ["op"],
-        },
+        "op",
+        {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
+        text={"type": "string"},
     ),
 ]
 
+_TOOL_NAMES = frozenset(t.name for t in TOOLS)
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
@@ -149,6 +138,11 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
+INTERRUPTED = {
+    "ok": False,
+    "interrupted": True,
+    "error": "Interrupted. Earlier input may have reached the Mac. Do not retry. Wait for a clear request.",
+}
 
 
 def _escaped(text: str, i: int) -> bool:
@@ -200,6 +194,26 @@ def act_failed(status: str) -> bool:
     return result != "ok" and result.partition(" (")[0] not in {"pointer done", "pointer pressed"}
 
 
+def _batch(name, lines):
+    """Validate and freeze the entire batch before starting its first action."""
+    if isinstance(lines, str):
+        lines = [line for line in lines.splitlines() if line.strip()]
+    if not lines:
+        return (), "no lines"
+    if not isinstance(lines, (list, tuple)):
+        return (), "Expected command lines. No lines ran."
+    if len(lines) > ACT_LINE_LIMIT:
+        return (), f"{name} accepts at most {ACT_LINE_LIMIT} lines. No lines ran."
+    if not all(isinstance(line, str) and line.strip() and "\n" not in line and "\r" not in line for line in lines):
+        return (), "Expected one command per item. No lines ran."
+    return tuple(line.strip() for line in lines), None
+
+
+def _check_cancelled():
+    if asyncio.current_task().cancelling():
+        raise asyncio.CancelledError
+
+
 async def close_backend(backend: LiveBackend):
     """A failed handshake or a dead provider must not hang the Mac's Stop."""
     try:
@@ -247,6 +261,8 @@ class LiveAgent:
         self.ref_scope = None
         self.ref_serial = 0
         self.tasks: set[asyncio.Task] = set()
+        self._turn_tools: set[asyncio.Task] = set()
+        self.restate = False
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
@@ -274,10 +290,17 @@ class LiveAgent:
         self.agent_text = ""
         self.reply_bytes = 0
 
+    def _interrupt(self):
+        """Invalidate queued calls too, without cancelling an established planner job or its watcher."""
+        self._reset_reply()
+        previous, self._turn_tools = self._turn_tools, set()
+        for tool in previous:
+            if not tool.cancelling():
+                tool.cancel()
+
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
-        if asyncio.current_task().cancelling():
-            raise asyncio.CancelledError
+        _check_cancelled()
         if self.s.guard_tripped():
             raise ValueError("Screen sharing was stopped.")
         self.metrics.started_t = self.s.clock.now()
@@ -476,7 +499,15 @@ class LiveAgent:
                     self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
                 if reply is None or ((pending := self._tool_tasks.get(ev.call_id)) and not pending.done()):
                     return
-            t = asyncio.create_task(self._reply(ev, reply) if reply is not None else self._tool(ev))
+            control = (
+                ev.name == "task" and isinstance(ev.args, dict) and ev.args.get("op", "status") in ("stop", "status")
+            )
+            if not control and (self.user_speaking or self.restate):
+                if ev.call_id in self._answered:
+                    return  # Keep any completed receipt for reconnect, without restarting speech.
+                reply = INTERRUPTED
+            turn = None if control else self._turn_tools
+            t = asyncio.create_task(self._reply(ev, reply) if reply is not None else self._tool(ev, turn))
             self.tasks.add(t)
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
@@ -504,15 +535,20 @@ class LiveAgent:
         elif ev.kind == "transcript_in":
             text = (ev.text if ev.final else self.user_text + ev.text)[-400:]
             self.user_text = "" if ev.final else text
+            words = clean_transcript(ev.text) if ev.final else ""
             if ev.final:
                 self.user_speaking = False
-            if ev.final and is_stop(ev.text):
+            if words:
+                self.restate = needs_restatement(words)
+            if words and is_stop(words):
                 self.share_after = math.inf
                 self.refs.clear()
                 if not paused and self.loops:
                     self.frame_task.cancel()  # also drop pending sends and the crop baseline
                 await s.stop()
-            elif ev.final and paused and clean_transcript(ev.text):
+            elif words and self.restate:
+                self._interrupt()
+            elif words and paused:
                 self.share_after = s.clock.now()
                 f = s.ring.newest()
                 self.client_after = f.meta.get("client_ts", -math.inf) + (self.share_after - f.t) if f else -math.inf
@@ -545,13 +581,13 @@ class LiveAgent:
             self.user_speaking = ev.active
             if ev.active:
                 # The Mac flushes on speech start, before a provider confirms cancellation.
-                self._reset_reply()
+                self._interrupt()
                 self.last_action = None  # a late transcript alone cannot clear the previous input
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
-            self._reset_reply()
+            self._interrupt()
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
@@ -568,19 +604,16 @@ class LiveAgent:
             self.metrics.errors.append(ev.text[:200])
 
     # ------------------------------------------------------------------- tools
-    async def _tool(self, ev: LiveEvent) -> None:
+    async def _tool(self, ev: LiveEvent, turn=None) -> None:
+        if turn is not None:
+            if turn is not self._turn_tools:
+                return await self._reply(ev, INTERRUPTED)
+            turn.add(asyncio.current_task())
         t0 = self.s.clock.now()
         self.last_tool_t = t0
         self._activity.set()
-        handler = {
-            "act": self.tool_act,
-            "find": self.tool_find,
-            "check": self.tool_check,
-            "say": self.tool_say,
-            "task": self.tool_task,
-            "draw": self.tool_draw,
-        }.get(ev.name)
         try:
+            handler = getattr(self, f"tool_{ev.name}") if ev.name in _TOOL_NAMES else None
             screen = ev.name in {"find", "check", "act", "draw"} or (
                 ev.name == "task" and ev.args.get("op") == "delegate"
             )
@@ -589,17 +622,22 @@ class LiveAgent:
                     await self._reply(ev, {"ok": False, "error": "waiting for a new screen"})
                     return
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
+            _check_cancelled()
         except asyncio.CancelledError:
             if self.closed or ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
                 raise
-            result = {"ok": False, "error": "stopped by the user"}
+            interrupted = turn is not None and turn is not self._turn_tools
+            result = INTERRUPTED if interrupted else {"ok": False, "error": "stopped by the user"}
             await self._reply(ev, result)
             raise
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        finally:
+            if turn is not None:
+                turn.discard(asyncio.current_task())
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls += 1
@@ -644,6 +682,7 @@ class LiveAgent:
         if ring.blocked(generation):
             return None
         found = await self.resolver.find(target, **kwargs)
+        _check_cancelled()
         return None if ring.blocked(generation) else found
 
     async def tool_find(self, target: str = "") -> dict:
@@ -717,16 +756,9 @@ class LiveAgent:
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
-        if isinstance(lines, str):
-            lines = [l for l in lines.splitlines() if l.strip()]
-        if not lines:
-            return {"ok": False, "error": "no lines"}
-        # Refuse an oversized batch before taking the turn or sending a line.
-        # Running only its first lines and reporting success would make the
-        # model retry the whole batch and repeat the part that already ran.
-        if len(lines) > ACT_LINE_LIMIT:
-            return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
-        batch = tuple(lines)  # the checked batch, unchanged across awaits
+        batch, err = _batch("act", lines)
+        if err:
+            return {"ok": False, "done": [], "error": err}
         generation = self.s.ring.generation
         done: list[str] = []
         denials = self.denials
@@ -744,12 +776,13 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
-                    resolved, err = await self._resolve_line(line.strip())
+                    resolved, err = await self._resolve_line(line)
                     if self.s.ring.blocked(generation):
                         return {"ok": False, "done": done, "error": "Screen capture paused. Find the target again."}
                     if err:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved])
+                    _check_cancelled()
                     status = out[-1] if out else "no result"
                     done.append(status)
                     if act_failed(status):
@@ -761,20 +794,17 @@ class LiveAgent:
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
         draw limits, the client's checks. @"target" becomes its centre."""
-        if isinstance(lines, str):
-            lines = [l for l in lines.splitlines() if l.strip()]
-        if not lines:
-            return {"ok": False, "error": "no lines"}
-        if len(lines) > ACT_LINE_LIMIT:
-            return {"ok": False, "done": [], "error": f"draw accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        batch, err = _batch("draw", lines)
+        if err:
+            return {"ok": False, "done": [], "error": err}
+        denials = self.denials
         generation, scope = self.s.ring.generation, self.resolver.context()
         ready: list[str] = []
-        for line in tuple(lines):
-            resolved, err = await self._resolve_line(line.strip(), drawing=True)
+        for line in batch:
+            resolved, err = await self._resolve_line(line, drawing=True)
             if err:
                 return {"ok": False, "error": err}
             ready.append(resolved)
-        denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}

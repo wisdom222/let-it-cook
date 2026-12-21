@@ -203,9 +203,11 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     # A broader question still needs vision. A named AX label can now be read locally.
     question = replace(bench.SCENARIOS["answer"], transcript="What is the bottom line of the window?")
     monkeypatch.setitem(bench.SCENARIOS, "answer", question)
-    a = args(tmp_path, scenario="answer", busy_screen=True, busy_ms=60, ttft_ms=600)
+    # Keep the banner moving throughout planning. An immediate final verdict
+    # avoids racing the next tick. A repaint during verification has its own test.
+    a = args(tmp_path, scenario="answer", busy_screen=True, busy_ms=60, ttft_ms=600, decide_ms=0)
     r = asyncio.run(bench.main_async(a))["answer"][0]
-    assert r["ok"], r
+    assert r["ok"] and r["answer_ms"] is not None and not r["acted"], r
     assert r["planner_frames"] >= 1 and r["model_frames"] == r["planner_frames"] + r["decider_frames"]
     assert r["replans_skipped"] >= 1, r
     assert FakeProvider.stream is stream and FakeDecider.decide is decide
