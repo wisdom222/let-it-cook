@@ -646,6 +646,14 @@ A local Python 3.12 probe created finished tasks with one note each, then added 
 
 The service tracks only pending task IDs and their first visible state. It keeps the task rows and notes without a second in-memory event log. Two partial indexes cost 8 KiB in a new session and skip completed rows during planning. The CLI still writes its history to disk. Across 19,927 seeded task operations, the full visible state matched after each batch. Only the revised service omitted all 1,148 updates whose visible content had stayed the same.
 
+### Mac planner instructions
+
+We counted system text alone with `o200k_base` over 256 combinations of coordinates, pointer support, a control list, Guide, language, client, drawing and capture of drawings. Total input fell from 226,752 tokens in [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) and 227,008 in [Let it Cook 2735437](https://github.com/wisdom222/let-it-cook/commit/2735437) to 151,864. The new median was 780.5 tokens for acting and 375 for Guide. Each combination has equal weight. Screenshots, variable context and provider formatting are excluded.
+
+Both older prompts suggested an element ID without a table in 32 cases. The [current test](../tests/test_platform.py) includes single-app restrictions too, with zero such cases in 512 combinations. A separate check substituted sample coordinates, names and IDs in the listed commands. The streaming parser accepted all 22,400 examples at two screen sizes, with no input action offered in Guide. Neither test measures model decisions or time to completion.
+
+We also tested [Drive's foreground check](../tests/test_issue86_background_done.py) with a scripted verifier predicting success at 0.99. Of 26 mismatched names including Mail and MailMate, 25 were accepted at 2735437 and zero with the revised check. Of 17 matches including known aliases, Unicode spellings and folders shown by Finder, 10 and 17 were accepted respectively. These are selected simulated reports, with no apps opened. The instruction and verification changes together remove 48 runtime source lines.
+
 ### Command parsing on the Mac
 
 We sent 15,000 generated strings through Python quoting, command parsing and the Swift parser, comparing Unicode scalars with the original text. The sample deliberately overrepresents typographic quotes, combining marks, emoji, backslashes and whitespace. [0579a8e](https://github.com/wisdom222/let-it-cook/commit/0579a8e93ea070613609a5f4e7ac7b9ee9016452) changed 11,541 strings. The revised parsers preserved all 15,000. In a separate test with mixed LF and CRLF, the parsers agreed on line order, text, rejections and unfinished tails in all 3,000 streams split into 47,463 chunks.

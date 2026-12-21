@@ -38,6 +38,7 @@ from .act.keys import MODIFIERS, format_combo, parse_combo
 from .act.mapping import Mapping, coordinates
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
+from .mac_apps import MAC_APPS as _MAC_APPS
 from .open_links import instant_link, link_error
 from .decide.local import risky
 from .redact import private_text, retainable
@@ -247,29 +248,6 @@ _CHINESE = {
         "reload": "刷新页面 刷新頁面 重新整理頁面",
     }.items()
     for phrase in alternatives.split()
-}
-# macOS display names, including traditional names transcribed in simplified script.
-# Skip ambiguous readings such as 计算机 (computer).
-_MAC_APPS = {
-    alias.lower(): names[0]
-    for names in (
-        ("Safari",),
-        ("Xcode", "X Code"),
-        ("Firefox", "Fire Fox"),
-        ("Google Chrome", "Chrome"),
-        ("Finder", "访达", "訪達"),
-        ("Notes", "备忘录", "備忘錄"),
-        ("Calendar", "日历", "日曆", "行事曆", "行事历"),
-        ("Calculator", "计算器", "計算器", "計算機"),
-        ("Mail", "邮件", "郵件"),
-        ("TextEdit", "Text Edit", "文本编辑", "文字編輯", "文字编辑"),
-        ("System Settings", "系统设置", "系統設置", "系統設定", "系统设定"),
-        ("Reminders", "提醒事项", "提醒事項"),
-        ("Preview", "预览", "預覽", "預覽程式", "预览程式"),
-        ("Messages", "信息", "訊息", "讯息"),
-        ("Photos", "照片", "相片"),
-    )
-    for alias in names
 }
 _SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
 _APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)

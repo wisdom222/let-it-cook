@@ -44,6 +44,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.structured import screen_answer
 from ..elements import TEXT_ROLES
+from ..mac_apps import same_app
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import error_text
@@ -171,7 +172,7 @@ class BrainConfig:
     # The Let it Cook app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
-    # (Spotlight, Start, the app switcher) never reach the system. They are
+    # (Spotlight and the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
@@ -184,6 +185,7 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    single_app: bool = False  # the client restricts open to a fixed target
 
     @classmethod
     def for_mode(cls, cfg, mode: str, **options) -> BrainConfig:
@@ -203,14 +205,6 @@ class BrainConfig:
 
 
 private_drive_shortcut = global_shortcut
-
-
-def same_app(opened: str, front: str) -> bool:
-    """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
-    a = opened.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
 
 
 @dataclass
@@ -383,7 +377,8 @@ class Brain:
         self._turn_strokes = 0
         self._stroke_points = 0
         self._stroke_capped = False
-        self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._opened: str | None = None
+        self._reported_app = False
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs that passed the mode check, including waits and observations.
         self._turn_verbs: set[str] = set()
@@ -579,7 +574,7 @@ class Brain:
             else:
                 mode = "background"
                 how = (
-                    'To launch or switch to an app write open "App Name".'
+                    'Use open "App Name" to target an app without bringing it forward.'
                     if self.cfg.app_client
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
@@ -1299,6 +1294,7 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                self._reported_app = bool(res.opened_app)
                 if res.background_app_opened:
                     self.feedback.append(
                         "The app opened in the background. The front window may look unchanged. "
@@ -1651,6 +1647,7 @@ class Brain:
             guide=self.cfg.guide,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            single_app=self.cfg.single_app,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2114,7 +2111,7 @@ class Brain:
         if self._opened is None or self.cfg.dry_run or self.cfg.background:
             return None
         front = self.frontmost_app()
-        if not front or same_app(self._opened, front):
+        if not front or same_app(self._opened, front, reported=self._reported_app):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
@@ -2137,16 +2134,16 @@ class Brain:
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
-        if why := self._app_check():
-            self.print(f"done refused: {why}")
-            self._log("done_check", ok=False, reason=why)
-            self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
-            return 0.0
         self._verify_held = None
         if self._frames_held_now() and (why := await self._wait_frames()) is not None:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
+        if why := self._app_check():
+            self.print(f"done refused: {why}")
+            self._log("done_check", ok=False, reason=why)
+            self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
+            return 0.0
         frame = self.ring.newest()
         if frame is None:
             return None

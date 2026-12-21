@@ -466,5 +466,9 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
 
     asyncio.run(run())
     opened = [r for r in results if r.command.verb == "open"]
+    system = seen[0][0]
+    assert "only the shared app" in system and "mailto:" not in system
+    assert "Spotlight" not in system and "app or folder" not in system
+    assert "copy X Y W H" in system and "FixtureApp" not in system
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)

@@ -1222,6 +1222,7 @@ class Session:
                 cfg,
                 self.mode,
                 app_client=not self.local,
+                single_app=bool(self.target_app),
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.

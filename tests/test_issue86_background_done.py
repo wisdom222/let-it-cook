@@ -134,3 +134,47 @@ def test_session_brain_knows_background_mode_and_the_reported_front_app():
         assert not s.brain().cfg.background
     finally:
         s.tasks.close()
+
+
+def test_only_exact_mac_names_aliases_and_folder_targets_pass():
+    assert same_app("Music", "Music", reported=True)
+    assert not same_app("Music", "Finder", reported=True)
+    assert not same_app("Chrome", "Google Chrome", reported=True)
+    for app, front in (
+        ("Mail", "MailMate"),
+        ("Safari", "Finder"),
+        ("Safari.app", "Safari Technology Preview"),
+        ("Preview", "Safari Technology Preview"),
+        ("Google Chrome Canary", "Google Chrome"),
+        ("Code", "Xcode"),
+        ("Downloads.app", "Finder"),
+        ("Notes", "Quick Notes"),
+        ("", "Finder"),
+        (".app", "Finder"),
+    ):
+        assert not same_app(app, front), (app, front)
+    for app, front in (
+        ("Safari.app", "SAFARI"),
+        ("Notes", "備忘錄"),
+        ("行事曆", "Calendar"),
+        ("Text Edit", "TextEdit"),
+        ("Área", "A\u0301rea"),
+        ("~/Projects", "Finder"),
+        ("/Applications", "访达"),
+    ):
+        assert same_app(app, front), (app, front)
+
+
+def test_foreground_check_uses_the_report_after_a_capture_pause():
+    brain, _, _, decider = make([], dry_run=False)
+    brain._opened = "Notes"
+    brain.task = "Open Notes"
+    brain.frontmost_app = lambda: "Notes"
+    brain._frames_held_now = lambda: True
+
+    async def resume():
+        brain.frontmost_app = lambda: "Mail"
+
+    brain._wait_frames = resume
+    assert asyncio.run(brain._verify_done("Opened Notes.")) == 0.0
+    assert not decider.calls
