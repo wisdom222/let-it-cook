@@ -302,7 +302,7 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var h: Int
     /// Element-table id (`ax.elements` only).
     public var n: Int?
-    /// false when the element is disabled (`ax.elements` only; omitted when enabled).
+    /// Both Live queries and numbered tables report false for a disabled control.
     public var enabled: Bool?
     /// AX help text (tooltip): the name of many icon buttons.
     public var help: String?

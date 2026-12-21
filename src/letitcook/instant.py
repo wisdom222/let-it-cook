@@ -217,7 +217,8 @@ _ROLL = r"(?:[滚滾][动動]?|[捲卷][动動])"
 _PAGE = r"(?:[页頁]|[个個](?:[页頁]面|屏幕|[螢荧]幕))"
 _ZH_SCROLL = re.compile(rf"[向往]([上下])(?:(?:翻|{_ROLL})([一半]){_PAGE}|{_ROLL}(一[点點][儿兒]?)?)")
 _HERE = r"(?:这里|這[裡裏])"
-_SINGLE = r"(?:点击|點擊|单击|單擊|[点點]一下)"
+_SINGLE = r"(?:点击|點擊|单击|單擊|[点點](?:一下|按))"
+ZH_CLICK = rf"(?:{_SINGLE}|按一下)"
 _ZH_CLICK_HERE = re.compile(
     rf"(?:(?P<right>右[键鍵])?(?:{_SINGLE}{_HERE}?|按一下{_HERE})|[点點]{_HERE}"
     rf"|(?P<double>(?:双击|雙擊){_HERE}?|[点點按][两兩]下{_HERE}))"
@@ -267,7 +268,6 @@ _MAC_APPS = {
 _SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
 _APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
-_ZH_CLICK = r"(?:点击|點擊|按一下)"
 _ZH_FIND = re.compile(
     r"(?:帮我|幫我)?(?:打开|打開|开启|開啟|显示|顯示)(?:查找|寻找|尋找)(?:栏|欄|列|框|窗口|视窗|視窗|对话框|對話框|功能)"
 )
@@ -414,7 +414,7 @@ def readable_text(value):
 
 _FIELD = re.compile(
     r"type (.{1,162}) into (?:the )?search (?:field|box)(,? then (?:press|click) (?:the )?search button)?"
-    r"|在(搜索|搜尋)框[输輸]入(.{1,162}?)(?:[，,]?然[后後](" + _ZH_CLICK + r"\3按[钮鈕]))?",
+    r"|在(搜索|搜尋)框[输輸]入(.{1,162}?)(?:[，,]?然[后後](" + ZH_CLICK + r"\3按[钮鈕]))?",
     re.I,
 )
 
@@ -551,7 +551,7 @@ def spoken_search(text: str, *, correction: str | None = None, short=False) -> t
     raise InstantError("Unclear search term. Type it instead.")
 
 
-_BUTTON = re.compile(r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + _ZH_CLICK + r"(.{2,50}?)按[钮鈕]", re.I)
+_BUTTON = re.compile(r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + ZH_CLICK + r"(.{2,50}?)按[钮鈕]", re.I)
 _CONTROL = {"AXButton": "button", **dict.fromkeys(FAST_INPUT_ROLES, "field")}
 
 

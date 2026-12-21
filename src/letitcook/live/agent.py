@@ -114,7 +114,32 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Guide's `point` (it shows a place, never acts), whose target is only the
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
-RAW_TOLERANCE_PX = 16
+
+
+@dataclass
+class LiveAim:
+    """One resolved line. Never lend a Live target to another task or the next line."""
+
+    agent: LiveAgent
+    scope: tuple
+    points: list[Found]
+    reviewed: bool = False
+
+    def current(self):
+        a = self.agent
+        return a.s.live is a and not a.closed and self.scope == a._scope()
+
+    async def recheck(self):
+        if not self.current():
+            return False
+        query = self.agent.resolver.ax_query
+        if query is None or not self.reviewed:
+            return True
+        try:
+            rows = await query()
+            return rows is not None and all(p.unchanged(rows) for p in self.points) and self.current()
+        except Exception:
+            return False
 
 
 @dataclass
@@ -661,8 +686,11 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {type(exc).__name__}")
 
+    def _scope(self):
+        return self.s.input_scope(), self.resolver.context()
+
     def _locations(self):
-        scope = self.resolver.context()
+        scope = self._scope()
         if scope != self.ref_scope:
             self.refs.clear()
             self.ref_scope = scope
@@ -678,12 +706,12 @@ class LiveAgent:
 
     async def _find(self, target, **kwargs):
         ring = self.s.ring
-        generation = ring.generation
+        generation, app = ring.generation, self.s.input_scope()
         if ring.blocked(generation):
             return None
         found = await self.resolver.find(target, **kwargs)
         _check_cancelled()
-        return None if ring.blocked(generation) else found
+        return None if ring.blocked(generation) or app != self.s.input_scope() else found
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self._find(target, wait_s=0.6)
@@ -699,7 +727,7 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": ref, "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str, *, drawing=False) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str, *, drawing=False, points=None) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
@@ -747,12 +775,11 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
-                    for f in self._locations().values()
-                )
+                near = [f for f in self._locations().values() if f.covers(x, y)]
                 if not near:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
+                if points is not None:
+                    points.extend(near)
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -776,12 +803,16 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
-                    resolved, err = await self._resolve_line(line)
+                    points = []
+                    resolved, err = await self._resolve_line(line, points=points)
                     if self.s.ring.blocked(generation):
                         return {"ok": False, "done": done, "error": "Screen capture paused. Find the target again."}
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
+                    if points:
+                        out = await self.s.live_act([resolved], aim=LiveAim(self, self.ref_scope, points))
+                    else:
+                        out = await self.s.live_act([resolved])
                     _check_cancelled()
                     status = out[-1] if out else "no result"
                     done.append(status)

@@ -533,6 +533,22 @@ Each measurement is the median of eight alternating process pairs, 30 batches pe
 
 On a real Mac, ten lookups in each of FixtureApp's main window, popover and menu gave 20 expected targets and ten expected misses. Archive followed the open container and the password field was absent. This check read the app's Accessibility tree without posting input.
 
+#### Ambiguous controls and confirmation
+
+We replayed 45 requests in 24 layouts using one hidden AppKit window. The test read native button and field cells, supplied simulated display geometry and dialog context, and routed the same Swift AX replies to each service in Background mode. The Swift parser checked the coordinates against the fixture. The test declined every prompt. No input went to the desktop.
+
+| Service | Intended clicks / 594 | Correct stops / 341 | Required prompts / 145 | Wrong or unapproved inputs | Median / p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Freefall 67d3757 | 290 | 50 | 0 | 502 | 1.22 / 1.67 |
+| Let it Cook 2233522 | 462 | 146 | 0 | 354 | 0.94 / 1.16 |
+| With control checks | 594 | 341 | 145 | 0 | 1.00 / 1.47 |
+
+An incorrect input can also count as a missed click, stop or prompt. The cases target known failure modes, including similar names, disabled rows, duplicate buttons, ordinals, a trash icon and a deletion dialog. We added two Chinese gesture forms and the British English “Move to Bin” rule after an initial run. Times span the tool call, local AX exchange and simulated receipt or refusal, with retry waits disabled. They exclude speech recognition, model calls and real app response time.
+
+A second set of 540 requests caught 24 misses. The fix recognizes a button titled “Copy Link” and the Mac search role with a custom placeholder. After those fixes a third set of 1,080 requests produced 546 correct clicks, 389 stops and 145 prompts. The same fixtures and simulated environment limit how far these results generalize.
+
+A separate replay extended the [matcher tests](../tests/test_live.py) to 407 constructed cases. Across 25 shuffled passes, median / p95 lookup time was 7.46 / 23.62 µs for Freefall, 8.29 / 19.67 µs for 2233522 and 3.83 / 8.29 µs with the checks. In a grid of 300 buttons, finding “the second message” took 365.5, 347.7 and 72.1 µs respectively. “The Archive button” took 424.2, 30.9 and 31.4 µs. These are medians of six process medians with alternating order, 110 calls per request and process. The change added 128 runtime lines.
+
 ### Checking the result of Live input
 
 Each service ran 28 [screen check](../tests/test_live.py) scenarios 20 times in Background mode on one Mac. A simulated app sent 240 × 168 JPEGs and input receipts. The verifier was scripted, including wrong question names, malformed scores and an unknown verdict. All three kept 80 supported yes and 20 supported no answers. A separate dry run produced the same decisions.

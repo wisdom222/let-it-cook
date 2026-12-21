@@ -14,6 +14,7 @@ from PIL import Image
 from letitcook.capture.ring import FrameRing
 from letitcook.config import Config
 from letitcook.decide.base import Answer
+from letitcook.decide.local import LocalDecider
 from letitcook.elements import ElementStore
 from letitcook.live import Resolver, make_backend, match_ax
 from letitcook.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
@@ -23,6 +24,8 @@ from letitcook.live.gemini import GeminiLiveBackend, usage_from
 from letitcook.live.openai import OpenAIRealtimeBackend
 from letitcook.live.openai import usage_from as oa_usage
 from letitcook.live.qwen import QwenOmniBackend
+from letitcook.live.resolve import ProviderGrounder
+from letitcook.providers.base import Delta
 from letitcook.server.session import HEADER, Session
 from letitcook.types import Frame
 
@@ -74,6 +77,8 @@ def test_match_ax_targets_and_ordinals():
         ("搜索按钮", "搜索", "AXButton"),
         ("搜索框", "搜索", "AXTextField"),
         ("请点击保存按钮", "保存", "AXButton"),
+        ("請點按「拷貝」按鈕", "拷貝", "AXButton"),
+        ("点按上载按钮", "上载", "AXButton"),
         ("取消", "取消", "AXButton"),
         ("點擊搜尋按鈕", "搜尋", "AXButton"),
         ("搜尋輸入框", "搜尋", "AXTextField"),
@@ -103,6 +108,147 @@ def test_live_rejects_similar_labels_when_an_explicit_target_is_unavailable():
     assert match_ax("Archive", [dict(FIXTURE[1], value="Archive")]) is None
 
 
+@pytest.mark.parametrize("label,role", [("Copy Link", "AXLink"), ("Open Menu", "AXMenuItem"), ("New Tab", "AXTab")])
+def test_live_role_word_can_be_part_of_a_button_title(label, role):
+    async def run():
+        button = dict(FIXTURE[2], title=label)
+        similar = dict(FIXTURE[1], role=role, title=label.split()[0] + " All")
+        r = Resolver(AsyncMock(return_value=[similar, button]), None, FrameRing())
+        assert (await r.find(label, wait_s=0)).role == "AXButton"
+        assert (await r.find("click the " + label, wait_s=0)).role == "AXButton"
+        similar["title"] = label.split()[0]
+        assert not await r.find(label, wait_s=0)
+        assert (await r.find(f'"{label}" button', wait_s=0)).role == "AXButton"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phrase", ["the searchbox", "Search field", "search box", "搜索框", "搜尋框"])
+def test_live_native_search_role_works_with_a_custom_placeholder(phrase):
+    field = dict(FIXTURE[1], role="AXSearchField", placeholder="Filter Messages")
+    other = dict(FIXTURE[1], placeholder="Title")
+    assert match_ax(phrase, [other]) is None
+    assert match_ax(phrase, [other, field]) == (field, 1.0)
+    assert match_ax(phrase, [other, dict(field, enabled=False)]) is None
+    assert match_ax(phrase, [field, dict(field, y=200)]) is None
+
+
+@pytest.mark.parametrize(
+    "request_text, other",
+    [
+        ("Save button", {"title": "Delete"}),
+        ("搜索按钮", {"title": "删除"}),
+        ("Save", {"title": "Save As"}),
+        ("Send", {"title": "Resend"}),
+        ("Pay", {"title": "Payment settings"}),
+        ("Archive", {"title": "Cancel", "id": "archive"}),
+        ("Edit invoice 18", {"title": "Edit invoice 17"}),
+        ("Folder 1", {"title": "Folder 10"}),
+        ("second tab", {"role": "AXTab", "title": "Only tab"}),
+        ("Report", {"title": "Report", "role": "AXTextField", "enabled": False}),
+        ("Search field", {"title": "Search", "role": "AXButton"}),
+    ],
+)
+def test_missing_live_target_cannot_default_to_the_only_control(request_text, other):
+    async def run():
+        query = AsyncMock(return_value=[dict(FIXTURE[2], **other)])
+        resolver = Resolver(query, None, FrameRing(), LocalDecider())
+        assert await resolver.find(request_text, wait_s=0) is None
+        query.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "request_text, expected",
+    [
+        ("second result", 2),
+        ("the first result in the list", 1),
+        ("7th result", 7),
+        ("10th button", 10),
+        ("第六个按钮", 6),
+        ("第2個按鈕", 2),
+        ("第二个结果", 2),
+        ("最后一个结果", 10),
+        ("最後一個結果", 10),
+        ("第十項結果", 10),
+        ("third result", None),
+        ("eleventh result", None),
+        ("button", None),
+        ("按钮", None),
+    ],
+)
+def test_live_ordinals_count_visible_disabled_rows_but_never_press_them(request_text, expected):
+    rows = [dict(FIXTURE[2], title=f"Result {i} 结果 結果", y=i * 28, enabled=i != 3) for i in range(10, 0, -1)]
+    found = match_ax(request_text, rows + [FIXTURE[3]])
+    assert (found[0]["y"] // 28 if found else None) == expected
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "good",
+        "scores",
+        "none",
+        "bad-name",
+        "bad-kind",
+        "twice",
+        "tie",
+        "bool",
+        "nan",
+        "large",
+        "negative",
+        "string",
+        "unknown",
+        "contradiction",
+        "missing",
+        "weak",
+        "empty",
+        "unscored",
+    ],
+)
+def test_live_chooser_requires_one_supported_choice(case):
+    async def decide(questions):
+        first, other, none = questions[0].options
+        a = Answer("target", "choice", choice=first, confidence=0.85)
+        if case in {"scores", "tie", "contradiction"}:
+            a.confidence = None
+            p = {"scores": 0.8, "tie": 0.5, "contradiction": 0.4}[case]
+            a.probabilities = {first: p, other: 1 - p, none: 0}
+        elif case == "none":
+            a.choice = none
+        elif case == "bad-name":
+            a.name = "other"
+        elif case == "bad-kind":
+            a.kind = "predicate"
+        elif case == "unknown":
+            a.choice = "unknown"
+        elif case == "missing":
+            a.probabilities = {other: 1}
+        elif case == "empty":
+            a.probabilities = {}
+        else:
+            a.confidence = {
+                "bool": True,
+                "nan": math.nan,
+                "large": 2,
+                "negative": -1,
+                "string": "1",
+                "weak": 0.49,
+                "unscored": None,
+            }.get(case, a.confidence)
+        return [a] * (2 if case == "twice" else 1)
+
+    async def run():
+        resolver = Resolver(AsyncMock(return_value=FIXTURE[1:3]), None, FrameRing(), Mock(decide=decide))
+        found = await resolver.find("destination", wait_s=0)
+        assert bool(found) == (case in ("good", "scores"))
+        if found:
+            assert found.via == "ax+choice" and found.role == "AXTextField"
+
+    asyncio.run(run())
+
+
 def test_live_choices_exclude_input_values_and_expire_if_the_screen_changes():
     async def run():
         s, _ = local_session()
@@ -114,13 +260,109 @@ def test_live_choices_exclude_input_values_and_expire_if_the_screen_changes():
             options = questions[0].options
             assert "Search" in options[0] and "synthetic draft" not in str(options)
             s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), changed=True))
-            return [Mock(choice=options[0], probabilities={}, confidence=1)]
+            return [Answer("target", "choice", choice=options[0], confidence=1)]
 
         chooser.decide.side_effect = decide
         resolver = Resolver(query, grounder, s.ring, chooser=chooser)
         assert not await resolver.find("destination", wait_s=0)
         chooser.decide.assert_awaited_once()
         grounder.locate.assert_not_awaited()
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "target,rows",
+    [
+        ("搜索按钮", [dict(FIXTURE[2], title="删除")]),
+        ("Search field", [FIXTURE[2]]),
+        ("Search", [dict(FIXTURE[2], enabled=False)]),
+        ("Search", [dict(FIXTURE[2], inexact=True)]),
+        ("Search", FIXTURE[1:3]),
+        ("Search button", [FIXTURE[2], dict(FIXTURE[2], y=450)]),
+        ("Save", [dict(FIXTURE[2], title="Save As")]),
+        ("Invoice 11", [dict(FIXTURE[2], title="Invoice 110")]),
+        ("first result", [dict(FIXTURE[3], title="Search results")]),
+        ("second result", FIXTURE[4:5]),
+        ("second result", [FIXTURE[4], dict(FIXTURE[5], enabled=False), FIXTURE[6]]),
+        ("第十一个结果", [dict(FIXTURE[2], title="一個結果") for _ in range(11)]),
+        ("第十一", [dict(FIXTURE[2], title="一") for _ in range(11)]),
+    ],
+)
+def test_live_models_cannot_override_an_explicit_mismatch_or_ambiguous_name(target, rows):
+    async def run():
+        s, _ = local_session()
+        grounder, chooser = AsyncMock(name="vision"), AsyncMock()
+        grounder.locate.return_value = (1200, 568)
+
+        async def choose(questions):
+            return [Answer("target", "choice", choice=questions[0].options[0], confidence=1)]
+
+        chooser.decide.side_effect = choose
+        r = Resolver(AsyncMock(return_value=rows), grounder, s.ring, chooser)
+        assert not await r.find(target, wait_s=0)
+        chooser.decide.assert_not_awaited()
+        grounder.locate.assert_not_awaited()
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_can_still_use_vision_without_mac_controls():
+    async def run():
+        s, _ = local_session()
+        grounder = AsyncMock()
+        grounder.name = "vision"
+        grounder.locate.return_value = (1200, 568)
+        r = Resolver(AsyncMock(return_value=[]), grounder, s.ring)
+        assert (await r.find("Search button", wait_s=0)).via == "grounder:vision"
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"enabled": "false"},
+        {"inexact": 1},
+        {"w": 0},
+        {"h": -1},
+        {"x": -1},
+        {"y": True},
+        {"x": 1280},
+        {"y": 820},
+        {"role": "AXSecureTextField"},
+        {"frame": [640, 480]},
+    ],
+)
+def test_bad_mac_row_cannot_shift_an_ordinal_or_hand_off_to_vision(bad):
+    async def run():
+        s, _ = local_session()
+        rows = [dict(FIXTURE[4], **bad), FIXTURE[5], FIXTURE[6]]
+        s.request = AsyncMock(return_value=dict(elements=rows, frame=bad.get("frame", [1280, 831])))
+        model = AsyncMock()
+        r = Resolver(lambda: Session.ax_query(s), model, s.ring, model)
+        assert await r.find("second result", wait_s=0) is None
+        model.locate.assert_not_awaited()
+        model.decide.assert_not_awaited()
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_query_keeps_all_rows_but_no_values_and_never_waits_for_unrequested_enablement():
+    async def run():
+        s, _ = local_session()
+        controls = [dict(FIXTURE[2], value="draft", title=str(i), enabled=i != 2) for i in range(300)]
+        s.request = AsyncMock(return_value=dict(elements=controls))
+        rows = await Session.ax_query(s)
+        assert len(rows) == 300 and all("value" not in c for c in rows)
+        query = AsyncMock(side_effect=[rows, [dict(rows[2], enabled=True)]])
+        r = Resolver(query, AsyncMock(), s.ring)
+        assert not await r.find("2 button")
+        query.assert_awaited_once()
         await s.close()
 
     asyncio.run(run())
@@ -679,6 +921,100 @@ def local_session():
 
     s.ax_query = ax_query
     return s, seen
+
+
+async def live_click(row, *, line=None, extra=(), approve=False, change="", confirmations=True):
+    """A private Mac sends AX replies but no numbered table. Record only posted input."""
+    s, _ = local_session()
+    s.local, s.target_app, s.capture_mode = False, "Fixture", "app"
+    s.modes, s.mode = {"dry-run", "background"}, "background"
+    s.confirmations = confirmations
+    prompts, sent = [], []
+    rows = [dict(FIXTURE[2], **row), *extra]
+    query = AsyncMock(return_value=rows)
+    resolver = Resolver(query, None, s.ring, LocalDecider())
+    s.live = a = LiveAgent(s, FakeLiveBackend(), resolver, LocalDecider())
+
+    async def emit(kind, **data):
+        if kind == "confirm.request":
+            prompts.append(data["summary"])
+            if change == "button":
+                rows[0]["title"] = "Pay"
+            if change == "help":
+                rows[0]["help"] = "Send"
+            if change == "disabled":
+                rows[0]["enabled"] = False
+            if change == "overlap":
+                rows.append(dict(FIXTURE[2], title="Send"))
+            if change == "lost":
+                query.return_value = None
+            if change == "exception":
+                query.side_effect = TimeoutError()
+            if change == "window":
+                s.ring.newest().meta["window_revision"] = 2
+            if change == "app":
+                s.target_app = "Other"
+            s.resolve(data["confirm_id"], approve)
+        if kind == "computer.label.updated" and data["label"] == "Working" and change in ("pixels", "heartbeat"):
+            s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), changed=change == "pixels"))
+        if kind == "computer.commands":
+            cmd = data["cmds"][0]
+            sent.append(cmd["line"])
+            s.resolve(cmd["cmd_id"], {"ok": True, "at": 1, "observed": {"via": "pid-events"}})
+
+    s.emit = emit
+    try:
+        label = row.get("title", "Search")
+        assert (await a.tool_find(label))["found"]
+        assert "private draft" not in str(a.refs["t1"].nearby)
+        result = await a.tool_act([line or "click @t1"])
+        return result, prompts, sent, query.await_count
+    finally:
+        await s.close()
+
+
+@pytest.mark.parametrize(
+    "row,line,extra",
+    [
+        (dict(title="Delete"), "click @t1", []),
+        (dict(title="删除"), 'click @"删除按钮"', []),
+        (dict(title="Send"), "double @t1", []),
+        (dict(title="Pay"), "click 1200 567", []),
+        (dict(title="🗑", help="Move to Trash"), "click @t1", []),
+        (dict(title="↗", id="send-button"), "click @t1", []),
+        (dict(title="OK", dialog="Delete this file?"), "click @t1", []),
+        (dict(title="Next"), "click @t1", [dict(FIXTURE[2], title="Delete")]),
+        (dict(title="Send"), 'drag @"Search field" @t1', [FIXTURE[1]]),
+        (dict(title="Send"), 'drag @t1 @"Search field"', [FIXTURE[1]]),
+    ],
+)
+def test_live_location_preserves_the_local_risk_floor(row, line, extra):
+    row["value"] = "private draft"
+    out, prompts, sent, _ = asyncio.run(live_click(row, line=line, extra=extra))
+    assert len(prompts) == 1 and "private draft" not in prompts[0]
+    assert not out["ok"] and not sent
+
+
+@pytest.mark.parametrize(
+    "change", ["button", "help", "disabled", "overlap", "lost", "exception", "window", "app", "pixels"]
+)
+def test_live_approval_does_not_transfer_to_a_different_target(change):
+    out, prompts, sent, _ = asyncio.run(live_click(dict(title="Delete"), approve=True, change=change))
+    assert len(prompts) == 1 and not sent and not out["ok"]
+    assert "stale_target" in out["error"]
+
+
+def test_live_click_rechecks_approved_controls_without_an_extra_query_for_ordinary_actions():
+    for row in (dict(title="Cancel", dialog="Delete this file?"), dict(title="Search")):
+        out, prompts, sent, calls = asyncio.run(live_click(row, change="heartbeat"))
+        assert out["ok"] and not prompts and sent == ["click 1200 568"] and calls == 1
+    out, prompts, sent, calls = asyncio.run(live_click(dict(title="Delete"), approve=True))
+    assert out["ok"] and len(prompts) == 1 and sent == ["click 1200 568"] and calls == 2
+    out, prompts, sent, calls = asyncio.run(live_click(dict(title="Delete"), confirmations=False))
+    assert out["ok"] and not prompts and sent == ["click 1200 568"] and calls == 1
+    for args in (dict(line="click 1200 579"), dict(change="pixels")):
+        out, prompts, sent, _ = asyncio.run(live_click(dict(title="Search"), **args))
+        assert not out["ok"] and not prompts and not sent
 
 
 @pytest.mark.parametrize("in_flight", [False, True])
@@ -1552,29 +1888,52 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
     assert out["live_act_no_target"][0].startswith("denied")
 
 
+def locate(*parts, space="pixels"):
+    async def stream(msgs, **kwargs):
+        assert ("0-1000 grid" if space == "norm1000" else "1000x800") in msgs[-1].content
+        for part in parts:
+            yield part
+
+    g = ProviderGrounder.__new__(ProviderGrounder)
+    g.provider = Mock(coordinate_space=space, stream=stream, timing=None)
+    g.calls = g.input_tokens = g.output_tokens = 0
+    return asyncio.run(g.locate("Search", Frame(b"image", 1000, 800, 0)))
+
+
 def test_grounder_follows_the_provider_coordinate_space():
-    from letitcook.live.resolve import ProviderGrounder
+    assert locate("click 500 500", space="norm1000") == (500, 400)
+    assert locate("click 500 500") == (500, 500)
+    assert locate("click 1000 900", space="norm1000") == (999, 720)
+    assert locate("click 1001 900", space="norm1000") is None
 
-    class Stub:
-        def __init__(self, space, reply):
-            self.coordinate_space, self.reply, self.prompt = space, reply, ""
 
-        async def stream(self, msgs, images=None, max_tokens=0):
-            self.prompt = msgs[-1].content
-            yield self.reply
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ['say "not found"\nclick 2 3'],
+        ["click 2 3\n", "click 2 4"],
+        ["click 2 3\n", 'say "unsure"'],
+        ["move 4 5"],
+        ["double 4 5"],
+        ["click 1 2 right"],
+        ["click 1000 799"],
+        ["click 1 800"],
+        ["click 1 -0.1"],
+        ["click 1 2", " " * 256],
+        [Delta("click 1 2", 0), Delta("4", 10)],
+        [Delta("click 1 2", 0), Delta("4", 8)],
+        [Delta("click 1 2", 0), Delta("click 1 4", 0, 1)],
+        [Delta("click 1 2", 0), Delta("click 1", 0, 1)],
+    ],
+)
+def test_grounder_never_uses_a_partial_or_contradictory_reply(parts):
+    assert locate(*parts) is None
 
-    def grounder(provider):
-        g = ProviderGrounder.__new__(ProviderGrounder)
-        g.provider, g.calls, g.input_tokens, g.output_tokens = provider, 0, 0, 0
-        return g
 
-    frame = Frame(jpeg(1000, 800), 1000, 800, 0.0)
-    grid = Stub("norm1000", "click 500 500")
-    assert asyncio.run(grounder(grid).locate("Search", frame)) == (500, 400)
-    assert "0-1000 grid" in grid.prompt
-    px = Stub("pixels", "click 500 500")
-    assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500)
-    assert "1000x800" in px.prompt
+def test_grounder_recovers_a_single_unambiguous_coordinate_from_ordered_offsets():
+    assert locate("cli", "ck 10", " 12\n") == (10, 12)
+    assert locate(Delta(" 12\n", 8), Delta("click 10", 0), Delta("click 10", 0)) == (10, 12)
+    assert locate(Delta("click 10", 0), Delta("click 10 12", 0, 1)) == (10, 12)
 
 
 def test_act_failed_ignores_words_inside_the_command():
@@ -1730,12 +2089,12 @@ def test_live_batch_holds_the_turn_between_lines():
         real_resolve = agent._resolve_line
         calls = []
 
-        async def resolve(line):
+        async def resolve(line, **kwargs):
             calls.append(line)
             if len(calls) == 2:  # after line 1 ran, before line 2
                 between.set()
                 await release.wait()
-            return await real_resolve(line)
+            return await real_resolve(line, **kwargs)
 
         agent._resolve_line = resolve
         batch = asyncio.create_task(agent.tool_act(["press escape", "press tab"]))

@@ -16,14 +16,16 @@ public enum ElementReader {
     struct Control {
         static let layout = AXNode.roleKeys + [kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute]
         static let names = AXNode.labels + [kAXIdentifierAttribute, "AXPlaceholderValue"]
-        static let content = names + [kAXHelpAttribute, kAXValueAttribute]
+        static let details = names + [kAXHelpAttribute]
+        static let content = details + [kAXValueAttribute]
         let role, subrole, title, label, id, placeholder, help, value: String
         let frame: CGRect?
         let enabled, inexact: Bool
         let box: (x: Int, y: Int, w: Int, h: Int)?
         let children: [AXNode]
 
-        init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil, incomplete: () -> Void = {}) {
+        init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil,
+              readFieldValues: Bool = true, incomplete: () -> Void = {}) {
             guard let layout = read(Self.layout), let kind = AXNode.kind(layout),
                   layout[kAXEnabledAttribute] == nil || layout[kAXEnabledAttribute] is Bool else {
                 incomplete()
@@ -42,15 +44,18 @@ public enum ElementReader {
             } else { box = nil }
             // A pre-action check needs only the name. Off-screen containers
             // can contribute a label to their children, never their value.
-            var keys = mapping == nil ? Self.names : box == nil ? AXNode.labels : Self.content
-            if mapping != nil && !AXNode.textRoles.contains(role) { keys.append(kAXChildrenAttribute) }
+            let field = AXNode.textRoles.contains(role)
+            let readValue = box != nil && (readFieldValues || !field)
+            var keys = mapping == nil ? Self.names : AXNode.labels
+            if box != nil { keys = readValue ? Self.content : Self.details }
+            if mapping != nil && !field { keys.append(kAXChildrenAttribute) }
             guard let fields = read(keys), let current = AXNode.kind(fields), current == kind else { incomplete(); return nil }
             func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
             title = text(kAXTitleAttribute)
             label = text(kAXDescriptionAttribute)
             id = text(kAXIdentifierAttribute)
             placeholder = text("AXPlaceholderValue")
-            let tip = text(kAXHelpAttribute), raw = text(kAXValueAttribute)
+            let tip = text(kAXHelpAttribute), raw = readValue ? text(kAXValueAttribute) : ""
             help = String(tip.prefix(ElementContext.nameLimit))
             value = String(raw.prefix(120))
             inexact = clipped || tip != help || raw != value
@@ -58,6 +63,19 @@ public enum ElementReader {
         }
 
         var reportedRole: String { AXSearch.reportedRole(role: role, subrole: subrole) }
+
+        func info(ancestor: String, dialog: String, layer: String?, includeUnnamedFields: Bool = false) -> AXElementInfo? {
+            guard let box else { return nil }
+            let unnamed = title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty
+            guard !unnamed || !value.isEmpty || (includeUnnamedFields && AXNode.textRoles.contains(role)) ||
+                  ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor)
+            else { return nil }
+            return AXElementInfo(role: reportedRole, title: title.nilIfEmpty, label: label.nilIfEmpty,
+                                 placeholder: placeholder.nilIfEmpty, id: id.nilIfEmpty, value: value.nilIfEmpty,
+                                 x: box.x, y: box.y, w: box.w, h: box.h, enabled: enabled ? nil : false,
+                                 help: help.nilIfEmpty, ancestor: unnamed && help.isEmpty ? ancestor.nilIfEmpty : nil,
+                                 dialog: dialog.nilIfEmpty, layer: layer, inexact: inexact ? true : nil)
+        }
 
         var observedLabels: [String: String] {
             ["role": role, "title": title, "id": id, "label": label].filter { !$0.value.isEmpty }

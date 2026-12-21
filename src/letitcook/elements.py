@@ -197,23 +197,42 @@ def parse_table(data: dict) -> ElementTable:
         raise ValueError("invalid element table frame_seq")
     if not (isinstance(frame, list) and len(frame) == 2 and all(_int(v) is not None and v > 0 for v in frame)):
         raise ValueError("invalid element table frame size")
+    w, h = frame
+    out = parse_controls(els, w, h, numbered=True)
+    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
+    source = data.get("after_search")
+    if source is not None and (not isinstance(source, str) or not 1 <= len(source) <= 128):
+        raise ValueError("invalid search command id")
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, after_search=source)
+
+
+def parse_controls(els, w: int, h: int, *, numbered=False) -> dict[int, dict]:
+    """Share the Mac wire checks. Live needs every row for ordinals and never needs values."""
     if not isinstance(els, list) or len(els) > MAX_WIRE_ELEMENTS:
         raise ValueError("invalid or oversized element list")
-    w, h = frame
     out: dict[int, dict] = {}
     seen = set()
-    for e in els:
-        n = _int(e.get("n")) if isinstance(e, dict) else None
+    for index, e in enumerate(els, 1):
+        if not isinstance(e, dict):
+            raise ValueError("invalid element")
+        n = _int(e.get("n")) if numbered else index
         if n is None or n < 1 or n in seen:
             raise ValueError("invalid element")
         seen.add(n)  # even hidden and excess rows must not alias a visible control
-        if len(out) >= MAX_ELEMENTS:
+        if numbered and len(out) >= MAX_ELEMENTS:
             continue
         role = _clean_text(e.get("role"))
         box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
         if role is None or None in box:
             raise ValueError("invalid element")
         x, y, ew, eh = box
+        if not numbered and (
+            type(e.get("enabled", True)) is not bool
+            or type(e.get("inexact", False)) is not bool
+            or "secure" in role.lower()
+            or not (0 <= x < x + ew <= w and 0 <= y < y + eh <= h)
+        ):
+            raise ValueError("incomplete Live controls")
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
@@ -221,7 +240,7 @@ def parse_table(data: dict) -> ElementTable:
         if e.get("inexact") or e["role"] != el["role"]:
             el["inexact"] = True
         for k in TEXT_KEYS:
-            if (raw := e.get(k)) is None:
+            if (not numbered and k == "value") or (raw := e.get(k)) is None:
                 continue
             v = _clean_text(raw)
             if v:
@@ -233,11 +252,7 @@ def parse_table(data: dict) -> ElementTable:
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    source = data.get("after_search")
-    if source is not None and (not isinstance(source, str) or not 1 <= len(source) <= 128):
-        raise ValueError("invalid search command id")
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, after_search=source)
+    return out
 
 
 class ElementStore:

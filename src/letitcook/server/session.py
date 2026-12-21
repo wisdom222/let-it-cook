@@ -48,7 +48,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import SEARCH_TITLE, Recording, Routine
-from ..elements import ElementStore
+from ..elements import ElementStore, parse_controls
 from ..types import Frame, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -2151,7 +2151,12 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
-        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        frame = self.ring.visible()
+        if frame is None:
+            return None
+        if self.ax_frame is not None and self.ax_frame != [frame.width, frame.height]:
+            raise ValueError("stale Live control geometry")
+        return list(parse_controls(reply.get("elements"), frame.width, frame.height).values())
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
@@ -2191,7 +2196,7 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, *, aim=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
         Takes the one acting turn before the first await. Otherwise a typed
@@ -2214,7 +2219,10 @@ class Session:
             await self.wait_layout()
             if live is not self.live:
                 return ["denied: Live session changed"]
+            if aim and not aim.current():
+                return ["denied: Live target changed"]
             brain, target = self.brain(), self.instant_target()
+            brain.gate.live_aim = brain.executor.live_aim = aim
             completed = False
             try:
                 result = await brain.raw(lines)

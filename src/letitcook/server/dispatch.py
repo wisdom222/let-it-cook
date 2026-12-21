@@ -94,6 +94,8 @@ def _reported_name(name: str) -> str:
 
 
 class WireGate(SafetyGate):
+    live_aim = None
+
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
@@ -140,7 +142,13 @@ class WireGate(SafetyGate):
     async def assess(self, cmd, frame=None, *args, **kwargs):
         if frame and cmd.verb != "release" and self.s.frame_hold(frame):
             return Verdict("deny", self.s.held_message())  # never send it to a risk model
-        return await super().assess(cmd, frame, *args, **kwargs)
+        v = await super().assess(cmd, frame, *args, **kwargs)
+        # AX query results can only raise the local floor. Never send extra app text to a model.
+        if self.live_aim and cmd.activation and self.mode != "off" and v.action == "allow":
+            for p in self.live_aim.points:
+                if reason := self.floor(cmd, p.label if p.via.startswith("grounder:") else "", p.hits(p.x, p.y)):
+                    return Verdict("confirm", reason, v.risk, v.decision_ms, v.backend)
+        return v
 
     async def ask(self, cmd, verdict):
         # A floor on the target names what the line lands on: `press space
@@ -153,6 +161,8 @@ class WireGate(SafetyGate):
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         if self.held:
             what += " (held: " + ", ".join(sorted(self.held)) + ")"
+        if self.live_aim:
+            self.live_aim.reviewed = True
         return await self.s.confirm(what, self.s.cmd_id)
 
     async def finalize(self, cmd, v):
@@ -213,6 +223,8 @@ def scripted(spec: str | None) -> bool:
 
 
 class WireSink(Executor):
+    live_aim = None
+
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
@@ -288,6 +300,8 @@ class WireSink(Executor):
         await s.label("Working")
         if self.instant and self.instant.gesture and cmd.verb != "release":
             await s.wait_layout()
+        if self.live_aim and not self.releasing() and not await self.live_aim.recheck():
+            return ExecResult(cmd, error="stale_target")
         bound = self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS
         point = cmd.activation if not self.releasing() and s.elements.expected else None
         if bound or point:
@@ -300,6 +314,8 @@ class WireSink(Executor):
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame):
             return ExecResult(cmd, error=s.held_message())
+        if self.live_aim and not self.releasing() and not self.live_aim.current():
+            return ExecResult(cmd, error="stale_target")
         # The label can yield long enough for a new display or crop to arrive.
         latest = s.ring.newest()
         if bound or point:

@@ -15,14 +15,18 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from ..brain.stream_guard import StreamGuard
 from ..capture.ring import FrameRing
-from ..commands import POINTER, Command, element_name, parse_line
+from ..commands import GRID, NAME_KEYS, NORM1000, Command, coordinate_space, element_name, grid_to_frame, parse_line
+from ..decide.base import Question
+from ..decide.local import LocalDecider
+from ..decide.structured import number, screen_answer
 from ..elements import AX_TEXT_ROLES as TEXT_ROLES
-from ..elements import BUTTON_ROLES, ElementStore, ElementTable
+from ..elements import ACTIONABLE, ElementStore, ElementTable
+from ..instant import ZH_CLICK, _quoted
 from ..providers.base import Message
 from ..types import Frame
 
@@ -31,20 +35,19 @@ ROLE_WORDS: dict[str, set[str]] = {
     "box": TEXT_ROLES,
     "input": TEXT_ROLES,
     "textbox": TEXT_ROLES,
-    "searchbox": TEXT_ROLES,
+    "searchbox": {"AXSearchField"},
     "bar": TEXT_ROLES,
-    "button": BUTTON_ROLES,
+    "button": {"AXButton", "AXMenuButton", "AXPopUpButton"},
     "link": {"AXLink"},
     "checkbox": {"AXCheckBox"},
     "tab": {"AXTab", "AXRadioButton"},
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
 }
 ORDINALS = {w: i for i, w in enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)}
-ORDINALS.update({"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "6th": 6, "last": -1})
-STOP = frozenset(
-    "the a an on in of to at for please that this it one item element named called labeled with list page "
-    "screen window click open press tap".split()
-)
+ORDINALS.update({w: i for i, w in enumerate("1st 2nd 3rd 4th 5th 6th 7th 8th 9th 10th".split(), 1)})
+ORDINALS["last"] = -1
+_ZH_NUMBERS = "一二三四五六七八九十"
+_ZH_ORDER = re.compile(rf"^(?:第(10|[1-9{_ZH_NUMBERS}])(?![\d{_ZH_NUMBERS}])|最[后後]一?)[个個条條项項]?\s*")
 _ZH_ROLE = {
     "按钮": "button",
     "按鈕": "button",
@@ -58,18 +61,27 @@ _ZH_ROLE = {
     "复选框": "checkbox",
     "核取方塊": "checkbox",
 }
-_ROLE = re.compile(r"(?:\s+(" + "|".join(ROLE_WORDS) + r")|(" + "|".join(_ZH_ROLE) + r"))$")
-_PREFIX = re.compile(r"^(?:[请請]?(?:点击|點擊|按一下)|(?:please )?(?:(?:click|tap|press) )?(?:the )?)")
-INTERACTIVE = (
-    TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
-)
+_ROLE = re.compile(r"(?:(?:^|\s+)(" + "|".join(ROLE_WORDS) + r")|(" + "|".join(_ZH_ROLE) + r"))$")
+_PREFIX = re.compile(rf"^(?:[请請]?\s*{ZH_CLICK}|(?:please )?(?:(?:click|tap|press) )?(?:the )?)")
 
 
-def words(text: str) -> list[str]:
-    out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
-        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
-    return out
+def _reading_order(c):
+    return c["y"] // 8, c["x"]
+
+
+RAW_TOLERANCE_PX = 16
+_KEYS = frozenset((*NAME_KEYS, "role", "dialog", "ancestor", "layer", "x", "y", "w", "h", "enabled", "inexact"))
+
+
+def _nearby(x, y, rows):
+    """Keep local evidence within the click tolerance. Never retain a control value."""
+    d = RAW_TOLERANCE_PX
+    left, right, top, bottom = x - d, x + d, y - d, y + d
+    return tuple(
+        {k: c[k] for k in _KEYS.intersection(c)}
+        for c in rows
+        if c["y"] <= bottom and c["y"] + c["h"] > top and c["x"] <= right and c["x"] + c["w"] > left
+    )
 
 
 @dataclass
@@ -81,6 +93,22 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    nearby: tuple[dict, ...] = field(default=(), repr=False)
+
+    def hits(self, x, y):
+        return [c for c in self.nearby if c["x"] <= x < c["x"] + c["w"] and c["y"] <= y < c["y"] + c["h"]]
+
+    def covers(self, x, y):
+        if (x, y) == (self.x, self.y):
+            return True
+        if max(abs(self.x - x), abs(self.y - y)) > RAW_TOLERANCE_PX:
+            return False
+        # A small offset can already be the next row or a different icon.
+        hits = self.hits(x, y)
+        return bool(hits) and hits == self.hits(self.x, self.y)
+
+    def unchanged(self, rows):
+        return self.nearby == _nearby(self.x, self.y, rows)
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -94,76 +122,71 @@ def _usable(c):
     return c.get("w", 0) > 0 and c.get("h", 0) > 0 and c.get("enabled") is not False and not c.get("inexact")
 
 
-def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    role = c.get("role", "")
-    if not _usable(c) or roles and role not in roles:
-        return 0.0
-    cw = set(words(element_name(c) + " " + str(c.get("id") or "")))
-    if not target_words:
-        s = 0.6 if roles else 0.0
-    else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
-        s = hit / len(target_words)
-    if roles:
-        s += 0.3
-    if role == "AXStaticText":
-        s *= 0.8
-    elif role not in INTERACTIVE:
-        s *= 0.6
-    return min(s, 1.0)
+def _select(target, candidates, *, unique=True):
+    """Return a control and whether the Mac has enough evidence to rule out guessing."""
+    text = target.strip().casefold().rstrip("。.!！")
+    name = _PREFIX.sub("", text).strip()
+    suffix = _ROLE.search(name)
+    roles = ROLE_WORDS[suffix[1] or _ZH_ROLE[suffix[2]]] if suffix else None
+    label = (name[: suffix.start()] if suffix else name).strip()
+    quoted = _quoted(label)
+    if quoted is not None:
+        label = quoted
+    # Keep disabled rows in the count. Skip field values and secondary names.
+    rows = [c for c in candidates if c.get("role") in roles] if roles else candidates
+    if label:
+        names = [((c.get("title") or "").strip() or element_name(c)).casefold() for c in rows]
+        exact = []
+        if label in names or name in names:
+            aliases = label, name
+            exact = [c for c, n in zip(rows, names) if n in aliases]
+        # "Copy Link" can name a button or a link called Copy. Never choose between the two.
+        if suffix and suffix[1] in ("link", "tab", "menu") and quoted is None:
+            exact.extend(c for c in candidates if c.get("role") == "AXButton" and element_name(c).casefold() == name)
+        if not exact and roles is TEXT_ROLES and label in ("search", "搜索", "搜尋") and quoted is None:
+            rows = [c for c in rows if c.get("role") == "AXSearchField"]
+            label = ""
+        if exact:
+            top = [c for c in exact if c.get("layer")] or exact
+            top = [c for c in top if c.get("role") in ACTIONABLE] or top
+            if unique and len(top) != 1:
+                return None, True
+            return min(top, key=_reading_order), True
+    if quoted is not None:
+        return None, True
+
+    first, _, rest = label.partition(" ")
+    ordinal = ORDINALS.get(first)
+    if ordinal:
+        label = rest.removesuffix(" in the list").strip()
+    elif m := _ZH_ORDER.match(label):
+        n = m[1]
+        ordinal = -1 if not n else int(n) if n.isdecimal() else _ZH_NUMBERS.index(n) + 1
+        label = label[m.end() :]
+    if not ordinal:
+        if label:
+            if roles or re.search(r"\d|^第|^(?:eleven|twelf|\w+teen|\w+tie)th\b", label):
+                return None, True
+            return None, any(label in n for n in names)
+        if not roles:
+            return None, True
+    elif not (roles or label):
+        return None, True
+    if label:
+        phrase = re.escape(label)
+        pattern = re.compile(rf"(?<!\w){phrase}s?(?!\w)" if label.isascii() else phrase)
+        rows = [c for c, n in zip(rows, names) if c.get("role") in ACTIONABLE and pattern.search(n)]
+    rows = [c for c in rows if c.get("layer")] or rows
+    if not rows or (ordinal is None and len(rows) != 1) or (ordinal and ordinal > len(rows)):
+        return None, True
+    rows.sort(key=_reading_order)
+    return rows[-1 if ordinal == -1 else (ordinal or 1) - 1], True
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
-    # Exact visible names win over prefixes, internal IDs and unrelated field values.
-    text = target.strip().casefold().rstrip("。.!！")
-    suffix = _ROLE.search(text)
-    roles = ROLE_WORDS[suffix[1] or _ZH_ROLE[suffix[2]]] if suffix else None
-    label = _PREFIX.sub("", text[: suffix.start()] if suffix else text).strip(" “”「」‘’\"'")
-    if label and threshold <= 1:
-        exact = [
-            c
-            for c in candidates
-            if (not roles or c.get("role") in roles) and element_name(c).casefold() in (label, text)
-        ]
-        if exact:
-            top = max(exact, key=lambda c: (bool(c.get("layer")), c.get("role") != "AXStaticText", -c.get("y", 0)))
-            return (top, 1.0) if _usable(top) else None
-    if not text.isascii():
-        return None  # Never drop non-Latin words and match only a number or an English fragment.
-    toks = words(text)
-    ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
-    if suffix and label and ordinal is None:
-        return None  # A named "Save" button cannot become "Save As" by prefix.
-    for t in toks:
-        if t in ROLE_WORDS:
-            roles = (roles or set()) | ROLE_WORDS[t]
-    content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
-    scored = [(s, c) for s, c in scored if s > 0]
-    if not scored:
-        return None
-    best = max(s for s, _ in scored)
-    if best < threshold:
-        return None
-    if ordinal is None:
-        # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
-        return c, s
-    # Ordinals: among good matches, keep the most common role (rows of
-    # results rather than the heading that also says "results"), then count
-    # in reading order.
-    group = [(s, c) for s, c in scored if s >= best - 0.15]
-    counts = Counter(c.get("role", "") for _, c in group)
-    role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
-    )
-    i = -1 if ordinal == -1 else ordinal - 1
-    return (group[i], best) if i < len(group) else None
+    """For previews, prefer the first equally named control. Actions require a unique match."""
+    c, _ = _select(target, candidates, unique=False)
+    return (c, 1.0) if c and threshold <= 1 and _usable(c) else None
 
 
 class ProviderGrounder:
@@ -186,8 +209,6 @@ class ProviderGrounder:
         self.output_tokens = 0
 
     async def locate(self, target: str, frame: Frame) -> tuple[int, int] | None:
-        from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
-
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
         units = (
             f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)"
@@ -202,22 +223,27 @@ class ProviderGrounder:
             Message("system", "You are a GUI grounding model. Output one command line only."),
             Message("user", prompt),
         ]
-        text = ""
+        reply = StreamGuard()
         self.calls += 1
         async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
-            text += chunk
+            if len(chunk) > 256:
+                return None
+            reply.feed(chunk)
+            if reply.diverged or len(reply) > 256:
+                return None
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0
-        for line in text.splitlines():
-            if grid:
-                p = parse_line(line, width=GRID + 1, height=GRID + 1)
-                p = grid_to_frame(p, frame.width, frame.height) if isinstance(p, Command) else p
-            else:
-                p = parse_line(line, width=frame.width, height=frame.height)
-            if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
-                return int(p.args["x"]), int(p.args["y"])
-        return None
+        line = reply.text.strip()
+        if reply.missing or not re.fullmatch(r"click[ \t]+[0-9]+[ \t]+[0-9]+", line, re.I):
+            return None
+        w, h = (GRID + 1, GRID + 1) if grid else (frame.width, frame.height)
+        p = parse_line(line, width=w, height=h)
+        if not isinstance(p, Command):
+            return None
+        if grid:
+            p = grid_to_frame(p, frame.width, frame.height)
+        return p.args["x"], p.args["y"]
 
 
 AxQuery = Callable[[], Awaitable[list[dict] | None]]
@@ -241,7 +267,8 @@ class Resolver:
         self.elements = elements
         self.grounder = grounder
         self.ring = ring
-        self.chooser = chooser  # a Decider; None disables the choice tier
+        # The offline word matcher has no evidence beyond the AX names already checked.
+        self.chooser = None if isinstance(chooser, LocalDecider) else chooser
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -251,25 +278,26 @@ class Resolver:
         table = self.elements.latest if self.elements else None
         return self.ring.changes, frame.layout if frame else None, table.table if table else None
 
-    def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+    def _found(self, c: dict, rows: list[dict], t0: float, *, chosen=False) -> Found:
+        x, y = c["x"] + c["w"] // 2, c["y"] + c["h"] // 2
+        self.stats["ax_choice" if chosen else "ax"] += 1
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            x,
+            y,
             describe(c),
-            via,
+            "ax+choice" if chosen else "ax",
             (time.perf_counter() - t0) * 1000,
-            score,
+            0.8 if chosen else 1,
             c.get("role", ""),
+            _nearby(x, y, rows),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
-        from ..decide.base import Question
-
         usable = [c for c in cands if _usable(c)][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
-        usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
+        usable.sort(key=_reading_order)
         options = [f"{i + 1}. {describe(c)}" for i, c in enumerate(usable)]
         options.append("none of these")
         q = Question(
@@ -280,16 +308,21 @@ class Resolver:
         )
         try:
             async with asyncio.timeout(6):
-                answers = await self.chooser.decide([q])
+                answer = screen_answer(q, await self.chooser.decide([q]))
+            if answer.choice == options[-1]:
+                return None
+            scores = answer.probabilities
+            if scores is not None:
+                if set(scores) != set(options) or number(scores[answer.choice]) <= 0.5:
+                    return None
+                if any(number(v) >= scores[answer.choice] for k, v in scores.items() if k != answer.choice):
+                    return None
+            if answer.confidence is not None or scores is None:
+                if number(answer.confidence) <= 0.5:
+                    return None
+            return usable[options.index(answer.choice)]
         except Exception:
             return None
-        a = answers[0] if answers else None
-        if a is None or not a.choice or a.choice == "none of these":
-            return None
-        p = (a.probabilities or {}).get(a.choice, a.confidence if a.confidence is not None else 1.0)
-        if p is not None and p < 0.4:
-            return None
-        return usable[options.index(a.choice)] if a.choice in options else None
 
     async def _wait_for_retry(self, target: str, previous: ElementTable | None, changes: int, delay: float):
         """One wait for changed pixels or a matching AX push. Re-query for live coordinates."""
@@ -313,11 +346,16 @@ class Resolver:
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         generation = self.ring.generation
+        if not isinstance(target, str) or not target.strip() or len(target) > 512:
+            return None
         while self.ax_query is not None:
             # Both can arrive while the client is answering ax.query.
             scope = self.context()
             previous = self.elements.latest if self.elements is not None else None
-            cands = await self.ax_query()
+            try:
+                cands = await self.ax_query()
+            except ValueError:
+                return None  # A damaged reply could hide a duplicate or shift the requested row.
             if self.ring.blocked(generation):
                 return None
             if cands is None:  # client cannot answer AX queries
@@ -326,24 +364,27 @@ class Resolver:
                 if time.perf_counter() >= deadline:
                     return None
                 continue
-            m = match_ax(target, cands)
-            if m:
-                c, s = m
-                self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
+            c, explicit = _select(target, cands)
+            if c:
+                if _usable(c):
+                    return self._found(c, cands, t0)
+                self.stats["miss"] += 1
+                return None  # Do not wait for a disabled control to become actionable.
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, scope[0], min(AX_POLL_S, remaining))
             if self.ring.blocked(generation):
                 return None
+        if cands and explicit:
+            self.stats["miss"] += 1
+            return None
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if self.ring.blocked(generation) or scope != self.context():
                 return None
             if c is not None:
-                self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(c, cands, t0, chosen=True)
         frame = self.ring.visible()
         if self.grounder is not None and frame is not None:
             scope = self.context()
@@ -355,7 +396,13 @@ class Resolver:
             if pt and self.ring.current(frame) and scope == self.context():
                 self.stats["grounder"] += 1
                 return Found(
-                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                    pt[0],
+                    pt[1],
+                    target,
+                    f"grounder:{self.grounder.name}",
+                    (time.perf_counter() - t0) * 1000,
+                    0.7,
+                    nearby=_nearby(*pt, cands or ()),
                 )
         self.stats["miss"] += 1
         return None

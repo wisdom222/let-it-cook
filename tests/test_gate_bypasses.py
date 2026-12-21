@@ -198,6 +198,15 @@ def test_the_decider_sees_the_dialog_text():
         "发送",
         "提交",
         "登录",  # zh
+        "清倒废纸篓",
+        "移到废纸篓",
+        "移至垃圾桶",
+        "移入廢紙簍",
+        "清空回收站",
+        "Move to Bin",
+        "Empty the Bin",
+        "Discard Draft",
+        "Discard Changes",
         "削除",
         "送信",
         "ログイン",  # ja

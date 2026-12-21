@@ -26,6 +26,8 @@ from test_server import ack, client as screen_client, send, until
         ("打开 Safari", 'open "Safari"'),
         ("输入“谢谢你，Jev！”", 'type "谢谢你，Jev！"'),
         ("点击这里", "click 64 48"),
+        ("点按这里", "click 64 48"),
+        ("右鍵點按這裡", "click 64 48 right"),
         ("右键点击这里", "click 64 48 right"),
         ("双击这里。", "double 64 48"),
         ("Let it Cook, scroll down.", "scroll 64 48 0 360"),
@@ -176,7 +178,13 @@ def test_never_uses_incomplete_or_insecure_fields():
 
 @pytest.mark.parametrize(
     "request_text,title",
-    [("Click the search button.", "Search"), ("请点击搜索按钮。", "搜索"), ("請點擊搜尋按鈕。", "搜尋")],
+    [
+        ("Click the search button.", "Search"),
+        ("请点击搜索按钮。", "搜索"),
+        ("請點擊搜尋按鈕。", "搜尋"),
+        ("请点按搜索按钮。", "搜索"),
+        ("請點按搜尋按鈕。", "搜尋"),
+    ],
 )
 def test_exact_match_flows_through_gate_and_carries_table(monkeypatch, request_text, title):
     def no_planner(*args):
@@ -583,6 +591,8 @@ def test_spoken_corrections_break_repetition_without_starting_a_task(tmp_path, m
                 "Zoom in no zoom out",
                 "Refresh the page never mind",
                 "不要点击这里",
+                "请勿点按搜索按钮",
+                "請別點按這裡",
                 "先别打开日历",
                 "不要大开日历",
                 "请不要开启预览",

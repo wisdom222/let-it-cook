@@ -123,6 +123,38 @@ import Testing
         }
     }
 
+    @Test func liveQueriesKeepDisabledControlsInPlaceWithoutReadingDrafts() throws {
+        for role in AXNode.textRoles.union(["AXButton"]) {
+            for numbered in [true, false] {
+                var keys = [String]()
+                let item = try #require(ElementReader.Control({ requested in
+                    keys += requested
+                    var info = layout(role, x: -80)
+                    info[kAXTitleAttribute] = "Search" as NSString
+                    info[kAXValueAttribute] = "private draft" as NSString
+                    return info
+                }, mapping: map, readFieldValues: numbered))
+                let row = try #require(item.info(ancestor: "", dialog: "", layer: "popover"))
+                let include = numbered || role == "AXButton"
+                #expect(keys.contains(kAXValueAttribute) == include)
+                #expect(row.title == "Search" && row.enabled == false && row.layer == "popover")
+                #expect(row.value == (include ? "private draft" : nil))
+                let json = try JSONEncoder().encode(row)
+                #expect(String(decoding: json, as: UTF8.self).contains("private draft") == include)
+                #expect(row.x == 20 && row.y == 20)
+            }
+        }
+    }
+
+    @Test func liveFieldOrderDoesNotDependOnWhetherTheFieldHasText() throws {
+        for role in AXNode.textRoles {
+            let item = try #require(ElementReader.Control({ _ in layout(role) }, mapping: map, readFieldValues: false))
+            #expect(item.info(ancestor: "", dialog: "", layer: nil) == nil)
+            let row = try #require(item.info(ancestor: "", dialog: "", layer: nil, includeUnnamedFields: true))
+            #expect(row.value == nil && row.enabled == false && row.inexact == true)
+        }
+    }
+
     @Test func sharingIndicatorRequiresTheNonmodalTitleBarPanel() {
         let window = CGRect(x: -840, y: 30, width: 420, height: 368)
         let panel = CGRect(x: -830, y: 34, width: 66, height: 20)

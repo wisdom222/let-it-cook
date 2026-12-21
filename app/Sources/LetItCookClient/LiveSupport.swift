@@ -46,7 +46,8 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, rows, incomplete) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) { _, info, _, _, _ in info }
+        let (name, rows, incomplete) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes,
+                                               readFieldValues: false) { _, info, _, _, _ in info }
         return (name, incomplete ? [] : rows)
     }
 
@@ -59,7 +60,7 @@ public enum AXSearch {
     }
 
     /// Build either wire rows or actionable entries directly from the same AX read.
-    static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+    static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, readFieldValues: Bool = true,
                              row: (AXNode, AXElementInfo, ElementReader.Control, CGRect, AXNode?) -> Row) -> (String?, [Row], Bool) {
         guard let a, let m = mapping else { return (nil, [], false) }
         let pid = a.processIdentifier, root = AXNode.application(pid: pid)
@@ -88,31 +89,21 @@ public enum AXSearch {
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
-            guard let control = ElementReader.Control(n.read, mapping: m, incomplete: { incomplete = true }) else { continue }
+            guard let control = ElementReader.Control(n.read, mapping: m, readFieldValues: readFieldValues,
+                                                       incomplete: { incomplete = true }) else { continue }
             let role = control.role, subrole = control.subrole
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
             let title = control.title, label = control.label
-            if let box = control.box, let f = control.frame {
-                let id = control.id, placeholder = control.placeholder
-                let help = control.help, value = control.value
+            if let f = control.frame, let info = control.info(ancestor: ancestor, dialog: dialog, layer: layer,
+                                                              includeUnnamedFields: !readFieldValues) {
                 if role == "AXButton", title == "WindowSharingSessionButton", layer == "dialog",
-                   id.isEmpty, label.isEmpty, help.isEmpty, value.isEmpty, control.children.isEmpty,
+                   info.id == nil, label.isEmpty, info.help == nil, info.value == nil, control.children.isEmpty,
                    let panel = n.parent, panel.role == "AXWindow", panel.subrole == "AXDialog", panel.children.count == 1,
                    windows.contains(where: { w in
                        guard w.subrole == "AXStandardWindow", let frame = w.frame else { return false }
                        return sharingIndicator(f, panel: panel.frame, modal: panel.attr(kAXModalAttribute) as? Bool, over: frame)
                    }) { continue }
-                let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
-                if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
-                    let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
-                    let info = AXElementInfo(role: control.reportedRole, title: title.nilIfEmpty,
-                                             label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
-                                             id: id.nilIfEmpty, value: value.nilIfEmpty,
-                                             x: box.x, y: box.y, w: box.w, h: box.h,
-                                             help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                             dialog: dialog.nilIfEmpty, layer: layer, inexact: control.inexact ? true : nil)
-                    out.append(row(n, info, control, f, window))
-                }
+                out.append(row(n, info, control, f, window))
             }
             if !control.children.isEmpty {
                 let own = title.isEmpty ? label : title
