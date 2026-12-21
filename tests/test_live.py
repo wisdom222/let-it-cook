@@ -457,7 +457,9 @@ def test_live_uses_system_socks_proxy(backend, monkeypatch):
 
 
 @pytest.mark.parametrize("site", ["gemini-live", "openai-live", "openai-realtime-planner"])
-@pytest.mark.parametrize("base_url", ["https://127.0.0.1:9/v1", "https://localhost:9/v1", "https://[::1]:9/v1"])
+@pytest.mark.parametrize(
+    "base_url", ["https://127.0.0.1:9/v1", "https://localhost:9/v1", "https://[::1]:9/v1", "http://127.0.0.1:9/v1"]
+)
 def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypatch):
     # With SOCKS_PROXY set and no NO_PROXY, a local server's key and frames
     # must not be handed to the proxy (the httpx clients and dexter skip it too).
@@ -484,6 +486,104 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
 
     asyncio.run(run())
     proxied.assert_not_awaited()
+
+
+@pytest.mark.parametrize("gemini", [False, True])
+@pytest.mark.parametrize("phase", ["dial", "setup", "fail", "queued", "reply", "frame", "event"])
+def test_realtime_stop_discards_pending_sends(monkeypatch, gemini, phase):
+    from letitcook.providers.base import ProviderError
+    from letitcook.providers.gemini_live import GeminiLiveProvider
+
+    ready, resume = asyncio.Event(), asyncio.Event()
+    client = GeminiLiveProvider(api_key="k").open_session() if gemini else OpenAIRealtimeBackend(api_key="k")
+    first, second = AsyncMock(), AsyncMock()
+    old, new = first.__aenter__.return_value, second.__aenter__.return_value
+    new.recv.return_value = '{"setupComplete":{}}'
+    monkeypatch.setattr("letitcook.providers._ws.client.connect", Mock(side_effect=[first, second]))
+
+    async def pause():
+        ready.set()
+        await resume.wait()
+
+    async def enter(*_):
+        if phase == "dial":
+            await pause()
+        return old
+
+    async def send(raw):
+        if phase == "fail":
+            raise OSError("connection lost")
+        if old.send.await_count == 1:
+            if phase == "setup" and not gemini:
+                await pause()
+        elif phase in {"reply", "frame"}:
+            await pause()
+
+    async def packet():
+        if gemini and phase != "setup" and old.recv.await_count == 1:
+            return '{"setupComplete":{}}'
+        await pause()
+        if gemini:
+            return '{"setupComplete":{},"sessionResumptionUpdate":{"newHandle":"old","resumable":true}}'
+        return '{"type":"response.output_text.delta","delta":"prior reply"}'
+
+    first.__aenter__.side_effect = enter
+    old.send.side_effect = send
+    old.recv.side_effect = packet
+
+    def start():
+        return client.connect() if gemini else client.connect("sys", [])
+
+    async def run():
+        if phase == "fail":
+            with pytest.raises(OSError):
+                await start()
+            assert client._ws is None
+            first.__aexit__.assert_awaited_once()
+        else:
+            lock = client._send_lock if gemini else client._lock
+            if phase in {"dial", "setup"}:
+                pending = start()
+            else:
+                await start()
+                if phase == "queued":
+                    await lock.acquire()
+                if phase == "event":
+                    pending = client.recv_message() if gemini else anext(client.events(), None)
+                elif phase == "frame":
+                    pending = client.send_frame(Frame(b"old", 3, 4, 0))
+                else:
+                    pending = client.send_text("hello")
+            prior = asyncio.create_task(pending)
+            if phase == "queued":
+                await asyncio.sleep(0)
+                assert not prior.done()
+            else:
+                await ready.wait()
+            await client.close()
+            await start()
+            resume.set()
+            if phase == "queued":
+                lock.release()
+            if phase == "event" and not gemini:
+                assert await prior is None
+            else:
+                with pytest.raises(ProviderError, match="closed|not connected"):
+                    await prior
+            if gemini:
+                assert client.state.resumption_handle is None and client.state.frames_sent == 0
+            else:
+                assert not client._images
+            new.send.assert_awaited_once()
+            await client.send_text("new request")
+            assert new.send.await_count == (2 if gemini else 3)
+            await client.close()
+            second.__aexit__.assert_awaited_once()
+        await client.close()
+        first.__aexit__.assert_awaited_once()
+        assert old.send.await_count == {"dial": 0, "reply": 2, "frame": 2}.get(phase, 1)
+
+    asyncio.run(asyncio.wait_for(run(), 2))
 
 
 def test_openai_session_update_has_tools_and_vad():
@@ -2670,16 +2770,18 @@ def test_barge_in_while_sending_a_receipt_never_restarts_that_response(kind):
 
 
 @pytest.mark.parametrize("mixed", ["interrupted", "activity", "correction"])
-def test_gemini_interruption_precedes_tools_and_partial_transcripts_in_the_same_message(mixed):
+@pytest.mark.parametrize("alternate", [False, True])
+def test_gemini_interruption_precedes_tools_and_partial_transcripts_in_the_same_message(mixed, alternate):
     async def run():
         b = GeminiLiveBackend(api_key="fixture")
         call = {"id": "stale", "name": "act", "args": {"lines": ["press return"]}}
-        msg = {"toolCall": {"functionCalls": [call]}, "serverContent": {}}
+        msg = {"toolCall": {"functionCalls": [call]}}
         if mixed == "activity":
-            msg["voiceActivity"] = {"type": "ACTIVITY_START"}
-        msg["serverContent"] = {
+            msg["voice_activity" if alternate else "voiceActivity"] = {"type": "ACTIVITY_START"}
+        text = "不要打开日历" if mixed == "correction" else "please"
+        msg["server_content" if alternate else "serverContent"] = {
             "interrupted": mixed == "interrupted",
-            "inputTranscription": {"text": "不要打开日历" if mixed == "correction" else "please", "finished": True},
+            "input_transcription" if alternate else "inputTranscription": {"text": text, "finished": True},
         }
         b.session = StubGeminiSession(
             [

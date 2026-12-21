@@ -7,8 +7,12 @@ httpx fails with "Event loop is closed" before sending anything.
 """
 
 import asyncio
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from letitcook.providers._http import _origin, aclose_all, client, post_json, sse_json
 
@@ -148,6 +152,60 @@ def test_loopback_forms_that_skip_the_proxy():
             await aclose_all()
 
     asyncio.run(check())
+
+
+def test_realtime_reuses_only_tls_configuration(monkeypatch):
+    from letitcook.providers import _ws
+
+    started, release = threading.Event(), threading.Event()
+    loop_thread, factory = threading.get_ident(), ssl.create_default_context
+
+    def load(**options):
+        assert threading.get_ident() != loop_thread
+        started.set()
+        assert release.wait(2)
+        return factory(**options)
+
+    sockets = [AsyncMock() for _ in range(3)]
+    dial = Mock(side_effect=sockets)
+    monkeypatch.setattr(_ws.client, "connect", dial)
+    monkeypatch.setattr(ssl, "create_default_context", Mock(side_effect=load))
+    monkeypatch.setattr(_ws, "_context", None)
+    monkeypatch.delenv("LET_IT_COOK_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+
+    async def run(url, **headers):
+        async with _ws.connect(url, additional_headers=headers) as socket:
+            return socket
+
+    async def cold_start():
+        stopped = asyncio.create_task(run("wss://stopped.invalid"))
+        try:
+            assert await asyncio.to_thread(started.wait, 1)
+            active = asyncio.create_task(run("wss://a.invalid", Authorization="Bearer one"))
+            await asyncio.sleep(0)
+            stopped.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await stopped
+        finally:
+            release.set()
+        return await active
+
+    one = asyncio.run(cold_start())
+    two = asyncio.run(run("wss://b.invalid", **{"x-goog-api-key": "two"}))
+    assert one is not two
+    asyncio.run(run("ws://127.0.0.1:9/v1"))
+    with pytest.raises(ValueError, match="cleartext"):
+        asyncio.run(run("ws://example.invalid/v1"))
+    with pytest.raises(ValueError, match="credentials"):
+        asyncio.run(run("wss://name@localhost:9/v1"))
+    ssl.create_default_context.assert_called_once()
+    a, b, c = (call.kwargs for call in dial.call_args_list)
+    assert a["ssl"] is b["ssl"] and a["ssl"].check_hostname and a["ssl"].verify_mode == ssl.CERT_REQUIRED
+    assert a["additional_headers"] == {"Authorization": "Bearer one"}
+    assert b["additional_headers"] == {"x-goog-api-key": "two"}
+    assert c["ssl"] is c["proxy"] is None
+    for cm in sockets:
+        cm.__aexit__.assert_awaited_once()
 
 
 def test_finished_streams_reuse_the_socket_but_not_server_cookies():

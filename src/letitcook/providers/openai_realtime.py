@@ -3,19 +3,46 @@
 import asyncio
 import base64
 import json
-import ssl
 from urllib.parse import urlencode
 
-import certifi
-from websockets.asyncio.client import connect
-
-from ..config import ws_proxy
+from ._ws import connect
 from .base import ProviderError, StreamTiming, require_key
 from .openai_responses import function_tools, image_part
 
+PCM_RATE = 24_000
+
 
 def realtime_url(base_url: str, model: str) -> str:
-    return base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": model})
+    if base_url.startswith(("https://", "http://")):
+        base_url = "ws" + base_url[4:]
+    return base_url + "/realtime?" + urlencode({"model": model})
+
+
+def message(text=None, *, role="user", frame=None, **fields):
+    content = []
+    if text is not None:
+        content.append({"type": "output_text" if role == "assistant" else "input_text", "text": text})
+    if frame is not None:
+        content.append(image_part(frame))
+    item = {"type": "message", "role": role, "content": content, **fields}
+    return {"type": "conversation.item.create", "item": item}
+
+
+def audio_input(chunk):
+    return {"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode("ascii")}
+
+
+def session_update(*, turn_detection=None, speak=False, transcribe=None, **fields):
+    audio = {"format": {"type": "audio/pcm", "rate": PCM_RATE}, "turn_detection": turn_detection}
+    if transcribe:
+        audio["transcription"] = {"model": transcribe}
+    session = {
+        "type": "realtime",
+        "output_modalities": ["audio" if speak else "text"],
+        "audio": {"input": audio},
+        **fields,
+    }
+    return {"type": "session.update", "session": session}
 
 
 class OpenAIRealtime:
@@ -39,67 +66,33 @@ class OpenAIRealtime:
         self.timing = StreamTiming()
         key = require_key("openai", self.api_key)
         url = realtime_url(self.base_url, self.model)
-        async with connect(
-            url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
-            additional_headers={"Authorization": f"Bearer {key}"},
-            proxy=ws_proxy(url),
-        ) as ws:
+        async with connect(url, additional_headers={"Authorization": f"Bearer {key}"}) as ws:
             self.timing.mark_headers()
 
-            async def send(kind, **fields):
-                await ws.send(json.dumps({"type": kind, **fields}))
+            async def send(payload):
+                await ws.send(json.dumps(payload))
 
-            session = {
-                "type": "realtime",
-                "output_modalities": ["text"],
-                "max_output_tokens": max_tokens,
-                "audio": {
-                    "input": {
-                        "turn_detection": None,
-                        "format": {"type": "audio/pcm", "rate": 24000},
-                    }
-                },
-            }
+            session = {"max_output_tokens": max_tokens}
             if tools:
                 session["tools"] = function_tools(tools)
             instructions = [m.content for m in messages if m.role in ("system", "developer")]
             if instructions:
                 session["instructions"] = "\n".join(instructions)
-            await send("session.update", session=session)
-            for message in messages:
-                if message.role in ("system", "developer"):
-                    continue
-                kind = "output_text" if message.role == "assistant" else "input_text"
-                await send(
-                    "conversation.item.create",
-                    item={
-                        "type": "message",
-                        "role": message.role,
-                        "content": [{"type": kind, "text": message.content}],
-                    },
-                )
+            await send(session_update(**session))
+            for m in messages:
+                if m.role not in ("system", "developer"):
+                    await send(message(m.content, role=m.role))
             for frame in images:
-                await send(
-                    "conversation.item.create",
-                    item={
-                        "type": "message",
-                        "role": "user",
-                        "content": [image_part(frame)],
-                    },
-                )
-            size = 0
+                await send(message(frame=frame))
+            appended = False
             if audio is not None:
                 async for chunk in audio:
                     if chunk:
-                        size += len(chunk)
-                        await send(
-                            "input_audio_buffer.append",
-                            audio=base64.b64encode(chunk).decode("ascii"),
-                        )
-            if size:
-                await send("input_audio_buffer.commit")
-            await send("response.create")
+                        await send(audio_input(chunk))
+                        appended = True
+            if appended:
+                await send({"type": "input_audio_buffer.commit"})
+            await send({"type": "response.create"})
             while True:
                 # asyncio.timeout around the read only (never the yield), not
                 # wait_for: on Python 3.11 wait_for drops a cancel that lands

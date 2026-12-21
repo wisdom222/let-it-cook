@@ -504,6 +504,20 @@ A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 cons
 
 This isolates Python HTTP handling and local connection setup. It excludes TLS, inference, internet latency and screen capture. [The loopback regression](../tests/test_http_client_loops.py) checks connection reuse and blocks server cookies between calls. Once a terminal event is received the stream reader allows at most four trailing lines and a 20 ms timeout to recover a reusable connection. The first text chunk is still delivered immediately. A provider can close a socket or prevent reuse.
 
+### Realtime connections on the Mac
+
+We ran a TLS WebSocket server on loopback with a temporary certificate for its IP. Each run opened four warm-up connections, then 400 sequential and 12 concurrent connections. Four adapters took turns (OpenAI Live and Realtime planning, Gemini Live and Qwen Live). Each session had its own test key, text, PCM and image bytes. The timer covers connection setup through close, including the local server replies. A second timer measured when an already queued event loop callback could run.
+
+| Service | Warm median ms | Warm p95 ms | Median callback delay ms | Certificate loads per process |
+|---|---:|---:|---:|---:|
+| [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) | 3.19–3.23 | 4.00–4.32 | 2.01–2.04 | 420 |
+| [Let it Cook b4d94f1](https://github.com/wisdom222/let-it-cook/commit/b4d94f1) | 3.11–3.15 | 3.83–3.96 | 1.99–2.01 | 420 |
+| [Shared trust store](../src/letitcook/providers/_ws.py) | 1.01–1.06 | 1.21–1.28 | 0.072–0.078 | 1 |
+
+Ranges cover two runs in opposite order. All 416 valid connections per run closed with the same decoded messages across versions. Each run also rejected four hostname mismatches. The first connection took 4.8 ms with the shared trust store, compared with 4.2–4.7 ms before. Moving that work off the event loop helps responsiveness even when initial setup takes longer. The measurements exclude internet latency, model inference and speech recognition.
+
+In a separate cold start with 24 simulated connections and an immediate stop for every second one, the revised client started 12 dials and completed 12 setups. Both earlier clients started all 24 dials and completed 12 setups. [Connection tests](../tests/test_http_client_loops.py) cover independent headers and cancellation. [Live tests](../tests/test_live.py) stop and restart during setup, queued sends and receipt of late events.
+
 ### Gemini Live handoff
 
 A simulated WebSocket took 4 ms to open and 3 ms to acknowledge setup. Thirty rotations after one warm-up measured the interval from acknowledgement to sending audio waiting for the new connection. A 100 ms polling loop took 93.2 ms at p50 and 93.6 ms at p95. An event fired on setup completion reduced this to 0.052 ms and 0.112 ms. This isolates local scheduling. Network delay, inference and speech recognition were excluded. Separate tests stop the session during teardown or setup and verify that waiting audio is discarded. The live capture path skips frames received during rotation.

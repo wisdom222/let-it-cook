@@ -14,18 +14,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
-import certifi
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
 from ..redact import redact_provider_text
+from ._ws import LiveSocket, connect
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, require_key
 from .gemini import _conversation
 
@@ -60,6 +57,28 @@ def _decode_ws_message(raw: str | bytes | bytearray, key: str) -> dict[str, Any]
         detail = str(status) if isinstance(status, (str, int)) else "unknown"
         data["error"] = {"status": redact_provider_text(detail, (key,))[:80]}
     return data
+
+
+def output_parts(content):
+    """One ordered stream of public audio and text, shared by Live and single turns."""
+    turn = content.get("modelTurn") or content.get("model_turn")
+    if isinstance(turn, dict):
+        for part in turn.get("parts") or ():
+            if not isinstance(part, dict) or part.get("thought"):
+                continue
+            inline = part.get("inlineData") or part.get("inline_data")
+            if isinstance(inline, dict) and isinstance(data := inline.get("data"), str) and data:
+                yield "audio", data
+            if isinstance(text := part.get("text"), str) and text:
+                yield "text", text
+    out = content.get("outputTranscription") or content.get("output_transcription")
+    if isinstance(out, dict) and isinstance(text := out.get("text"), str) and text:
+        yield "text", text
+
+
+def turn_complete(content):
+    status = content.get("interactionStatus") or content.get("interaction_status")
+    return (content.get("turnComplete") or content.get("turn_complete")) and status != "IN_PROGRESS"
 
 
 @dataclass
@@ -104,10 +123,7 @@ def build_setup_message(
     resumption_handle: str | None = None,
 ) -> dict[str, Any]:
     """Construct the initial `BidiGenerateContentSetup` client message."""
-    model_resource = model if model.startswith("models/") else f"models/{model}"
-    gen_cfg: dict[str, Any] = {
-        "responseModalities": list(cfg.response_modalities),
-    }
+    gen_cfg: dict[str, Any] = {"responseModalities": list(cfg.response_modalities)}
     if max_tokens is not None and max_tokens > 0:
         gen_cfg["maxOutputTokens"] = max_tokens
     if cfg.media_resolution:
@@ -115,28 +131,21 @@ def build_setup_message(
     if cfg.thinking_level:
         gen_cfg["thinkingConfig"] = {"thinkingLevel": cfg.thinking_level}
 
-    setup: dict[str, Any] = {
-        "model": model_resource,
-        "generationConfig": gen_cfg,
-    }
+    setup = {"model": "models/" + model.removeprefix("models/"), "generationConfig": gen_cfg}
     if system_instruction:
         setup["systemInstruction"] = {"parts": [{"text": system_instruction}]}
     if tools:
         # Deeper thinking on gemini-4-live (LOW/MEDIUM/HIGH) requires NON_BLOCKING declarations.
-        non_blocking = bool(cfg.thinking_level and cfg.thinking_level.strip().upper() in {"LOW", "MEDIUM", "HIGH"})
-        setup["tools"] = [
-            {
-                "functionDeclarations": [
-                    {
-                        "name": t.name,
-                        "description": t.description,
-                        **({"parameters": t.parameters} if t.parameters else {}),
-                        **({"behavior": "NON_BLOCKING"} if non_blocking else {}),
-                    }
-                    for t in tools
-                ]
-            }
-        ]
+        non_blocking = (cfg.thinking_level or "").strip().upper() in {"LOW", "MEDIUM", "HIGH"}
+        declarations = []
+        for tool in tools:
+            item = {"name": tool.name, "description": tool.description}
+            if tool.parameters:
+                item["parameters"] = tool.parameters
+            if non_blocking:
+                item["behavior"] = "NON_BLOCKING"
+            declarations.append(item)
+        setup["tools"] = [{"functionDeclarations": declarations}]
     if cfg.output_audio_transcription:
         setup["outputAudioTranscription"] = {}
     if cfg.input_audio_transcription:
@@ -167,10 +176,7 @@ def build_setup_message(
         setup["contextWindowCompression"] = comp
 
     if cfg.enable_session_resumption:
-        resumption: dict[str, Any] = {}
-        if resumption_handle:
-            resumption["handle"] = resumption_handle
-        setup["sessionResumption"] = resumption
+        setup["sessionResumption"] = {"handle": resumption_handle} if resumption_handle else {}
 
     if cfg.proactive_video:
         setup["proactivity"] = {"proactiveAudio": True, "proactiveVideo": True}
@@ -203,7 +209,7 @@ class LiveSessionState:
         return self.resumption_handle
 
 
-class GeminiLiveSession:
+class GeminiLiveSession(LiveSocket):
     """Managed persistent Gemini Live WebSocket session with 1 fps cap,
     barge-in cancel, context compression, and automatic session resumption.
     """
@@ -237,14 +243,12 @@ class GeminiLiveSession:
         self.on_interrupt = on_interrupt
         self._clock = clock
 
-        self._ws_cm: Any = None
-        self._ws: Any = None
         self._send_lock = asyncio.Lock()
         self._ready = asyncio.Event()
         self._last_frame_at: float | None = None
         self.cancelled = False
         self._reading: asyncio.Timeout | None = None
-        self._closed = False
+        self._stops = 0  # A normal socket rotation keeps queued audio. A user stop drops it.
         self.last_send_at: float | None = None
 
     async def __aenter__(self) -> GeminiLiveSession:
@@ -256,21 +260,10 @@ class GeminiLiveSession:
 
     async def connect(self, timing: StreamTiming | None = None) -> None:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
-        self._closed = False
-        self._ready.clear()
-        url = build_ws_url(self.base_url)
-        ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
-        cm = connect(
-            url,
-            ssl=ssl_ctx,
-            additional_headers={"x-goog-api-key": self._key},
-            proxy=ws_proxy(url),
-        )
-        try:
-            ws = await cm.__aenter__()
-            self._ws_cm = cm
-            if self._closed:
-                raise ProviderError("Gemini Live session was closed")
+        cm = connect(build_ws_url(self.base_url), additional_headers={"x-goog-api-key": self._key})
+        async with self._setup(cm) as ws:
+            self._ready.clear()
+            stops = self._stops
             if self.cancelled:
                 return
             if timing is not None:
@@ -284,20 +277,13 @@ class GeminiLiveSession:
                 max_tokens=self.max_tokens,
                 resumption_handle=self.state.valid_handle(self._clock()),
             )
-            # Publish the socket to audio, frame and tool senders only after setup.
             await ws.send(json.dumps(setup_msg))
+            self._check_session(stops)
             self.last_send_at = self._clock()
             await self._await_setup_complete(ws)
-            if self.cancelled:
-                return
-            if self._closed:
-                raise ProviderError("Gemini Live session was closed")
+        if not self.cancelled:
             self._ws = ws
             self._ready.set()
-        except BaseException:
-            # A socket that never finished setup is closed, not left in self._ws.
-            await self.close()
-            raise
 
     def _ws_closed_error(self, exc: ConnectionClosed) -> ProviderError:
         close = exc.rcvd or exc.sent
@@ -306,23 +292,41 @@ class GeminiLiveSession:
         detail = f"code={code}, reason={reason}" if reason else f"code={code}"
         return ProviderError(f"Gemini Live WebSocket closed ({detail})")
 
+    def _check_session(self, stops):
+        if self._stops != stops:
+            raise ProviderError("Gemini Live session was closed")
+
+    async def _packet(self, ws):
+        stops = self._stops
+        try:
+            raw = await ws.recv()
+        except ConnectionClosed:
+            self._check_session(stops)  # A late disconnect cannot rotate a new session.
+            raise
+        self._check_session(stops)
+        msg = _decode_ws_message(raw, self._key)
+        if not self.cancelled and "error" not in msg:
+            self._handle_control_fields(msg)
+        return msg
+
     async def _read(self, ws, timeout: float, phase: str) -> dict | None:
         """One cancellable read. No detached socket or event tasks per packet."""
+        reading = asyncio.timeout(timeout)
         try:
-            async with asyncio.timeout(timeout) as self._reading:
-                raw = await ws.recv()
+            async with reading:
+                self._reading = reading
+                msg = await self._packet(ws)
         except TimeoutError as exc:
             if self.cancelled:
                 return None
             raise ProviderError(f"Gemini Live {phase} timed out") from exc
         finally:
-            self._reading = None
+            if self._reading is reading:
+                self._reading = None
         if self.cancelled:
             return None
-        msg = _decode_ws_message(raw, self._key)
         if "error" in msg:
             raise ProviderError(f"Gemini Live {phase} error: {msg['error']['status']}")
-        self._handle_control_fields(msg)
         return msg
 
     async def _await_setup_complete(self, ws) -> None:
@@ -339,19 +343,10 @@ class GeminiLiveSession:
                 return
 
     async def close(self) -> None:
-        self._closed = True
+        self._stops += 1
+        self._last_frame_at = None
         self._ready.set()  # wake any senders so they fail immediately
-        await self._disconnect()
-
-    async def _disconnect(self) -> None:
-        cm = self._ws_cm
-        self._ws_cm = None
-        self._ws = None
-        if cm is not None:
-            try:
-                await cm.__aexit__(None, None, None)
-            except Exception:
-                pass
+        await super().close()
 
     async def reconnect(self, timing: StreamTiming | None = None) -> bool:
         """Reconnect using the latest valid session resumption handle."""
@@ -364,19 +359,24 @@ class GeminiLiveSession:
         return await self._resume(timing)
 
     async def _resume(self, timing: StreamTiming | None) -> bool:
+        if self._ws is None:
+            return False
+        stops = self._stops
         self._ready.clear()
         try:
-            await self._disconnect()
-            if self._closed:
+            await super().close()
+            if self._stops != stops:
                 return False
             self.state.reconnect_count += 1
             self.state.go_away_received = False
             await self.connect(timing=timing)
             return True
         finally:
-            self._ready.set()
+            if self._stops == stops:
+                self._ready.set()
 
     async def _send_json(self, payload: dict[str, Any], *, interrupt: bool = False) -> bool:
+        stops = self._stops
         if not self._ready.is_set():
             try:
                 async with asyncio.timeout(5):
@@ -384,11 +384,13 @@ class GeminiLiveSession:
             except TimeoutError as exc:
                 raise ProviderError("Gemini Live WebSocket is not connected") from exc
         async with self._send_lock:
+            self._check_session(stops)
             if self.cancelled and not interrupt:
                 return False
-            if self._ws is None or self._closed:
+            if self._ws is None:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             await self._ws.send(json.dumps(payload))
+            self._check_session(stops)
         self.last_send_at = self._clock()
         return True
 
@@ -411,14 +413,11 @@ class GeminiLiveSession:
             if ws is None:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             try:
-                raw = await ws.recv()
+                return await self._packet(ws)
             except ConnectionClosed as exc:
-                if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
+                if self.state.valid_handle(self._clock()) and await self._rotate():
                     continue
                 raise self._ws_closed_error(exc) from exc
-            msg = _decode_ws_message(raw, self._key)
-            self._handle_control_fields(msg)
-            return msg
 
     async def _rotate(self) -> bool:
         """Open a new socket with the resumption handle (no reconnect budget)."""
@@ -448,18 +447,16 @@ class GeminiLiveSession:
         """
         if self.cancelled or (not wait and not self._ready.is_set()):
             return False  # a live capture can go stale while the socket rotates
-        min_interval = self.config.clamped_min_frame_interval()
-        now = self._clock()
         if self._last_frame_at is not None:
-            elapsed = now - self._last_frame_at
-            if elapsed < min_interval:
+            delay = self.config.clamped_min_frame_interval() - (self._clock() - self._last_frame_at)
+            if delay > 0:
                 if not wait:
                     self.state.frames_dropped_rate_limit += 1
                     return False
-                await asyncio.sleep(min_interval - elapsed)
-                now = self._clock()
-
-        self._last_frame_at = now
+                stops = self._stops
+                await asyncio.sleep(delay)
+                self._check_session(stops)
+        self._last_frame_at = self._clock()
         if not await self._send_json({"realtimeInput": {"video": {"mimeType": frame.mime, "data": frame.b64()}}}):
             return False
         self.state.frames_sent += 1
@@ -490,7 +487,7 @@ class GeminiLiveSession:
             self._reading.reschedule(0)
         if self.on_interrupt is not None:
             self.on_interrupt()
-        if self._ws is not None and not self._closed:
+        if self._ws is not None:
             try:
                 message = (
                     {"realtimeInput": {"activityStart": {}}}
@@ -569,35 +566,17 @@ class GeminiLiveSession:
                 # Generation was cancelled by barge-in; stop yielding the interrupted turn.
                 return
 
-            model_turn = server_content.get("modelTurn") or server_content.get("model_turn")
-            if isinstance(model_turn, Mapping):
-                for part in model_turn.get("parts", ()):
-                    if self.cancelled:
-                        return
-                    if not isinstance(part, Mapping) or part.get("thought"):
-                        continue
-                    inline = part.get("inlineData") or part.get("inline_data")
-                    if isinstance(inline, Mapping) and self.on_audio is not None:
-                        b64 = inline.get("data")
-                        if isinstance(b64, str) and b64:
-                            self.on_audio(base64.b64decode(b64))
-                    text = part.get("text")
-                    if isinstance(text, str) and text:
-                        if timing is not None:
-                            timing.mark_token()
-                        yield text
-
-            out_tx = server_content.get("outputTranscription") or server_content.get("output_transcription")
-            if not self.cancelled and isinstance(out_tx, Mapping):
-                tx_text = out_tx.get("text")
-                if isinstance(tx_text, str) and tx_text:
+            for kind, data in output_parts(server_content):
+                if self.cancelled:
+                    return
+                if kind == "text":
                     if timing is not None:
                         timing.mark_token()
-                    yield tx_text
+                    yield data
+                elif self.on_audio is not None:
+                    self.on_audio(base64.b64decode(data))
 
-            turn_complete = bool(server_content.get("turnComplete") or server_content.get("turn_complete"))
-            interaction_status = server_content.get("interactionStatus") or server_content.get("interaction_status")
-            if turn_complete and interaction_status != "IN_PROGRESS":
+            if turn_complete(server_content):
                 if timing is not None:
                     timing.mark_done()
                 return

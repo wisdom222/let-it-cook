@@ -12,18 +12,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 from collections import deque
 from typing import Any, AsyncIterator, Sequence
 
-import certifi
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
+from ..providers._ws import LiveSocket, connect
 from ..providers.base import ProviderError
-from ..providers.openai_realtime import realtime_url
-from ..providers.openai_responses import function_tools, image_part
+from ..providers.openai_realtime import PCM_RATE, audio_input, message, realtime_url, session_update
+from ..providers.openai_responses import function_tools
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage, resample_pcm16
 
@@ -45,9 +42,9 @@ def usage_from(u: dict[str, Any]) -> Usage:
     return out
 
 
-class OpenAIRealtimeBackend:
+class OpenAIRealtimeBackend(LiveSocket):
     max_fps = 0.5  # every image is a separate item billed on each reply
-    audio_rate = 24_000
+    audio_rate = PCM_RATE
     prefers_crops = True
     keep_images = 2
     vendor = "openai"
@@ -72,8 +69,6 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
-        self._ws = None
-        self._cm = None
         self._lock = asyncio.Lock()
         self._images: list[str] = []
         self._crops_since_full = 0
@@ -83,55 +78,45 @@ class OpenAIRealtimeBackend:
         self._interruptions = 0
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
-        audio_in: dict[str, Any] = {
-            "format": {"type": "audio/pcm", "rate": self.audio_rate},
-            "turn_detection": {
+        return session_update(
+            instructions=system,
+            speak=self.speak,
+            transcribe=self.transcribe,
+            tools=function_tools(tools),
+            tool_choice="auto",
+            turn_detection={
                 "type": "server_vad",
                 "silence_duration_ms": self.silence_ms,
                 "create_response": True,
                 "interrupt_response": True,
             },
-        }
-        if self.transcribe:
-            audio_in["transcription"] = {"model": self.transcribe}
-        session: dict[str, Any] = {
-            "type": "realtime",
-            "instructions": system,
-            "output_modalities": ["audio"] if self.speak else ["text"],
-            "audio": {"input": audio_in},
-            "tools": function_tools(tools),
-            "tool_choice": "auto",
-        }
-        return {"type": "session.update", "session": session}
+        )
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = realtime_url(self.base_url, self.model)
-        self._cm = connect(
-            url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
-            additional_headers={"Authorization": f"Bearer {self._key}"},
-            max_size=16 << 20,
-            proxy=ws_proxy(url),
-        )
-        self._ws = await self._cm.__aenter__()
-        await self._send(self.session_update(system, tools))
+        cm = connect(url, additional_headers={"Authorization": f"Bearer {self._key}"}, max_size=16 << 20)
+        async with self._setup(cm) as ws:
+            await ws.send(json.dumps(self.session_update(system, tools)))
+        self._ws = ws
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
 
     async def _send(self, payload: dict, *, respond=False) -> None:
         ws, turn = self._ws, self._interruptions
-        if ws is None:
-            raise ProviderError("Realtime WebSocket is not connected")
         async with self._lock:
+            if ws is None or self._ws is not ws:
+                raise ProviderError("Realtime WebSocket is not connected")
             await ws.send(json.dumps(payload))
+            if self._ws is not ws:
+                raise ProviderError("Realtime session was closed")
             # A barge-in while waiting to send must not restart the old reply.
             if respond and turn == self._interruptions:
                 await ws.send('{"type":"response.create"}')
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
-        await self._send({"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode()})
+        await self._send(audio_input(chunk))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         crop = "crop" in frame.meta
@@ -139,15 +124,7 @@ class OpenAIRealtimeBackend:
             return False
         self._seq += 1
         item_id = f"img_{self._seq:06d}"
-        content = [image_part(frame)]
-        if note:
-            content.insert(0, {"type": "input_text", "text": note})
-        await self._send(
-            {
-                "type": "conversation.item.create",
-                "item": {"id": item_id, "type": "message", "role": "user", "content": content},
-            }
-        )
+        await self._send(message(note or None, frame=frame, id=item_id))
         # Crops are relative to the previous update. Keep the whole chain
         # from its full screen, then replace it with a fresh full screen.
         rebase = self._crops_since_full > 0 and not crop
@@ -162,13 +139,7 @@ class OpenAIRealtimeBackend:
         return True
 
     async def send_text(self, text: str) -> None:
-        await self._send(
-            {
-                "type": "conversation.item.create",
-                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
-            },
-            respond=True,
-        )
+        await self._send(message(text), respond=True)
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -182,13 +153,19 @@ class OpenAIRealtimeBackend:
     async def events(self) -> AsyncIterator[LiveEvent]:
         current = utterance = None
         closed = deque(maxlen=8)
-        while True:
+        ws = self._ws
+        while ws is not None and self._ws is ws:
             try:
-                ev = json.loads(await self._ws.recv())
+                raw = await ws.recv()
             except ConnectionClosed as exc:
+                if self._ws is not ws:
+                    return
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
                 return
+            if self._ws is not ws:
+                return
+            ev = json.loads(raw)
             if ev.get("response_id") in closed:
                 continue  # A late chunk cannot start a new reply.
             kind = ev.get("type", "")
@@ -242,14 +219,6 @@ class OpenAIRealtimeBackend:
             elif kind == "error":
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
-
-    async def close(self) -> None:
-        cm, self._cm, self._ws = self._cm, None, None
-        if cm is not None:
-            try:
-                await cm.__aexit__(None, None, None)
-            except Exception:
-                pass
 
 
 def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
