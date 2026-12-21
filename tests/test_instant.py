@@ -143,14 +143,14 @@ def test_nonstandard_letters_never_change_the_intended_action(text):
 )
 def test_switch_needs_an_explicit_app_and_activation_support(text, app):
     assert instant.match(text) is None
-    assert instant.match(text, activate=True) == instant.Intent("open", text=app)
+    assert instant.match(text, activate=True) == instant.Intent("switch", text=app)
 
 
 def test_all_mac_speech_fixtures_route_correctly_before_transcription():
     fixture = Path(__file__).parent / "fixtures/voice-bench/switches.json"
     for case in json.loads(fixture.read_text()).values():
         for text, app in case["requests"].items():
-            assert instant.match(text, activate=True) == instant.Intent("open", text=app)
+            assert instant.match(text, activate=True) == instant.Intent("switch", text=app)
         for text in case.get("distractors", []):
             assert instant.match(text, activate=True) is None
 
@@ -193,6 +193,95 @@ def test_switch_never_opens_a_guess_or_part_of_a_task(text):
 
 def test_switching_tabs_still_navigates_in_place():
     assert instant.match("switch to the next tab", activate=True) == instant.match("next tab")
+
+
+@pytest.mark.parametrize(
+    "text, apps",
+    [
+        ("Open Safari and Mail", ("Safari", "Mail")),
+        ("Open Chrome, Text Edit and Calendar, please.", ("Google Chrome", "TextEdit", "Calendar")),
+        ("Please open Notes, Reminders, and X Code!", ("Notes", "Reminders", "Xcode")),
+        ("请打开备忘录和日历。", ("Notes", "Calendar")),
+        ("打開訪達、備忘錄與 Safari", ("Finder", "Notes", "Safari")),
+        ("開啟系統設定、行事曆、郵件", ("System Settings", "Calendar", "Mail")),
+        ("打开计算器以及文本编辑", ("Calculator", "TextEdit")),
+    ],
+)
+def test_exact_mac_app_lists_keep_the_spoken_order(text, apps):
+    assert instant.plan(instant.match(text), 1, 1) == [f'open "{name}"' for name in apps]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open Safari and mail the report",
+        "Open Calendar and add 2 and 2",
+        "open Safari and Downloads",
+        "open Mail and Chrome and Google Chrome",
+        "open Notes and Notes",
+        "open Notes or Mail and Safari",
+        "open Safari and mail.com",
+        "open Safari and ~/Mail",
+        "open Mail, Notes",
+        "open Mail, and Safari",
+        "open Safari and not Mail",
+        "open Safari and Finder folder",
+        "open Safari and Mail instead of Notes",
+        "open Safari Mail",
+        "Open Google Chrome Mail",
+        "open text edit   system settings",
+        "please open chrome and5fox",
+        "open Notes andMail",
+        "Open Safari & Calendar",
+        "Open Text Edit end Calendar",
+        "Open Notes plus System Settings",
+        "Open Calendar Mail",
+        "Open ChromeCalendar",
+        "打开访达然后打开日历",
+        "打开备忘录、备忘录",
+        "打开备忘录还是日历",
+        "打开日历和邮件并发给他",
+        "打开照片和相片",
+        "打开计算机和信息",
+        "打开日历和",
+        "打开日历和邮件，算了",
+        "打开邮件，不是日历",
+    ],
+)
+def test_a_list_needs_distinct_known_apps_and_an_unambiguous_join(text):
+    assert instant.match(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't open Safari and Mail",
+        "打开备忘录和日历，不对",
+        "不要打开备忘录和日历",
+        "Open Notes and Mail, no wait",
+        "Do not open Mail and nodes",
+        "Open Finder in Safari no wait",
+        "不要打开备忘录汉日历",
+        "不要打开备忘录看日历",
+    ],
+)
+def test_negated_or_revised_spoken_app_list_pauses(text):
+    assert instant.needs_restatement(text)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Safari Technology Preview",
+        "Google Chrome Dev",
+        "Mail Assistant",
+        "Notes.app",
+        "Android Studio",
+        "Research & Development",
+    ],
+)
+def test_an_unknown_app_name_is_not_split_on_spaces(name):
+    assert instant.match("Open " + name) == instant.Intent("open", text=name)
 
 
 def test_every_key_survives_command_framing():
@@ -322,7 +411,7 @@ def test_padded_requests_match_or_fall_through_promptly():
         assert instant.match(f"open Notes{gap}and type hello") is None
         assert instant.match(f"switch to{gap}Safari?", activate=True) is None
         assert instant.match(f"切换到{gap}-", activate=True) is None
-        assert instant.match(f"Switch to Notes{gap}app", activate=True) == instant.Intent("open", text="Notes")
+        assert instant.match(f"Switch to Notes{gap}app", activate=True) == instant.Intent("switch", text="Notes")
         assert instant.match(f"scroll down,{gap}please continue") is None
         elapsed.append(time.perf_counter() - start)
     assert min(elapsed) < 0.05, elapsed
@@ -610,13 +699,13 @@ def test_switch_waits_for_the_mac_and_never_retries(monkeypatch, voice, error):
             (command,) = (await until(ws, "computer.commands"))["cmds"]
             assert command["line"] == 'open "Safari"' and command["mode"] == "drive"
             assert not s.job.done()
-            await ack(ws, command, ok=not error, error=error)
+            await ack(ws, command, ok=not error, error=error, observed=None if error else APP_OPEN)
             await asyncio.wait_for(s.job, 1)
             if error:
-                warning = (await until(ws, "error", code="instant"))["message"]
+                warning = (await until(ws, "error", code="unverified"))["message"]
                 assert "may have gone through" in warning and "Safari" not in warning
             result = await until(ws, "task.updated", state="stopped" if error else "done")
-            assert result["outcome"] == ("stopped" if error else "completed")
+            assert result["outcome"] == ("unverified" if error else "completed")
             assert not s.pending and len(s.acted) <= 1
 
     asyncio.run(run())
@@ -624,9 +713,15 @@ def test_switch_waits_for_the_mac_and_never_retries(monkeypatch, voice, error):
 
 
 @pytest.mark.parametrize(
-    "case", ["background", "dry-run", "external", "legacy", "private", "target", "mcp", "replay", "planner", "compound"]
+    "text, case",
+    [("switch to Safari", c) for c in ("dry-run", "legacy", "compound")]
+    + [
+        (t, c)
+        for c in ("external", "private", "target", "mcp", "replay", "planner")
+        for t in ("switch to Safari", "Open Notes and Mail")
+    ],
 )
-def test_no_direct_switch_outside_a_user_request_in_full_drive(monkeypatch, case):
+def test_no_direct_switch_or_app_list_outside_the_supported_session(monkeypatch, text, case):
     net = NoNetwork(monkeypatch)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
@@ -642,13 +737,143 @@ def test_no_direct_switch_outside_a_user_request_in_full_drive(monkeypatch, case
                 s.target_app = "Mail"
             with pytest.raises(MissingKey):
                 await s.start(
-                    "switch to Safari and Mail" if case == "compound" else "switch to Safari",
-                    mode=case if case in ("background", "dry-run") else None,
+                    "switch to Safari and Mail" if case == "compound" else text,
+                    mode=case if case == "dry-run" else None,
                     user=case != "mcp",
                     key="history" if case == "replay" else None,
                     provider=s.cfg.provider if case == "planner" else None,
                 )
             assert not s.acted and s.job is None
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+APP_OPEN = {"via": "workspace", "open": "app"}
+
+
+@pytest.mark.parametrize("text", ["switch to Safari", "请切换到日历。"])
+def test_background_explains_switching_without_opening_or_changing_the_keyboard_target(monkeypatch, text):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await s.start(text, user=True)
+            await asyncio.wait_for(s.job, 1)
+            assert "Drive" in (await until(ws, "error", code="instant"))["message"]
+            assert (await until(ws, "task.updated", state="stopped"))["outcome"] == "stopped"
+            assert not s.serial and not s.pending and not s.acted and s.mode == "background"
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("mode", ["background", "drive", "dry-run"])
+@pytest.mark.parametrize("spoken", [True, False])
+def test_app_list_uses_one_checked_command_per_app(monkeypatch, mode, spoken):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, stt="fake:open safari and mail") as (ws, s):
+            if spoken:
+                await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 19200)
+                await send(ws, "input.audio.end")
+            else:
+                await s.start("打开 Safari 和邮件", user=True)
+            obs = APP_OPEN if mode != "dry-run" else {"via": "dry-run", "open": "app"}
+            for seq, app in enumerate(["Safari", "Mail"], 1):
+                assert (await until(ws, "computer.safety.finished"))["outcome"] == "allow"
+                (c,) = (await until(ws, "computer.commands"))["cmds"]
+                assert c["line"] == f'open "{app}"' and c["mode"] == mode
+                assert s.serial == seq and list(s.pending) == [c["cmd_id"]]
+                await send(ws, "client.state", frontmost_app=app if mode == "drive" else "Finder", held=[])
+                await ack(ws, c, observed=obs)
+            await asyncio.wait_for(s.job, 1)
+            assert (await until(ws, "task.updated", state="done"))["outcome"] == "completed"
+            assert not s.pending and s.serial == 2
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("step", [1, 2, 3])
+@pytest.mark.parametrize("case", ["folder", "via", "missing", "timeout", "refused", "stopped"])
+def test_app_list_stops_at_the_first_missing_or_wrong_receipt(monkeypatch, step, case):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await s.start("Open Calendar, Reminders and Notes", user=True)
+            previous = None
+            for i in range(step):
+                (c,) = (await until(ws, "computer.commands"))["cmds"]
+                if previous:
+                    await ack(ws, previous, observed=APP_OPEN)  # a late duplicate cannot authorize this step
+                if i + 1 < step:
+                    await ack(ws, c, observed=APP_OPEN)
+                previous = c
+            if case == "stopped":
+                await s.stop()
+                await ack(ws, c, observed=APP_OPEN)
+            else:
+                error = {"timeout": "open_timeout", "refused": "open_not_found"}.get(case)
+                obs = {"folder": dict(APP_OPEN, open="folder"), "via": dict(APP_OPEN, via="pid-events")}.get(case)
+                await ack(ws, c, ok=not error, error=error, observed=obs)
+                await asyncio.wait_for(s.job, 1)
+            result = await until(ws, "task.updated", state="stopped")
+            assert result["outcome"] == ("stopped" if case in ("refused", "stopped") else "unverified")
+            assert not s.pending and s.serial == step
+            if step > 1 and case == "refused":
+                assert f"{step - 1} of 3" in result["notes"][-1]
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("text", ["Switch to Notes", "Open Notes", "打開備忘錄"])
+def test_one_known_app_also_needs_the_mac_launch_receipt(monkeypatch, text):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["open.active"]) as (ws, s):
+            await s.start(text, user=True)
+            (c,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, c)
+            await asyncio.wait_for(s.job, 1)
+            assert (await until(ws, "task.updated", state="stopped"))["outcome"] == "unverified"
+            assert not s.pending and s.serial == 1
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("reply", ["decline", "paused", "no_ack"])
+def test_app_list_never_continues_after_a_failed_safety_or_delivery_check(monkeypatch, reply):
+    from letitcook.safety.gate import Verdict
+
+    net = NoNetwork(monkeypatch)
+
+    async def review(self, cmd, *args, **kwargs):
+        return Verdict("confirm" if cmd.args["text"] == "Mail" else "allow")
+
+    monkeypatch.setattr(SafetyGate, "assess", review)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await s.start("Open Notes, Mail and Calendar", user=True)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0], observed=APP_OPEN)
+            review = await until(ws, "confirm.request")
+            if reply == "paused":
+                await send(ws, "client.state", frames_held="hidden")
+            await send(ws, "confirm.reply", confirm_id=review["confirm_id"], approved=reply != "decline")
+            if reply == "no_ack":
+                (c,) = (await until(ws, "computer.commands"))["cmds"]
+                s.resolve(c["cmd_id"], None)
+            await asyncio.wait_for(s.job, 1)
+            result = await until(ws, "task.updated", state="stopped")
+            assert result["outcome"] == ("unverified" if reply == "no_ack" else "stopped")
+            assert "1 of 3" in result["notes"][-1]
+            assert s.serial == 2 and len(s.acted) == 1 and not s.pending
 
     asyncio.run(run())
     assert not net.calls

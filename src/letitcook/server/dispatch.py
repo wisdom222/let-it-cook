@@ -353,7 +353,9 @@ class WireSink(Executor):
             ):
                 error = "no acknowledgement"
             return ExecResult(cmd, error=error)
-        if self.instant and (effect := self.instant.shortcut_effect) and isinstance(observed, dict):
+        if not isinstance(observed, dict):
+            observed = {}
+        if self.instant and (effect := self.instant.shortcut_effect):
             via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
             self.shortcut_verified = observed.get(effect[0]) == effect[1] and observed.get("via") == (
                 "ax-press" if self.instant.find_menu else via
@@ -381,8 +383,12 @@ class WireSink(Executor):
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
-        if cmd.verb == "open" and isinstance(observed, dict):
-            result.background_app_opened = s.mode == "background" and observed.get("open") == "app"
+        if cmd.verb == "open":
+            app = observed.get("open") == "app"
+            verified = app and observed.get("via") == "workspace"
+            if self.instant and self.instant.opens_app and s.mode != "dry-run" and not verified:
+                result.error = "action_unverified"
+            result.background_app_opened = s.mode == "background" and app
             display = observed.get("opened_app")
             if s.mode == "drive" and isinstance(display, str) and len(display) <= 256 and display.isprintable():
                 result.opened_app = display

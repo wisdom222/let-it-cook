@@ -43,7 +43,9 @@ For a Chinese search, quote the term and match the visible controls. Try “在�
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.
 
-In **Drive** with the built-in service, share the whole screen without a target app and try “Switch to Safari” or “切换到访达”. For common Mac apps this skips planning and can launch the app if it’s closed. If the Mac can’t verify that the requested app came to the front, the shortcut stops. Check the app before trying again.
+With the built-in service, share the whole screen without a target app and try “Open Safari and Mail” or “打开备忘录和日历”. Name two to four distinct common Mac apps. Let it Cook opens them in order and checks each launch before continuing. If the list stops partway through, the earlier apps stay open. In **Background**, keys can go to the last app opened while your own window stays in front.
+
+In **Drive**, try “Switch to Safari” or “切换到访达”. The shortcut can launch an app if it’s closed. The Mac checks that the requested app came to the front. If it can’t verify the switch, check the app before trying again. In **Background**, the same request prompts you to use Drive and leaves the keyboard target alone.
 
 For a keyboard shortcut, say “Press Command plus Shift plus T” or type “press cmd+shift+t”. Use “press plus” for the plus key itself. Lock, log out and Force Quit shortcuts are blocked.
 

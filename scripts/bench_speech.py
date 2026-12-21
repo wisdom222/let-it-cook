@@ -124,7 +124,7 @@ async def challenge(recognizer, args):
                 if args.digits:
                     found = (intent.review_key or intent) if intent and intent.kind == "press" else None
                 else:
-                    found = intent.text if intent and intent.kind == "open" else intent
+                    found = intent.text if intent and intent.opens_app and not intent.also else intent
             expected = requests.get(text)
             if expected:
                 hits += found == expected

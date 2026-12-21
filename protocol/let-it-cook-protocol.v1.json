@@ -26,7 +26,7 @@
   "x-default-mode": "dry-run",
   "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "point.window", "point.read"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
-  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
+  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "ax-read", "ax-select-all", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "clipboard", "none"],
   "x-draw": {
     "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
     "lines": [
@@ -340,9 +340,9 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window."}
+        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window. A successful launch of a known app requires via=workspace and open=app on this command. A simulated launch uses via=dry-run."}
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
+      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0003", "ok": true, "at": 3.0, "observed": {"via": "workspace", "open": "app"}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",

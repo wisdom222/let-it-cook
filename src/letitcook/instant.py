@@ -1,6 +1,7 @@
 """Instant commands: a small English, Spanish and Chinese grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    open <app> and <app>       -> one open per distinct known Mac app
     switch to <known app>      -> open "<name>" when the Mac can verify activation
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
@@ -154,7 +155,7 @@ class TargetChanged(InstantError):
 
 @dataclass(frozen=True, slots=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | element | read
+    kind: str  # open | switch | scroll | press | click | type | repeat | element | read
     text: str = ""  # app name, label or literal text to type
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -170,6 +171,7 @@ class Intent:
     find_menu: bool = False  # use only the Mac's verified Find menu item
     tab_action: str | None = None  # next, previous or new, never an explicit key chord
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
+    also: tuple[str, ...] = ()  # further named apps in the same request
 
     def resolve(self, table, *, typed=""):
         """Recheck the same named controls, without parsing speech again."""
@@ -179,6 +181,10 @@ class Intent:
     @property
     def gesture(self) -> bool:
         return self.kind in ("click", "scroll", "repeat")
+
+    @property
+    def opens_app(self) -> bool:
+        return self.kind in ("switch", "open") and self.text.lower() in _MAC_APPS
 
     @property
     def shortcut_effect(self) -> tuple[str, str] | None:
@@ -283,6 +289,25 @@ def _switch(text: str) -> str | None:
     if m := _SWITCH.match(text):
         return _MAC_APPS.get(_APP_SUFFIX.sub("", text[m.end() :]).rstrip())
     return None
+
+
+def _app_list(text: str) -> Intent | None:
+    """Require an explicit conjunction. Dictation can insert a comma at a correction."""
+    names = " ".join(text.lower().split())
+    if len(names) > MAX_OPEN_CHARS or not re.search(r" and |[和与與、]|以及", names):
+        return None
+    if ", and " in names and names.count(",") < 2:
+        return None
+    apps = tuple(_MAC_APPS.get(n.strip()) for n in re.split(r",? and |,|以及|[和与與、]", names))
+    if 2 <= len(apps) <= 4 and all(apps) and len(set(apps)) == len(apps):
+        return Intent("open", text=apps[0], also=apps[1:])
+    return None
+
+
+# A missing or misheard conjunction can only rule out an action. Keep real
+# product names like Safari Technology Preview intact.
+_APP = "(?:" + "|".join(map(re.escape, _MAC_APPS)) + ")"
+_UNCLEAR_APPS = re.compile(rf"{_APP}(?:.?| and| \S+ ){_APP}")
 
 
 _NO_SCREEN = re.compile(
@@ -440,15 +465,18 @@ def _action_phrase(s: str) -> bool:
     # Only used to pause a recording. A fragment must never authorize an action.
     # A misheard verb can still leave an exact app or pointing target.
     opening = re.match(r"(?:[帮幫]我)?[打大要展]?[开開][启啟]?", s)
+    rest = s[opening.end() :].strip().lower() if opening else ""
     return bool(
         (len(s) <= 7 and (s[:2] in _ACTION_START or s.startswith(("点", "點", "按"))) and s.isalpha())
-        or (opening and s[opening.end() :].strip().lower() in _MAC_APPS)
+        or rest in _MAC_APPS
+        or _UNCLEAR_APPS.fullmatch(rest)
         or re.fullmatch(rf"[\u3400-\u9fff]{{1,3}}[击擊]{_HERE}|[去翻][上下]一{_PAGE}", s)
         or _SHORTCUT.fullmatch(s)
         or _BUTTON.fullmatch(s)
         or _FIELD.fullmatch(s)
         or re.fullmatch(r"type \w+", s, re.I)
         or (re.fullmatch(r"open(?:\s+\w+){1,4}", s, re.I) and not _TASKY.search(s))
+        or re.fullmatch(r"open \w+ (?:and|in) \w+", s, re.I)
         or match(s, activate=True, find_menu=True)
     )
 
@@ -656,14 +684,17 @@ def match(
         request = request[: please.start()].rstrip().removesuffix(",")
     phrase = request.rstrip("。！.!")
     if activate and (name := _switch(phrase)):
-        return Intent("open", text=name)
+        return Intent("switch", text=name)
     if (m := _DIGIT_KEY.fullmatch(phrase.lower())) and (digit := _DIGITS.get(m[m.lastindex])):
         return Intent("press", keys=(digit,))
     if request and "\u3400" <= request[0] <= "\u9fff":
         if phrase.startswith(("输入", "輸入")):
             return _typed(_quoted(phrase[2:]))
-        if phrase.startswith(("打开", "打開", "開啟")) and (name := _MAC_APPS.get(phrase[2:].strip().lower())):
-            return Intent("open", text=name)
+        if phrase.startswith(("打开", "打開", "開啟")):
+            if name := _MAC_APPS.get(phrase[2:].strip().lower()):
+                return Intent("open", text=name)
+            if apps := _app_list(phrase[2:]):
+                return apps
         if m := _ZH_SCROLL.fullmatch(phrase):
             sign = 1 if m[1] == "下" else -1
             if m[2]:
@@ -740,6 +771,8 @@ def match(
         return _typed(body)
 
     if verb == "open" and rest:
+        if apps := _app_list(rest):
+            return apps
         # A control name can also be an app or folder. An explicit suffix disambiguates it.
         parts = rest.lower().split()
         if parts[0] == "the" and parts[-1] in {"bar", "menu", "window", "dialog", "field", "button"}:
@@ -757,6 +790,8 @@ def match(
             or _ARTICLE.match(name)
             or _TASKY.search(name)
             or _REVISION.search(name)
+            or re.search(r"\band\d", name, re.I)
+            or (_UNCLEAR_APPS.fullmatch(" ".join(name.lower().split())) and not is_browser(name))
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
@@ -835,12 +870,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + format_combo(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
-    if k == "open":
+    if k in ("open", "switch"):
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:
             raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
-        return ["open " + quote(intent.text)]
+        return ["open " + quote(app) for app in (intent.text, *intent.also)]
     if k == "click":
         if pointer is None:
             raise InstantError(

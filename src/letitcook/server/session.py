@@ -249,6 +249,11 @@ def delivery_warning(brain):
     return None
 
 
+def _accepted(timing):
+    step = timing.extra
+    return step.get("verdict") in ("allow", "confirm") and not step.get("skipped") and not step.get("error")
+
+
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
 LIVE_CONNECT_S = 15
@@ -1497,8 +1502,10 @@ class Session:
                 now=self.clock.now(),
                 app=app,
                 find_menu=menu,
-                activate=screen and mode == "drive" and "open.active" in self.capabilities,
+                activate=screen and (mode == "background" or mode == "drive" and "open.active" in self.capabilities),
             )
+            if intent and intent.also and (not screen or mode == "guide"):
+                intent = None
             if intent and intent.browser and not self.keys_on_target(mode):
                 await self.emit("error", code="instant", message="Keys are elsewhere. Share the browser and try again.")
                 return
@@ -1878,7 +1885,7 @@ class Session:
             or intent.gesture
             or intent.shortcut_effect
             or len(intent.controls) == 2
-            or (self.mode == "drive" and intent.kind not in ("open", "read"))
+            or (self.mode == "drive" and intent.kind not in ("open", "switch", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
         if targeted and target is None:
@@ -1896,6 +1903,8 @@ class Session:
         candidate = None
         control = "requested tab" if intent.tab_action else "Find bar"
         try:
+            if intent.kind == "switch" and self.mode != "drive":
+                raise instant.InstantError("Use Drive to bring an app to the front.")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
                 b = self.brain(decider=decider, model=NoModel())
@@ -1948,13 +1957,7 @@ class Session:
                     ):
                         raise instant.Unverified(f"Request sent. Could not verify the {control} in the same window.")
                 summary = None
-                if (
-                    len(intent.controls) == 2
-                    and b.timings
-                    and not b._stopping()
-                    and not b.timings[-1].extra.get("error")
-                    and b.timings[-1].extra.get("verdict") in ("allow", "confirm")
-                ):
+                if len(intent.controls) == 2 and b.timings and not b._stopping() and _accepted(b.timings[-1]):
                     # A retry could append the same term twice. Submit only once,
                     # on a new table that shows exactly the acknowledged value.
                     current = table if b.cfg.dry_run else await self.after_typing(b, table, frame)
@@ -1970,23 +1973,27 @@ class Session:
                     await b.raw(lines[-1:])
                     if not b.cfg.dry_run and not b._stopping() and b._last_mutating_cmd.verb == "el_press":
                         summary = await verify_search(b, table)
-            failed = next(
-                (m.extra for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"), None
-            )
-            skipped = any(m.extra.get("skipped") or m.extra.get("repeat_skipped") for m in b.timings)
+            count = next((i for i, step in enumerate(b.timings) if not _accepted(step)), len(b.timings))
             if len(intent.controls) == 2:
                 self.tasks.note(summary or ("Search simulated" if b.cfg.dry_run else "Search interrupted"), t.id)
             else:
                 self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
-            if failed or skipped or len(b.timings) < len(lines) or b._stopping():
+            if count < len(lines) or count < len(b.timings) or b._stopping():
                 self.stopped.add(t.id)
                 why = "stopped"
-                if failed:
+                if count < len(b.timings):
+                    failed = b.timings[count].extra
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], "check the app" if t.title == SEARCH_TITLE else why)
                 warning = delivery_warning(b)
                 if warning and intent.shortcut_effect:
                     raise instant.Unverified(f"The {control} may have changed. Check before trying again.")
+                if intent.opens_app and not b.cfg.dry_run:
+                    progress = f"Verified {count} of {len(lines)} apps. " if intent.also else ""
+                    if warning:
+                        raise instant.Unverified(progress + warning)
+                    if progress:
+                        raise instant.InstantError(progress + why.capitalize() + ".")
                 message = warning or f"“{t.title[:80]}” did not run: {why}"[:300]
                 await self.emit("error", code="instant", message=message)
             else:

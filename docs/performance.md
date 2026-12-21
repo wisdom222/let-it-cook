@@ -752,6 +752,22 @@ On this Mac the original resolver returned 1,668 distinct translated names count
 
 In 12 local cold launches, a temporary windowless Mac app delayed startup by 130 ms and exited shortly after it became ready. We disabled the running-app list lookup for this test. All 12 recorded Command-L chords targeted the process returned by NSWorkspace after launch completed. All 12 attempts after that process exited were refused. The median interval from the workspace reply to completion of the recorded chord was 201 ms. A recording poster intercepted every event. These trials test routing and cancellation on exit, without measuring how a foreground or background editor handles the keys.
 
+### Opening several apps
+
+We replayed eight English and Chinese requests for two apps in Background. Each Python service saw 512 matching pairs and 512 pairs with a folder receipt in place of the second app receipt. The harness used the upstream everyday-request Mac simulator, a fixed planner, a local checker and an in-process transport. The simulator changed its synthetic image immediately. A launch result covers the time the Mac confirmed that launch. It cannot guarantee the app stays running.
+
+| Service | Matching pairs completed | Wrong receipt marked complete | Planner turns per matching pair | Median service time over two runs |
+|---|---:|---:|---:|---:|
+| [Freefall 67d3757](https://github.com/walidboulanouar/freefall/tree/67d3757) | 512 | 512 | 2 | 1.15–1.16 ms |
+| [Let it Cook 704720b](https://github.com/wisdom222/let-it-cook/commit/704720b) | 0 | 0 | 2 | 1.16–1.19 ms |
+| [Direct app launches](../tests/test_instant.py) | 512 | 0 | 0 | 0.62 ms |
+
+The previous service stopped on the local checker's inconclusive answer. The direct path checks each workspace receipt and sent no images to the planner. A separate socket test with the Swift command queue, simulated processes and workspace calls covered 5,400 lists of two to four apps. It completed 360 verified lists and 72 simulations, stopped 864 on explicit refusal and left 4,104 uncertain lists unverified. Neither test measures real launch time.
+
+We also sent 528 synthetic recordings through SenseVoice Small in 40 ms packets, the service and the same Swift fixture. The shortcut completed 95 of 120 English and 62 of 120 Mandarin requests, with median times of 35 and 37 ms from audio release. None of the 288 distractors triggered a direct launch. Unmatched speech could still reach the planner, which had no key in this test. These recordings helped tune the grammar and include missing or misheard conjunctions. They cannot estimate accuracy for a new speaker.
+
+The original [ten everyday requests](https://github.com/walidboulanouar/freefall/tree/67d3757/tests/bench/everyday_requests) with the stub planner scored 10/10 upstream, 6/10 at 704720b and 7/10 with direct app launches. We kept the original success checks. The simulator supplies no native tab receipt or readable Calculator result. Its switch test accepts a launch while the front app stays unchanged. Let it Cook asks for Drive there. The extra stationary scroll stopped as intended but the message differed from the literal string in the test.
+
 ## Local recall
 
 `make bench-memory` runs seven samples. The first builds an index of six preferences and six tasks. Its 41 synthetic queries cover English, simplified and traditional Chinese, topic aliases, corrections and unrelated requests. All 21 expected records were returned. No additional records appeared, including on the 20 requests with no expected match. This sample was used to tune the rules. Unfamiliar paraphrases and ambiguous follow-ups may behave differently.
