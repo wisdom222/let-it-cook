@@ -12,6 +12,54 @@ from letitcook.types import DisplayGeometry, Frame
 
 from test_guide import guide_brain
 from test_server import frame as packet
+from test_unreadable_reply_retry import PARSE, ProviderError
+
+
+@pytest.mark.parametrize("problem", ["format", "transport"])
+@pytest.mark.parametrize("change", ["none", "heartbeat", "back", "window", "pending", "metadata", "evicted", "paused"])
+def test_retries_reuse_zoom_only_while_the_original_view_is_continuous(problem, change):
+    brain, _ = guide_brain([])
+    first = brain.ring.newest()
+    brain._inspect(parse_line("inspect 4 5 10 8"), first)
+    calls = []
+
+    def push(jpeg=first.jpeg, **meta):
+        brain.ring.push(Frame(jpeg, first.width, first.height, first.t, meta=meta))
+
+    async def stream(messages, *, images, **kwargs):
+        calls.append((messages[-1].content, images))
+        if len(calls) == 1:
+            if change == "back":
+                push(packet(color="black")[13:])
+                push()
+            if change == "window":
+                push(window_revision=8)
+                push()
+            if change == "paused":
+                brain.ring.set_held(True)
+                brain.ring.set_held(False)
+                push()
+            if change == "metadata":
+                first.meta.update(region=[100, 200, first.width, first.height])
+            if change == "evicted":
+                for _ in range(4):
+                    push()
+            if change in ("heartbeat", "pending"):
+                push(client_ts=1, meta_received=change == "heartbeat")
+            if problem == "format":
+                raise ProviderError(PARSE)
+            raise ProviderError("busy", status=503, retry_after="0")
+        yield 'say "Ready"\n'
+
+    brain.provider.stream = stream
+    result = asyncio.run(brain.run("Explain the field"))
+    if change in ("none", "heartbeat"):
+        assert result.status == "done" and result.turns == 1
+        (text, images), (retry, resent) = calls
+        assert images is resent and len(images) == 2 and text in retry
+        assert retry.count("Image 2 shows inspect (4, 5, 14, 13)") == 1
+    else:
+        assert len(calls) == 1 and result.status != "done"
 
 
 @pytest.mark.parametrize("history", [1, 4])

@@ -49,6 +49,25 @@ def test_heartbeat_reuses_only_the_pixels(session):
     assert (session.ring.changes, session.ring.last_changed_t) == (1, 10.0)
 
 
+def test_heartbeat_compares_the_whole_packet_without_copying_the_image(session):
+    class Packet(bytes):
+        def __getitem__(self, key):
+            assert key != slice(HEADER.size, None), "unnecessary copy"
+            return super().__getitem__(key)
+
+    jpeg = encode_jpeg(Image.new("RGB", (128, 96)))
+    mutable = bytearray(packet(1, jpeg))
+    session.media(memoryview(mutable))
+    mutable[-1] = 0
+    session.media(Packet(packet(2, jpeg)))
+    first, second = session.ring.latest(2)
+    assert second.jpeg is first.jpeg and second.jpeg == jpeg
+    # A valid JPEG suffix does not make the full packet valid.
+    with pytest.raises(OSError):
+        session.media(packet(3, b"other" + jpeg))
+    assert session.ring.seq == 2
+
+
 @pytest.mark.parametrize("bad", [True, -2, 2.0, 2**32, "2", None])
 def test_private_frame_revision_must_be_a_counter(session, bad):
     data = dict(seq=1, window_revision=bad)

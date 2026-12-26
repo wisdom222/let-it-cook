@@ -21,6 +21,7 @@ from ..act.events import OSEvent
 from ..act.executor import Executor, ExecResult, global_shortcut
 from ..act.focus import MacFrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.gate import zooms
 from ..capture.ring import FrameRing, InputMark
 from ..clock import ActionTiming, SessionClock
 from .. import draw
@@ -1510,21 +1511,30 @@ class Brain:
         self._inspect_view = frame.layout, self._turn_scope, self._plan_app
         self._boxes[left, top, right, bottom] = None
 
-    def _zooms(self, frame, continuous):
-        from ..capture.gate import zooms
-
+    def _turn_images(self) -> tuple[Frame, list[Frame]]:
+        """Build one image list, with full screens first, for the turn and any safe retry."""
         source, self._inspect_source = self._inspect_source, None
+        images, continuous = self.ring.for_turn(self.cfg.frames_per_turn, source)
+        frame = images[-1]
+        if not source:
+            return frame, images
         boxes, self._boxes = self._boxes, {}
         if not continuous or self._inspect_view != (frame.layout, self._turn_scope, self._plan_app):
-            return []
-        images = []
+            return frame, images
+        screens, labels = len(images), []
         try:
             for box, crop in zooms(source, frame, boxes):
                 images.append(crop)
+                labels.append(f"Image {len(images)} shows {crop.label}")
                 self._inspect_center(box, frame)
         except (OSError, ValueError):
             self.feedback.append("inspect failed: could not read this region")
-        return images
+        if labels:
+            self.feedback.append(
+                f"Use image {screens} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {'. '.join(labels)}."
+            )
+        return frame, images
 
     def _inspect_center(self, box, frame):
         if self.ax_chain and frame.display is not None:
@@ -1604,13 +1614,10 @@ class Brain:
             await asyncio.sleep(min(left, 0.05))
         if await self.front_bundle() != self._plan_app:
             return False
-        current = self.ring.visible()
-        return bool(
-            current
-            and current.layout == frame.layout
-            and current.jpeg == frame.jpeg
+        return (
+            self.ring.still_shows(frame)
             and self.notes_app() == target
-            and (not self.elements or self.elements.for_frame(current) is self.table)
+            and (not self.elements or self.elements.for_frame(self.ring.newest()) is self.table)
             and (not self.frame_ready or self.frame_ready(frame))
             and not self._stopping()
             and self.clock.now() < self._deadline
@@ -1642,6 +1649,7 @@ class Brain:
         start = self.ring.newest()
         if self.elements:
             await self.elements.wait_for(start)
+        start_layout = start.layout
         ground = await self.ground_target(start) if turn == 1 else None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
@@ -1651,9 +1659,8 @@ class Brain:
         if self._stopping() or self.clock.now() >= self._deadline or (self.frame_ready and not self.frame_ready(start)):
             return 0  # an accessibility read or target decision can outlast the request
         # A newer screenshot may have arrived during either read.
-        frames, continuous = self.ring.for_turn(self.cfg.frames_per_turn, self._inspect_source)
-        frame = frames[-1]
-        crops = self._zooms(frame, continuous) if self._boxes else []
+        frame, images = self._turn_images()
+        layout = frame.layout  # The Mac can add display and window metadata after the JPEG.
         self.table = table = self.elements.for_frame(frame) if self.elements else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1667,20 +1674,14 @@ class Brain:
                 self._clock_changed(t)
             else:
                 self._awaiting_feedback.append((generation, t))
-        if crops:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(f"Image {i} shows {crop.label}" for i, crop in enumerate(crops, len(frames) + 1))
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
-            )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         target = self.notes_app()
-        hints = self.hints
+        task, hints = self.task, self.hints
+        aimed = ground and ground[0] == cursor_px and start_layout == layout and self.ring.still_shows(start)
         notes = self.app_notes.for_app(target) if self.app_notes else None
-        parts = dict(
-            task=self.task,
+        context = build_context(
+            task=task,
             frame=frame,
             turn=turn,
             max_turns=self.cfg.max_turns,
@@ -1692,7 +1693,7 @@ class Brain:
             transcript=self.transcript,
             cursor_px=cursor_px,
             pointed_px=self.pointed(frame) if self.pointed and turn == 1 else None,
-            hints=hints,
+            hints=[*hints, ground[1]] if aimed else hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -1700,11 +1701,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=notes,
         )
-        if ground and ground[0] == cursor_px and start.layout == frame.layout and start.jpeg == frame.jpeg:
-            parts["hints"] = [*hints, ground[1]]
-        context = build_context(**parts)
         self.feedback = []
-        images = frames + crops
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
@@ -1762,7 +1759,7 @@ class Brain:
             nonlocal retried
             if retried or not await self._retry_ready(delay, frame, target):
                 return False
-            if self.feedback or self.task != parts["task"] or self.hints != hints:
+            if self.feedback or self.task != task or self.hints != hints or frame.layout != layout:
                 return False  # an updated request or revoked context supersedes the old prompt
             if cursor_px is not None and self._cursor_px(frame) != cursor_px:
                 return False

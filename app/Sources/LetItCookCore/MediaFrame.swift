@@ -42,12 +42,11 @@ public struct MediaFrame: Equatable, Sendable {
 
     public static func decode(_ data: Data) throws -> MediaFrame {
         guard data.count >= headerSize else { throw DecodeError.tooShort }
-        let bytes = [UInt8](data.prefix(headerSize))
-        guard let kind = Kind(rawValue: bytes[0]) else { throw DecodeError.unknownKind(bytes[0]) }
-        var tsBits: UInt64 = 0
-        for i in 1...8 { tsBits = (tsBits << 8) | UInt64(bytes[i]) }
-        var seq: UInt32 = 0
-        for i in 9...12 { seq = (seq << 8) | UInt32(bytes[i]) }
-        return MediaFrame(kind: kind, ts: Double(bitPattern: tsBits), seq: seq, payload: Data(data.dropFirst(headerSize)))
+        return try data.withUnsafeBytes { bytes in
+            guard let kind = Kind(rawValue: bytes[0]) else { throw DecodeError.unknownKind(bytes[0]) }
+            let bits = bytes.loadUnaligned(fromByteOffset: 1, as: UInt64.self).bigEndian
+            let seq = bytes.loadUnaligned(fromByteOffset: 9, as: UInt32.self).bigEndian
+            return MediaFrame(kind: kind, ts: Double(bitPattern: bits), seq: seq, payload: Data(data.dropFirst(headerSize)))
+        }
     }
 }

@@ -540,22 +540,25 @@ class Session:
 
     def media(self, msg) -> str | None:
         """Accept one media packet or return a reason to end Live."""
+        if not isinstance(msg, bytes):
+            msg = bytes(msg)  # Snapshot mutable buffers before validating or retaining them.
         if len(msg) >= HEADER.size:
             kind, ts, seq = HEADER.unpack_from(msg)
         else:
             # A truncated packet can still identify a broken recording.
             kind, ts, seq = (msg[0] if msg else 0), -1, 0
         valid = math.isfinite(ts) and ts >= 0
-        payload = msg[HEADER.size :]
         # The bundled app marks Live PCM separately. Never let a late packet from a
         # disconnected provider enter push-to-talk or its early recognizer.
         if kind == 4 or (kind == 2 and (self.live is not None or self._opening)):
-            if self.live is not None and (not valid or not self.live.feed_audio(payload, seq if kind == 4 else None)):
+            pcm = msg[HEADER.size :]
+            if self.live is not None and (not valid or not self.live.feed_audio(pcm, seq if kind == 4 else None)):
                 return "Live audio cut out. Please restart Live."
             return
         if kind == 2:
             if self.cfg.ptt_disabled or self.audio_issue:
                 return
+            payload = msg[HEADER.size :]
             gap = self.next_audio_seq is not None and seq != self.next_audio_seq
             if not valid or not payload or len(payload) % 2 or gap:
                 self.drop_audio("incomplete")
@@ -575,10 +578,10 @@ class Session:
         if kind != 1 or (prev and seq <= prev.seq and (self.frames_held or self.ring.current(prev))):
             raise ValueError("invalid frame kind or sequence")
         # A heartbeat shares pixels only. Always recheck the current privacy mask.
-        if prev and prev.sample is not None and payload == prev.jpeg:
+        if prev and prev.sample is not None and len(msg) == HEADER.size + len(prev.jpeg) and msg.endswith(prev.jpeg):
             payload, w, h, sample = prev.jpeg, prev.width, prev.height, prev.sample
         else:
-            payload = bytes(payload)
+            payload = msg[HEADER.size :]
             w, h, sample = jpeg_sample(payload)
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped

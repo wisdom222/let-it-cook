@@ -57,7 +57,7 @@ def test_target_decider_sees_the_newest_frame():
 
 
 @pytest.mark.parametrize("text", ["Explain this", "解释一下这里", "這個有什麼用？"])
-@pytest.mark.parametrize("case", ["single", "same", "screen", "moved", "outside", "invalid", "malformed"])
+@pytest.mark.parametrize("case", ["single", "same", "screen", "back", "moved", "outside", "invalid", "malformed"])
 def test_target_hint_only_describes_the_original_point_on_the_first_turn(text, case, tmp_path):
     from letitcook.telemetry import Telemetry
 
@@ -72,8 +72,11 @@ def test_target_hint_only_describes_the_original_point_on_the_first_turn(text, c
 
     async def resolve(questions, **kwargs):
         assert questions[0].options == [button.label(), other.label()]
-        if case == "screen":
+        if case in ("screen", "back"):
+            old = brain.ring.newest()
             brain.ring.push(Frame(b"different", 1280, 831, brain.clock.now(), display=DISPLAY))
+            if case == "back":
+                brain.ring.push(Frame(old.jpeg, old.width, old.height, old.t, display=old.display))
         if case == "moved":
             brain.cursor = lambda: (90, 20)
         choice = {"invalid": "not an option", "malformed": []}.get(case, button.label())

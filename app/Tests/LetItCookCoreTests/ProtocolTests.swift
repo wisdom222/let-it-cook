@@ -114,4 +114,14 @@ import Testing
         #expect(throws: MediaFrame.DecodeError.tooShort) { try MediaFrame.decode(Data([1, 2])) }
         #expect(throws: MediaFrame.DecodeError.unknownKind(9)) { try MediaFrame.decode(Data(repeating: 9, count: 13)) }
     }
+
+    @Test func slicedMediaHasUnalignedHeadersAndZeroBasedPayloads() throws {
+        for offset in 0...16 {
+            let packet = MediaFrame(kind: .voice, ts: -0.0, seq: .max, payload: Data(repeating: 5, count: offset * 16))
+            let buffer = Data(count: offset) + packet.encoded()
+            let frame = try MediaFrame.decode(buffer.dropFirst(offset))
+            #expect(frame == packet && frame.ts.bitPattern == packet.ts.bitPattern)
+            #expect(frame.payload.startIndex == 0)
+        }
+    }
 }
