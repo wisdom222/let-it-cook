@@ -95,8 +95,9 @@ public enum AudioLevel {
         return (sum / Double(s.count)).squareRoot()
     }
 
-    public static func level(_ s: [Int16]) -> Double {
-        let r = rms(s)
+    public static func level(_ s: [Int16]) -> Double { level(rms: rms(s)) }
+
+    static func level(rms r: Double) -> Double {
         guard r > 0 else { return 0 }
         let db = 20 * log10(r)
         return min(1, max(0, (db + 50) / 50))

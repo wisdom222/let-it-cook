@@ -283,6 +283,35 @@ final class FakeSink: PCMSink {
         tts.stop()
     }
 
+    @MainActor @Test func aStopDuringHandoffFlushesAfterTheLastPacket() async {
+        final class Sink: PCMSink {
+            let started = DispatchSemaphore(value: 0)
+            let flushed = DispatchSemaphore(value: 0)
+            var afterFlush = false
+            var packets = 0
+            func awaitStart() -> Bool { started.wait(timeout: .now() + 3) == .success }
+            func play(_ pcm: Data, played: @escaping () -> Void) {
+                packets += 1
+                started.signal()
+                afterFlush = flushed.wait(timeout: .now() + 0.2) == .success
+                played()
+            }
+            func flush() { flushed.signal() }
+        }
+        let sink = Sink()
+        let voice = OpenAISpeech(key: "stub", sink: sink) { _ in
+            AsyncThrowingStream { $0.yield(Data(count: 14_402)); $0.finish() }
+        }
+        let stopped = Task.detached {
+            guard sink.awaitStart() else { return false }
+            voice.stop()
+            return true
+        }
+        voice.speak("interrupt")
+        #expect(await stopped.value)
+        #expect(sink.packets == 1 && !sink.afterFlush)
+    }
+
     @MainActor @Test(arguments: [0, 1, 4_800])
     func cloudReplyFallsBackOnlyBeforeACompleteAudioPacket(count: Int) async {
         let fallback = FakeSpeech(), sink = FakeSink()

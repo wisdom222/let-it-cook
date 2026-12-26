@@ -241,12 +241,14 @@ public final class VoicePlayer {
         let n = pcm.count / 2
         guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { played(); return }
         buf.frameLength = AVAudioFrameCount(n)
-        var samples = [Int16](repeating: 0, count: n)
-        _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
         let dst = buf.floatChannelData![0]
-        for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
-        onLevel?(AudioLevel.level(samples))
+        pcm.withUnsafeBytes { bytes in
+            for i in 0..<n {
+                dst[i] = Float(bytes.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)) / 32768
+            }
+        }
         if !engine.isRunning {
+            if lastPacket != nil { node.stop() }  // Core Audio stopped with old samples still scheduled
             do { try engine.start() } catch { played(); return }
         }
         let id = UUID()
@@ -262,6 +264,10 @@ public final class VoicePlayer {
         }
         // A running node with no scheduled samples can render a silent first block.
         if !node.isPlaying { node.play() }
+        if let onLevel {
+            let energy = UnsafeBufferPointer(start: dst, count: n).reduce(0.0) { $0 + Double($1) * Double($1) }
+            onLevel(AudioLevel.level(rms: (energy / Double(n)).squareRoot()))
+        }
     }
 
     /// Barge-in: drop whatever is still queued.

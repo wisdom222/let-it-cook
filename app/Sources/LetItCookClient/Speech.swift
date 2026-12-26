@@ -226,6 +226,9 @@ public final class OpenAISpeech: SpeechEngine {
     var caption: ((String) -> Void)?
 
     private let lock = NSLock()
+    // Stop invalidates the line immediately, then waits for the packet in flight.
+    // A sink can also call stop synchronously from inside play.
+    private let playback = NSRecursiveLock()
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var generation = 0
@@ -256,23 +259,24 @@ public final class OpenAISpeech: SpeechEngine {
     public func speak(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        lock.lock()
-        queue.append(String(t.prefix(4_000)))
-        let start = worker == nil
-        let gen = generation
-        if start { worker = Task { [weak self] in await self?.drain(gen) } }
-        lock.unlock()
+        lock.withLock {
+            queue.append(String(t.prefix(4_000)))
+            if worker == nil { worker = Task { [weak self, generation] in await self?.drain(generation) } }
+        }
     }
 
     public func stop() {
-        lock.lock()
-        generation += 1
-        queue.removeAll()
-        worker?.cancel()
-        worker = nil
-        lock.unlock()
-        sink.flush()
-        fallback?.stop()
+        let old = lock.withLock {
+            generation &+= 1
+            queue.removeAll()
+            defer { worker = nil }
+            return worker
+        }
+        old?.cancel()
+        playback.withLock {
+            sink.flush()
+            fallback?.stop()
+        }
     }
 
     func next(_ gen: Int) -> String? {
@@ -285,10 +289,13 @@ public final class OpenAISpeech: SpeechEngine {
         return queue.removeFirst()
     }
 
-    func current(_ gen: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return gen == generation && !Task.isCancelled
+    @discardableResult
+    private func deliver(_ gen: Int, _ body: () -> Void) -> Bool {
+        playback.withLock {
+            guard lock.withLock({ gen == generation }), !Task.isCancelled else { return false }
+            body()
+            return true
+        }
     }
 
     /// One line at a time; each line's audio is scheduled while it streams,
@@ -298,32 +305,31 @@ public final class OpenAISpeech: SpeechEngine {
             var pending = Data()
             var played = false
             let line = AudioCaption(speed: speed) { [weak self] part in
-                guard let self, self.current(gen) else { return }
-                self.caption?(part)
+                self?.deliver(gen) { self?.caption?(part) }
             }
             line.update(text, final: false)
             do {
                 for try await bytes in fetch(request(for: text)) {
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
-                        guard current(gen) else { return }
-                        line.play(pending.prefix(Self.chunkBytes), on: sink)
+                        guard deliver(gen, { line.play(pending.prefix(Self.chunkBytes), on: sink) }) else { return }
                         pending.removeFirst(Self.chunkBytes)
                         played = true
                     }
                 }
-                guard current(gen) else { return }
                 let even = pending.count - pending.count % 2
-                if even > 0 { line.play(pending.prefix(even), on: sink); played = true }
-                guard played else { throw FetchError.empty }
-                line.update(text, final: true)
+                guard played || even > 0 else { throw FetchError.empty }
+                deliver(gen) {
+                    if even > 0 { line.play(pending.prefix(even), on: sink) }
+                    line.update(text, final: true)
+                }
             } catch {
-                guard current(gen) else { return }
                 let local = played ? nil : fallback
                 let note = local == nil ? "showing the text" : "using the on-device voice"
-                onError?("cloud voice failed: \(Self.describe(error)), \(note)")
-                guard current(gen) else { return }
-                if let local { local.speak(text) } else { line.update(text, final: true) }
+                deliver(gen) { onError?("cloud voice failed: \(Self.describe(error)), \(note)") }
+                deliver(gen) {
+                    if let local { local.speak(text) } else { line.update(text, final: true) }
+                }
             }
         }
     }

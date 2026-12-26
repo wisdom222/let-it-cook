@@ -83,12 +83,15 @@ import LetItCookCore
         try player.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: count)
         try #require(player.engine.isInManualRenderingMode && player.engine.manualRenderingMode == .offline)
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        var level: Double?
+        player.onLevel = { level = $0 }
         for seed in [131, 707, 321] {
             let samples = (0..<Int(count)).map { Int16(truncatingIfNeeded: $0 * seed) }
             var packet = Data([1])
             packet.append(PCMChunker.littleEndian(samples))
             packet.append(0)  // an unaligned slice and a trailing half sample
             player.play(packet.dropFirst())
+            #expect(level == AudioLevel.level(samples))
             let status = try player.engine.renderOffline(count, to: buffer)
             try #require(status == .success && buffer.frameLength == count)
             let channel = try #require(buffer.floatChannelData?[0])
@@ -103,6 +106,24 @@ import LetItCookCore
         let deadline = ContinuousClock.now + .seconds(3)
         while player.engine.isRunning && .now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!player.engine.isRunning)
+    }
+
+    @Test func aDeviceStopDropsQueuedAudioBeforeTheNextPacket() throws {
+        let player = VoicePlayer(), count: AVAudioFrameCount = 960
+        defer { player.stop() }
+        let format = player.format
+        try player.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: count)
+        try #require(player.engine.isInManualRenderingMode)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        for n in 1...4 {
+            player.play(Data(count: Int(count) * 4))
+            player.engine.stop()  // Core Audio stopped without a user flush
+            let samples = (0..<Int(count)).map { Int16(truncatingIfNeeded: ($0 + 1) * n) }
+            player.play(PCMChunker.littleEndian(samples))
+            try #require(try player.engine.renderOffline(count, to: buffer) == .success)
+            let channel = try #require(buffer.floatChannelData?[0])
+            #expect(samples.indices.allSatisfy { channel[$0] == Float(samples[$0]) / 32768 })
+        }
     }
 
     @Test func speechRangesKeepGraphemesIntact() {
