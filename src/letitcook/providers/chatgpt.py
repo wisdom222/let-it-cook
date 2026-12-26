@@ -30,7 +30,7 @@ What Let it Cook does and does not do here:
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
-One app-server process is shared per event loop, launch command and working directory.
+One app-server is shared per event loop, executable and working directory.
 """
 
 from __future__ import annotations
@@ -363,7 +363,7 @@ def disabled_mcp_servers(argv: Sequence[str]) -> set[str]:
     }
 
 
-async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
+async def verify_no_mcp(client: "CodexClient") -> None:
     """Ask the running app-server which MCP servers it has. Every one must be a
     server Let it Cook turned off, with no tools. Anything else, or no answer,
     stops the provider before any thread starts (fail closed)."""
@@ -383,7 +383,7 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
             raise ProviderError("could not confirm that Codex MCP servers are off (unexpected answer)")
         for server in data:
             name = server.get("name") if isinstance(server, dict) else None
-            if name not in disabled or server.get("tools"):
+            if name not in client.disabled or server.get("tools"):
                 raise ProviderError(
                     f"the Codex MCP server {name!r} is still on, so Let it Cook will not use this Codex. "
                     "Disable it in ~/.codex/config.toml"
@@ -510,8 +510,9 @@ class CodexClient:
     """JSON-RPC client for `codex app-server`. Routes server requests and
     notifications to the thread they belong to."""
 
-    def __init__(self, transport: Transport):
+    def __init__(self, transport: Transport, argv: Sequence[str] = ()):
         self.t = transport
+        self.disabled = disabled_mcp_servers(argv)
         self._next = 0
         self._pending: dict[Any, asyncio.Future] = {}
         self._threads: dict[str, asyncio.Queue] = {}
@@ -619,26 +620,45 @@ class CodexClient:
                 await asyncio.gather(self._reader, return_exceptions=True)
 
 
-_Key = tuple[asyncio.AbstractEventLoop, tuple[str, ...], str | None]
+_Key = tuple[asyncio.AbstractEventLoop, str | tuple[str, ...], str | None]
 _CLIENTS: dict[_Key, CodexClient] = {}
 _LOCKS: dict[_Key, asyncio.Lock] = {}
 
 
 async def shared_client(
-    argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None = None
+    argv: str | list[str],
+    cwd: str | None,
+    transport_factory: Callable[[list[str], str | None], Transport] | None = None,
 ) -> CodexClient:
-    key = asyncio.get_running_loop(), tuple(argv), cwd
-    async with _LOCKS.setdefault(key, asyncio.Lock()):
+    # Probe CLI features and construct overrides once per process. On reuse
+    # check the running server itself before handing it a new prompt.
+    key = asyncio.get_running_loop(), argv if isinstance(argv, str) else tuple(argv), cwd
+    lock = _LOCKS.setdefault(key, asyncio.Lock())
+
+    def check_open():
+        if _LOCKS.get(key) is not lock:  # close_all detached this start, including any queued callers
+            raise ProviderError("the Codex CLI was stopped")
+
+    async with lock:
+        check_open()
         client = _CLIENTS.get(key)
         if client is not None and not client.closed:
+            await verify_no_mcp(client)
             return client
+        if isinstance(argv, str):
+            if not trusted_executable(argv):
+                raise ProviderError(ownership_issue() or INSTALL_HINT)
+            argv = await asyncio.to_thread(launch_argv, argv)
+            check_open()
         transport = (transport_factory or ProcessTransport)(argv, cwd)
-        client = CodexClient(transport)
+        client = CodexClient(transport, argv)
         try:
             if hasattr(transport, "start"):
                 await transport.start()
+                check_open()
             await client.start()
-            await verify_no_mcp(client, disabled_mcp_servers(argv))
+            await verify_no_mcp(client)
+            check_open()
         except BaseException:
             await client.close()
             raise
@@ -718,15 +738,10 @@ class ChatGPTProvider:
         self.turn_timeout_s = turn_timeout_s
         self.timing = StreamTiming()
 
-    def _launch(self) -> list[str]:
-        if self._argv is None:
-            if not self.codex_bin:
-                raise ProviderError(ownership_issue() or INSTALL_HINT)
-            self._argv = launch_argv(self.codex_bin)
-        return self._argv
-
     async def _client(self) -> CodexClient:
-        argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+        argv = self._argv or self.codex_bin
+        if not argv:
+            raise ProviderError(ownership_issue() or INSTALL_HINT)
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         return await shared_client(argv, self.workdir, self._factory)

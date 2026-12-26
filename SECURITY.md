@@ -27,6 +27,8 @@ A local model on a remote endpoint still sends data off this Mac. Check the shar
 
 The Mac checks the server address before connecting. The WebSocket handshake, API key check, web lookup and cloud speech requests refuse redirects. Enter the final endpoint when configuring your own service. The opening message identifies the capture mode, display geometry and selected app. After the handshake, the Mac checks the service’s reported destinations before sharing frames, microphone data, control lists or task text. A new recipient closes the session for review. The last typed request can return to the command box for you to submit again. A local speech choice blocks recording if the connected service cannot confirm local recognition on this Mac. An older service may omit its destinations. An external service can misreport or forward data. Use only servers you trust.
 
+When Codex is selected, the built-in service can start the CLI after the Mac accepts the session, even with Memory off. Startup checks the account and can contact OpenAI. It sends no task or screen. The service checks the running process for enabled MCP tools before each new prompt and rebuilds its launch settings whenever it starts a new process.
+
 ## On disk
 
 - The app keeps keys in Keychain. It strips inherited `*_API_KEY` variables before supplying selected keys to its child process. A service launched from a terminal uses that shell's environment. Avoid placing keys in shell history, tracked files or diagnostics.

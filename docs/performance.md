@@ -525,6 +525,12 @@ A loopback HTTP/1.1 server returned the same tiny synthetic response for 32 cons
 
 This isolates Python HTTP handling and local connection setup. It excludes TLS, inference, internet latency and screen capture. [The loopback regression](../tests/test_http_client_loops.py) checks connection reuse and blocks server cookies between calls. Once a terminal event is received the stream reader allows at most four trailing lines and a 20 ms timeout to recover a reusable connection. The first text chunk is still delivered immediately. A provider can close a socket or prevent reuse.
 
+### Starting the Codex planner
+
+On the same Mac, a Python client sent 13 dry-run tasks over a Unix-socket WebSocket to a warmed service. Each build ran four blocks in alternating order. From submitting text to the first command, [b21e103](https://github.com/wisdom222/let-it-cook/commit/b21e103531cdeb008daacf927e44ca80d8a54ca9) took 38.93 ms at the median and 50.35 ms at p95 across 52 requests. Checking the running process took 1.17 and 6.92 ms. Both versions used the [local CLI stand-in](../tests/codex_stub.py) and simulated acknowledgements. These numbers exclude real Codex inference, network latency and macOS input.
+
+Each block used one app-server. Command-line feature and MCP discovery ran 14 times each before and once each after. The revised service checked both pages of the running server's tool status before every request. In four separate sessions held open for 1.75 seconds without approval, the earlier version read the stub's account status four times and the revised version never started the stub.
+
 ### Realtime connections on the Mac
 
 We ran a TLS WebSocket server on loopback with a temporary certificate for its IP. Each run opened four warm-up connections, then 400 sequential and 12 concurrent connections. Four adapters took turns (OpenAI Live and Realtime planning, Gemini Live and Qwen Live). Each session had its own test key, text, PCM and image bytes. The timer covers connection setup through close, including the local server replies. A second timer measured when an already queued event loop callback could run.

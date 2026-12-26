@@ -1,13 +1,11 @@
-"""Warm only the selected path: a session with the Codex planner starts its
-app-server when it opens, so the first request does not wait for it. One
-app-server, never two; nothing about the screen is sent; closing the session
-mid-start leaves no process; other planners start nothing. Stub Codex only."""
+"""Start one Codex app-server after the Mac accepts the session. Stub Codex only."""
 
 import asyncio
 import json
 import time
 from tempfile import TemporaryDirectory
 
+import pytest
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
@@ -28,6 +26,13 @@ def stub_settings(codex, **env):
 
 def app_servers(codex):
     return [e for e in codex.entries() if e.get("argv", [None])[0] == "app-server"]
+
+
+def check_one_start(codex):
+    argv = [e["argv"] for e in codex.entries() if "argv" in e]
+    assert len(app_servers(codex)) == 1
+    assert argv.count(["features", "list"]) == 1
+    assert sum(a[-3:] == ["mcp", "list", "--json"] for a in argv) == 1
 
 
 async def session(hub, work):
@@ -69,28 +74,64 @@ def config(codex):
 START_S = 2.0  # the stub app-server's injected start
 
 
-def test_the_app_server_starts_when_the_session_opens_and_serves_the_first_task(codex):
-    stub_settings(codex, CODEX_STUB_START_MS=int(START_S * 1000))
+async def sync(ws, s, audio=False):
+    previous = s.state
+    if audio:
+        await ws.send(session_mod.HEADER.pack(2, 0, 1) + b"\0\0")
+    else:
+        await send(ws, "memory.set", text="")
+    await send(ws, "client.state", held=[])  # wait for the service to process the preceding packet
+    async with asyncio.timeout(5):
+        while s.state is previous:
+            await asyncio.sleep(0.01)
 
-    async def work(ws, s):
-        # While the user is still talking: wait for the warm-up itself, not a
-        # wall-clock window (a cold interpreter can take over a second just
-        # to launch the stub).
-        assert s.warming is not None
-        await asyncio.wait_for(asyncio.shield(s.warming), 30)
-        assert len(app_servers(codex)) == 1  # started before any request
-        assert not [e for e in codex.entries() if "in" in e and e["in"].get("method") == "thread/start"]
-        return await run_task(ws)
 
+def run(codex, work):
     async def go():
         try:
             return await session(Hub(config(codex)), work)
         finally:
             await chatgpt.close_all()
 
-    first, state = asyncio.run(go())
+    return asyncio.run(go())
+
+
+def test_unaccepted_session_never_launches_codex(codex):
+    async def work(ws, s):
+        await ws.send(jpeg_frame())
+        await send(ws, "client.state", held=[])
+        await ws.send(session_mod.HEADER.pack(4, 0, 1) + b"\0\0")  # Live, not push to talk
+        await ws.send(session_mod.HEADER.pack(2, 0, 1) + b"\0")  # broken recording
+        await send(ws, "memory.set", text=42)
+        async with asyncio.timeout(5):
+            for _ in range(2):
+                while json.loads(await ws.recv())["type"] != "error":
+                    pass
+        assert s.warming is None
+
+    run(codex, work)
+    assert codex.entries() == []
+
+
+@pytest.mark.parametrize("audio", [False, True])
+def test_accepted_session_warms_once_and_serves_the_first_task(codex, audio):
+    stub_settings(codex, CODEX_STUB_START_MS=int(START_S * 1000))
+
+    async def work(ws, s):
+        assert s.warming is None
+        await sync(ws, s, audio)
+        started = s.warming
+        assert started is not None
+        await sync(ws, s)
+        await asyncio.wait_for(asyncio.shield(s.warming), 30)
+        assert started is s.warming
+        assert len(app_servers(codex)) == 1  # started before any request
+        assert not [e for e in codex.entries() if "in" in e and e["in"].get("method") == "thread/start"]
+        return await run_task(ws)
+
+    first, state = run(codex, work)
     assert state == "done"
-    assert len(app_servers(codex)) == 1  # the task reused it
+    check_one_start(codex)
     # A request that waited for a start would take at least START_S.
     assert first < START_S, f"first command {first * 1000:.0f} ms: the {START_S:.0f} s start was not hidden"
 
@@ -99,23 +140,19 @@ def test_a_request_during_the_start_waits_for_it_and_starts_no_second_one(codex)
     stub_settings(codex, CODEX_STUB_START_MS=600)
 
     async def work(ws, s):
+        await sync(ws, s)
         return await run_task(ws)  # at once, while the app-server is still starting
 
-    async def go():
-        try:
-            return await session(Hub(config(codex)), work)
-        finally:
-            await chatgpt.close_all()
-
-    _, state = asyncio.run(go())
+    _, state = run(codex, work)
     assert state == "done"
-    assert len(app_servers(codex)) == 1
+    check_one_start(codex)
 
 
 def test_closing_the_session_mid_start_leaves_no_app_server(codex):
     stub_settings(codex, CODEX_STUB_START_MS=3000)
 
     async def work(ws, s):
+        await sync(ws, s)
         await asyncio.sleep(0.3)
         assert s.warming is not None and not s.warming.done()
         return s
@@ -136,7 +173,8 @@ def test_other_planners_start_nothing(monkeypatch):
     monkeypatch.setattr(session_mod, "get_provider", lambda *a, **k: built.append(a) or None)
 
     async def work(ws, s):
-        await asyncio.sleep(0.1)
+        await sync(ws, s)
+        await sync(ws, s, audio=True)
         return s.warming
 
     for provider in ("fake:demo", "openai:gpt-6-luna", "openrouter:google/gemini-3.1-flash-lite"):

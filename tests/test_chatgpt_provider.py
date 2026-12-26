@@ -506,6 +506,33 @@ def test_shared_app_server_belongs_to_one_loop_and_working_directory():
         assert a.closed and c.closed and a._reader.done() and c._reader.done()
 
 
+def test_shutdown_during_start_cannot_republish_a_client():
+    async def run():
+        opening, release = asyncio.Event(), asyncio.Event()
+
+        class Starting(MemoryTransport):
+            async def start(self):
+                opening.set()
+                await release.wait()
+
+        server = Starting()
+        peer = asyncio.create_task(fake_codex(server, None))
+        try:
+            pending = asyncio.create_task(chatgpt.shared_client(["stub"], None, lambda *_: server))
+            await asyncio.wait_for(opening.wait(), 1)
+            await chatgpt.close_all()
+            release.set()
+            with pytest.raises(ProviderError, match="stopped"):
+                await asyncio.wait_for(pending, 1)
+            assert not chatgpt._CLIENTS
+            assert not server.sent
+        finally:
+            await chatgpt.close_all()
+            peer.cancel()
+
+    asyncio.run(run())
+
+
 def test_a_cancelled_start_releases_the_transport_before_handshake():
     async def run():
         started, closed = asyncio.Event(), asyncio.Event()
@@ -938,6 +965,44 @@ def test_a_hung_turn_times_out_and_is_interrupted(codex, monkeypatch):
 
     asyncio.run(go())
     assert any(e.get("in", {}).get("method") == "turn/interrupt" for e in codex.entries())
+
+
+def test_a_live_server_must_still_report_no_tools_before_the_next_prompt(codex, monkeypatch):
+    async def go():
+        try:
+            p = provider_for(codex)
+            await p.warm()
+            client = next(iter(chatgpt._CLIENTS.values()))
+            original = client.request
+
+            async def changed(method, *a, **kw):
+                if method == "mcpServerStatus/list":
+                    return {"data": [{"name": "demo-server", "tools": {"send": {}}}]}
+                return await original(method, *a, **kw)
+
+            monkeypatch.setattr(client, "request", changed)
+            with pytest.raises(ProviderError, match="still on"):
+                _ = [c async for c in provider_for(codex).stream(MSGS)]
+            assert not any(e.get("in", {}).get("method") == "thread/start" for e in codex.entries())
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(go())
+
+
+def test_new_codex_process_rechecks_current_cli_configuration(codex):
+    async def go():
+        p = provider_for(codex)
+        try:
+            await p.warm()
+            await chatgpt.close_all()
+            codex.mode("mcp-list-fails")
+            with pytest.raises(ProviderError, match="could not list"):
+                await p.warm()
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(go())
 
 
 def test_one_codex_process_serves_many_turns(codex):

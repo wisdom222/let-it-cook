@@ -61,9 +61,6 @@ OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_CONTEXT = Recall({"preferences": [], "tasks": []})  # guide follow-ups with persistent memory off
-# Planners with a local process to start before the first request (Codex's
-# app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -345,7 +342,7 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
-        self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.warming = None
         self.display = 0
         self.live = None
         self._opening = None
@@ -536,19 +533,17 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
-        if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
+
+    def prepare_planner(self):
+        # Codex can refresh the account at startup. The Mac sends its sync
+        # (even when empty) and speech only after accepting session.created.
+        if self.warming is None and split_spec(self.cfg.provider)[0] in ("chatgpt", "codex"):
             self.warming = asyncio.create_task(self.warm_provider())
 
     async def warm_provider(self):
-        """Get the configured planner ready while the user is still speaking:
-        for Codex, start its app-server now (shared, so a request that comes
-        first waits for this start instead of a second one). Only that local
-        process starts; nothing about the screen is sent. Any failure is left
-        for the first request to report, as before."""
+        """Start the shared process without a prompt or screen. The task can retry."""
         try:
             await get_provider(self.cfg.provider, self.cfg).warm()
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
@@ -578,6 +573,8 @@ class Session:
                 self.drop_audio("overflow")
                 return
             self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
+            if not self.audio:
+                self.prepare_planner()
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -1047,6 +1044,7 @@ class Session:
                         self.break_continuity()
                     self._history.clear()
                     self._skip_history = self.current is not None  # a late result cannot undo a clear or correction
+                self.prepare_planner()
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
