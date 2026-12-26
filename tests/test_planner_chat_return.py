@@ -76,7 +76,7 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
                                 await send(ws, "client.state", **fresh)
                             # A new frame and its table, so the next turn can plan.
                             seq[0] += 1
-                            await ws.send(frame(seq=seq[0]))
+                            await ws.send(frame(seq=seq[0], ts=1.5))  # focus and pixels follow the action at 1
                             await send(ws, "media.frame.meta", seq=seq[0], display=7)
                             await send(ws, "ax.elements", **payload(*elements, seq=seq[0]))
                 elif kind == "confirm.request":

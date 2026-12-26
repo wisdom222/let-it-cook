@@ -601,7 +601,7 @@ def test_changes_during_the_working_label_are_before_the_input(after_send):
     brain.executor = WireSink(s)
     dispatch(brain, "click 10 10")
     assert brain.last_input.seq == brain.last_input.changes == 2
-    assert brain._moved_since_mutation() is after_send
+    assert brain.ring.changed_since(brain.last_input) is after_send
 
 
 @pytest.mark.parametrize("how", [None, "stop", "interrupt"])

@@ -704,7 +704,9 @@ A scripted planner kept repeating a step for up to six turns. Each row covers 12
 
 With incomplete evidence an edit may still run twice. The next plan must check for duplicates. A skipped edit stops the rest of its batch so a later Return cannot submit the old contents. After a failed completion check the same pixels on a heartbeat cannot reverse that decision. A different view or resumed capture allows a fresh assessment.
 
-If the Mac reports that the newest screenshot still predates the last action after the response timeout, the run ends unverified. A frame captured after input but delivered before its acknowledgement still counts. Older clients without capture timestamps retain the arrival-time fallback.
+If the newest screenshot still predates the last action after the response timeout, the run ends unverified. A frame captured after input but delivered before its acknowledgement still counts. Without a capture timestamp the service checks the JPEG send time before falling back to arrival time.
+
+We replayed nine orderings of screenshots, control tables and acknowledgements 25 times each through the Swift client. [041f98a](https://github.com/wisdom222/let-it-cook/commit/041f98a) sent 50 button presses without a verified frame and started planning on 50 old frames. Waiting for the newest view and rechecking it after the control read eliminated both errors. Of 225 trials, 100 reached the intended button, 25 handed a fresh view to the planner and 100 stopped. A missing reply cost the full 95 ms test budget. The default budget is 1.5 seconds. The client used synthetic pixels and intercepted commands, with a scripted planner and no system input.
 
 ### Command parsing on the Mac
 

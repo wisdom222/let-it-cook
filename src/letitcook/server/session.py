@@ -1789,25 +1789,38 @@ class Session:
         frame = self.ring.get(table.frame_seq) if table else None
         return frame.layout if frame else None
 
+    async def next_view(self, mark, *, controls=True, previous=None):
+        """One deadline for the newest post-input frame, its metadata and Mac controls."""
+
+        def ready(f):
+            return f.seq == self.ring.seq and (
+                not self.ring.current(f)
+                or (mark.precedes(f) and (not self._has_frame_meta or f.meta.get("meta_received")))
+            )
+
+        with suppress(TimeoutError):
+            async with asyncio.timeout(self.cfg.app_response_timeout_s):
+                if previous is not None:
+                    await self.elements.next_table(previous)
+                while True:
+                    view = await self.ring.wait_for(ready, newest=True, metadata=True)
+                    if controls and self.frame_ready(view):
+                        await self.elements.wait_for(view)
+                    if ready(view):  # the screen or its capture time may have changed during AX
+                        return view if self.frame_ready(view) else None
+
     async def after_typing(self, brain, previous, frame):
         """The new field value must belong to a frame captured after the edit."""
-        try:
-            async with asyncio.timeout(self.cfg.app_response_timeout_s):
-                await self.elements.next_table(previous)
-                await self.ring.wait_for(brain.last_input.precedes, newest=True, metadata=True)
-                table = await self.synced_table(timeout=0.3)
-                latest = self.ring.newest()
-                if (
-                    latest
-                    and latest.layout == frame.layout
-                    and self.frame_ready(frame)
-                    and table
-                    and table.observed_after(brain.last_input, latest, self.ring)
-                ):
-                    brain.executor.edit_mark = brain.last_input
-                    return table
-        except TimeoutError:
-            return None
+        latest = await self.next_view(brain.last_input, previous=previous)
+        if (
+            latest
+            and latest.layout == frame.layout
+            and self.frame_ready(frame)
+            and (table := self.current_table())
+            and table.observed_after(brain.last_input, latest, self.ring)
+        ):
+            brain.executor.edit_mark = brain.last_input
+            return table
 
     def instant_target(self, point=None):
         if point and "layout" in point:

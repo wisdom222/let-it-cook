@@ -28,6 +28,17 @@ class InputMark:
     def precedes(self, frame: Frame, *, require_capture=False) -> bool:
         return frame.seq > self.seq and shows_after(frame, self.sent, self.posted, require_capture=require_capture)
 
+    def too_early(self, frame: Frame) -> bool:
+        """The JPEG send time bounds capture even before its metadata arrives."""
+        if self.posted is None:
+            return False
+        stamp = _stamp(frame, "captured")
+        # An unchanged baseline isn't a late reply. Background launches can
+        # succeed without a repaint and already carry a workspace receipt.
+        if stamp is None and frame.seq > self.seq:
+            stamp = _stamp(frame, "client_ts")
+        return stamp is not None and stamp < self.posted
+
 
 class FrameRing:
     def __init__(self, size: int = 8):
@@ -184,13 +195,23 @@ class FrameRing:
     def seq(self) -> int:
         return self._seq
 
-    def changed_after(self, t: float) -> Frame | None:
-        """First kept frame marked changed with capture time > t."""
+    def changed_since(self, mark: InputMark | None) -> bool:
+        """Count a change even on a clock tie, unless it provably predates input."""
+        if mark is None or self.changes <= mark.changes:
+            return False
+        if mark.posted is None:
+            return True
         with self._lock:
-            for f in self._frames:
-                if f.changed and f.t > t:
-                    return f
-        return None
+            remaining = self.changes - mark.changes
+            for f in reversed(self._frames):
+                if not f.changed:
+                    continue
+                if f.seq <= mark.seq or not mark.too_early(f):
+                    return True
+                remaining -= 1
+                if not remaining:
+                    return False
+            return True  # an evicted change has no known capture time
 
     async def wait_for(
         self, predicate, timeout: float | None = None, poll: float | None = None, *, metadata=False, newest=False
@@ -255,8 +276,15 @@ class FrameRing:
         )
 
 
+def _stamp(frame: Frame, key: str) -> float | None:
+    value = frame.meta.get(key)
+    return value if (type(value) is float and math.isfinite(value)) or type(value) is int else None
+
+
 def shows_after(f: Frame, t: float, client_t: float | None, *, require_capture=False) -> bool:
-    captured = f.meta.get("captured")
-    if client_t is not None and type(captured) in (int, float) and math.isfinite(captured):
-        return captured > client_t
+    if client_t is not None:
+        if (captured := _stamp(f, "captured")) is not None:
+            return captured > client_t
+        if (sent := _stamp(f, "client_ts")) is not None and sent < client_t:
+            return False
     return not require_capture and f.t > t

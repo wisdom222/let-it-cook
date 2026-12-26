@@ -81,18 +81,14 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
         frame = brain.ring.newest()
         if not frame or not brain.elements or step.action == "plan":
             break
-        await brain.elements.wait_for(frame)
-        frame = brain.ring.newest()
+        if index == 1 or brain.cfg.dry_run:
+            await brain.elements.wait_for(frame)
+            frame = brain.ring.newest()
         if brain._stopping() or brain.ring.blocked(generation):
             return RunResult("stopped")
-        if index > 1 and not brain.cfg.dry_run and (not frame or not brain.last_input.precedes(frame)):
-            return RunResult("stopped", "Check the app before running again.")
         if not frame or not (table := brain.elements.for_frame(frame)):
             break
-        if strict and (
-            session.current_table() is not table
-            or any(el.get("layer") or el.get("dialog") for el in table.elements.values())
-        ):
+        if strict and (session.current_table() is not table or not table.unobstructed):
             break
         cmd = step.resolve(table, routine.request)
         if cmd is None:
@@ -142,10 +138,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
             if strict and step.action == "type":
                 if await session.after_typing(brain, table, frame) is None:
                     return RunResult("stopped", "The field was not verified. Nothing was submitted.")
-                continue
-            if not await brain.ring.wait_for(
-                brain.last_input.precedes, brain.cfg.app_response_timeout_s, newest=True, metadata=True
-            ):
+            elif not await session.next_view(brain.last_input, controls=routine.steps[index].action != "plan"):
                 return RunResult("stopped", "No new screen after the last action. Check the app before running again.")
     else:
         summary = "Routine finished"

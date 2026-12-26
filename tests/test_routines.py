@@ -286,6 +286,128 @@ def test_search_checks_when_the_updated_table_was_captured(tmp_path, monkeypatch
     asyncio.run(run())
 
 
+def focus_then_press():
+    plan = search().candidate("done").payload()
+    plan["steps"][0] = dict(action="focus", role="AXTextField", label="Search")
+    return plan
+
+
+@pytest.mark.parametrize("next_step", ["press", "plan"])
+@pytest.mark.parametrize("replacement", [False, True])
+def test_only_the_newest_post_input_view_can_resume_a_routine(tmp_path, monkeypatch, next_step, replacement):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            plan = focus_then_press()
+            if next_step == "plan":
+                plan["steps"][1] = dict(action="plan")
+            await client.register(plan)
+            planner = FakeProvider(script=['done "checked"\n'])
+            plans = []
+
+            def provider(*args):
+                plans.append(client.session.ring.seq)
+                return planner
+
+            monkeypatch.setattr("letitcook.server.session.get_provider", provider)
+
+            def repaint(c):
+                c.frame(dict(BUTTON, n=5))
+                c.frame(dict(BUTTON, n=6))
+                c.session.ring.newest().meta["captured"] = 0.4  # late repaint from before focus
+                if replacement:
+                    asyncio.get_running_loop().call_later(0.01, c.frame, dict(BUTTON, n=7))
+
+            client.after = repaint
+            result = await client.ask()
+            assert plans == ([4] if replacement and next_step == "plan" else [])
+            if replacement and next_step == "press":
+                assert client.lines == ["focus #1", "press #7"]
+                assert result["state"] == "done"
+            elif not replacement:
+                assert result["state"] == "stopped" and client.lines == ["focus #1"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_routine_rechecks_a_frame_after_waiting_for_controls(tmp_path, monkeypatch, replaced):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register(focus_then_press())
+            s = client.session
+            planner = FakeProvider(script=['done "checked"\n'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+
+            def repaint():
+                s.media(HEADER.pack(1, 2, 2) + jpeg())
+                if replaced:
+                    s.ring.newest().meta.update(captured=2, meta_received=True)
+
+            wait = s.elements.wait_for
+            reads = []
+
+            async def replace(frame, *args, **kwargs):
+                reads.append(frame.seq)
+                if frame.seq == 2:
+                    if replaced:
+                        s.media(HEADER.pack(1, 3, 3) + jpeg())
+                        s.ring.newest().meta.update(captured=3, meta_received=True)
+                        asyncio.get_running_loop().call_soon(s.elements.put, table(dict(BUTTON, n=7), seq=3))
+                    else:
+                        frame.meta.update(captured=0.1, meta_received=True)
+                    s.elements.put(table(dict(BUTTON, n=5), seq=2))
+                return await wait(frame, *args, **kwargs)
+
+            def after(c):
+                asyncio.get_running_loop().call_later(0.005, repaint)
+
+            client.after, s.elements.wait_for = after, replace
+            result = await client.ask()
+            assert not planner.calls and 2 in reads
+            assert (result["state"] == "done") == replaced
+            assert client.lines == ["focus #1"] + (["press #7"] if replaced else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("arrival", ["missing", "before", "after", "pause"])
+def test_routine_waits_for_known_split_metadata_even_on_a_heartbeat(tmp_path, monkeypatch, arrival):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register(focus_then_press())
+            s = client.session
+
+            async def meta(seq, captured):
+                await client.receive(
+                    "media.frame.meta", seq=seq, width=128, height=96, display=1, scale=2.0, captured=captured
+                )
+
+            await meta(1, 0.1)
+
+            async def heartbeat():
+                await asyncio.sleep(0)  # after the acknowledgement
+                s.media(HEADER.pack(1, 2, 2) + jpeg())
+                s.elements.put(table(dict(BUTTON, n=8), seq=2))
+                if arrival == "pause":
+                    s.ring.set_held(True)
+                elif arrival != "missing":
+                    await asyncio.sleep(0.01)
+                    await meta(2, 0.4 if arrival == "before" else 0.6)
+
+            def repaint(c):
+                tasks.append(asyncio.create_task(heartbeat()))
+
+            tasks = []
+            client.after = repaint
+            result = await client.ask()
+            await asyncio.gather(*tasks)
+            assert (result["state"] == "done") == (arrival == "after")
+            assert client.lines == ["focus #1"] + (["press #8"] if arrival == "after" else [])
+            assert not s.ring._waiters
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("error", ["stale_target", "background_focus", "ax_focus_failed"])
 def test_posted_refusal_does_not_repeat_the_action(tmp_path, monkeypatch, error):
     async def run():

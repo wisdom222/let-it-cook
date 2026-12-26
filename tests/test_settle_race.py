@@ -19,7 +19,7 @@ import pytest
 from PIL import Image
 
 from letitcook.act.executor import ExecResult
-from letitcook.capture.ring import META_GRACE_S, FrameRing, shows_after
+from letitcook.capture.ring import META_GRACE_S, FrameRing, InputMark, shows_after
 from letitcook.decide.fake import FakeDecider
 from letitcook.providers.fake import FakeProvider
 from letitcook.server.session import HEADER
@@ -153,6 +153,31 @@ def test_shows_after_rules():
     assert not shows_after(f(10.5, 1.6), ack_t, None, require_capture=True)
 
 
+@pytest.mark.parametrize("capture", [None, False, "2", float("nan"), float("inf")])
+def test_an_early_jpeg_cannot_be_an_ack_even_if_its_capture_time_is_missing(capture):
+    frame = Frame(b"late", 1, 1, 11, meta={"client_ts": 1.4, "captured": capture})
+    assert not shows_after(frame, 10, 1.5)
+    frame.meta["client_ts"] = 1.5  # a tie can't rule out a response
+    assert shows_after(frame, 10, 1.5)
+    assert not shows_after(frame, 10, 1.5, require_capture=True)
+
+
+def test_changed_since_ignores_late_pre_input_frames_and_remembers_evicted_changes():
+    ring = FrameRing(3)
+    ring.push(Frame(b"start", 1, 1, 0))
+    mark = InputMark(*ring.mark(), 10, 1.5)
+    ring.push(Frame(b"before", 1, 1, 11, meta={"client_ts": 1.4}))
+    ring.push(Frame(b"also before", 1, 1, 12, meta={"captured": 1.3, "client_ts": 2}))
+    ring.push(Frame(b"beat", 1, 1, 13, changed=False))
+    assert not ring.changed_since(mark)
+    ring.push(Frame(b"beat", 1, 1, 14, changed=False))
+    assert ring.changed_since(mark)  # the first change's capture clock is no longer known
+    mark = InputMark(*ring.mark(), 14, 2)
+    assert not ring.changed_since(mark)
+    ring.push(Frame(b"tie", 1, 1, 14, meta={"captured": 2}))
+    assert ring.changed_since(mark)
+
+
 def test_completion_tracks_the_recipient_even_before_the_next_frame():
     async def run(target):
         async with client("background", target_app=target) as (_, s):
@@ -184,7 +209,7 @@ def test_ring_waits_by_capture_time():
     asyncio.run(go())
 
 
-def click_then_done_brain(captured, action="click 746 519", claim=True):
+def click_then_done_brain(captured, action="click 746 519", claim=True, **meta):
     """A brain whose `click; done` gets one changed frame while the click is
     in flight: it reaches the ring before the ack (session time earlier than
     the ack's), with `captured` on the client clock; the client posted the
@@ -202,7 +227,7 @@ def click_then_done_brain(captured, action="click 746 519", claim=True):
         res = await run(cmd, frame)
         if cmd.raw == action:
             arrived = brain.clock.now()
-            brain.ring.push(Frame(b"\xff\xd8moved", 1280, 831, arrived, meta={"captured": captured}))
+            brain.ring.push(Frame(b"\xff\xd8moved", 1280, 831, arrived, meta=dict(captured=captured, **meta)))
             res.posted_client_t, res.posted_t = 1.5, arrived + 0.05  # the ack lands after the frame
         return res
 
@@ -224,6 +249,13 @@ def test_frame_captured_at_the_clicks_own_time_is_a_change_for_done():
     # A coarse client clock can stamp the change with the post time itself.
     result, provider = click_then_done_brain(captured=1.5)
     assert result.status == "done" and result.summary == "submitted" and len(provider.calls) == 1
+
+
+@pytest.mark.parametrize("claim", [False, True])
+def test_late_pre_input_jpeg_cannot_confirm_or_retry_while_metadata_is_pending(claim):
+    result, provider = click_then_done_brain(None, claim=claim, client_ts=1.4)
+    assert len(provider.calls) == 1
+    assert result.status == "unverified" and "before" in result.error
 
 
 @pytest.mark.parametrize("action", ["click 746 519", "press return", 'type "abc"', "press tab"])

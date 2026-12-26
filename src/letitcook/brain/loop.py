@@ -2110,7 +2110,7 @@ class Brain:
         if self._response is None:
             return False
         cmd, self._last_mutating_cmd = self._last_mutating_cmd, None
-        if await self._response or cmd is None or self._moved_since_mutation():
+        if await self._response or cmd is None or self.ring.changed_since(self.last_input):
             return False
         if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
             hint = (
@@ -2123,31 +2123,6 @@ class Brain:
             return False
         self.feedback.append(f"No visible screen change after {cmd.as_written}. {hint}")
         return True
-
-    def _moved_since_mutation(self) -> bool:
-        """The ring counted a changed frame since the last click or Return.
-        Counted, not timed: a coarse clock  can stamp the frame that
-        shows the change with the input's own time, and a client's frame can
-        arrive before the input's acknowledgement.
-
-        With the client's post time (the same client clock as each frame's
-        `captured`, as in ring.shows_after), a changed frame captured before
-        the input does not count, even when it arrived after the input was
-        sent; one captured at the input's own time does."""
-        mark = self.last_input
-        changes = self.ring.changes
-        if mark is None or changes <= mark.changes:
-            return False
-        if mark.posted is None:
-            return True
-        new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > mark.seq]
-        if len(new) < changes - mark.changes:
-            return True  # some fell out of the ring: their capture time is unknown
-        for f in new:
-            cap = f.meta.get("captured")
-            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= mark.posted:
-                return True
-        return False
 
     def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
@@ -2389,12 +2364,11 @@ class Brain:
             async with self._reading_plan():
                 unchanged = self._response is not None and await self._settle()
                 view = self.ring.visible()
-                if self._response and view and self.last_input and self.last_input.posted is not None:
-                    captured = view.meta.get("captured")
-                    if type(captured) in (float, int) and captured < self.last_input.posted and not self._stopping():
-                        result.status = "unverified"
-                        result.error = "the screen was captured before the last action. Check the app before retrying."
-                        break
+                mark = self.last_input if self._response else None
+                if mark and view and mark.too_early(view) and not self._stopping():
+                    result.status = "unverified"
+                    result.error = "the screen was captured before the last action. Check the app before retrying."
+                    break
                 if not self._stopping() and self._after_repeat(changes0, result, last=last):
                     break
                 if self._done_summary:
