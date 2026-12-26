@@ -163,12 +163,18 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        review = {}
+        if target == "securetextfield" and not cmd.uses_button:
+            # The Mac compares the exact line locally. Never show or announce it.
+            cmd.password_field = True
+            review["password_line"] = cmd.raw
+            what = f"{cmd.verb.capitalize()} in a password field"
         if self.held:
             what += " (held: " + ", ".join(sorted(self.held)) + ")"
         if self.live_aim:
             self.live_aim.reviewed = True
         held = self.reported_held()
-        return await self.s.confirm(what, self.s.cmd_id) and self.reported_held() == held
+        return await self.s.confirm(what, self.s.cmd_id, **review) and self.reported_held() == held
 
     async def _apply(self, cmd, v):
         s = self.s
@@ -294,6 +300,8 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.password_field:
+            item["password_field"] = True
         if point := target(cmd, frame):
             item["target"] = point
         if self.instant and cmd.verb == "press":

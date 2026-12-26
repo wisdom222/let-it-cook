@@ -463,8 +463,9 @@ private func step(_ id: String, _ line: String) -> Step {
     let lines = [#"type "private phrase""#, #"type #9 "private phrase""#, #"say "private phrase""#,
                  #"done "private phrase""#, #"point 1 2 "private phrase""#, "bad private phrase"]
     tasks[0].steps = lines.map { Step.record(id: "step", line: $0, ok: true, via: "test") }
+    tasks[0].steps.append(Step.record(id: "step", line: "press 7", ok: true, via: "test", password: true))
     let json = String(decoding: try JSONEncoder().encode(tasks), as: UTF8.self)
-    for value in ["private phrase", "292990", "Bearer", "hidden"] { #expect(!json.contains(value)) }
+    for value in ["private phrase", "292990", "Bearer", "hidden", "press 7", "Pressed 7"] { #expect(!json.contains(value)) }
     tasks[0].state = "done"
     tasks[1].state = "queued"
     tasks[2].run = "old/3"

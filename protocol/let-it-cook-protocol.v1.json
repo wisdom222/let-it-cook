@@ -528,6 +528,7 @@
         "frame_seq": {"type": "integer", "minimum": 0},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "The client.state revision for a direct action or for typing, pressing or holding keys in the foreground. Reject if the foreground process or key recipient changed. Releases always run."},
         "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
+        "password_field": {"type": "boolean", "description": "Require the same secure field and a matching local approval. This flag cannot grant approval."},
         "find_menu": {"type": "boolean", "description": "For press cmd+f, require the reported window and its enabled Find menu item. Use AXPress once and never synthesize the chord."},
         "tab_action": {"enum": ["next", "previous", "new"], "description": "For a direct tab request, check the native selection in the same window. Return observed.tab only when the transition matches."},
         "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
@@ -591,8 +592,10 @@
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
+        "password_line": {"type": "string", "minLength": 1, "description": "Compare this line byte for byte with a single command. Never display, announce or log it."},
         "search_term": {"type": "string", "minLength": 1, "maxLength": 40}
       },
+      "dependentSchemas": {"password_line": {"required": ["cmd_id"], "properties": {"cmd_id": {"type": "string", "minLength": 1}}}},
       "if": {"required": ["search_term"]}, "then": {"properties": {"cmd_id": {"type": "null"}}},
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
                    {"confirm_id": "0005", "cmd_id": null, "summary": "Search for “jv”", "search_term": "jv", "countdown_s": 60}]

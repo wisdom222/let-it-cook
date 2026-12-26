@@ -1686,7 +1686,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step.record(id: c.cmd_id, line: c.line, ok: out.ok, via: out.via)
+        var s = Step.record(id: c.cmd_id, line: c.line, ok: out.ok, via: out.via, password: c.password_field == true)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1703,10 +1703,11 @@ final class AppState: ObservableObject {
 extension Step {
     /// Keep timing and action metadata. Never duplicate a dictated value,
     /// model answer or drawing payload into history or Copy log.
-    static func record(id: String, line: String, ok: Bool, via: String) -> Step {
+    static func record(id: String, line: String, ok: Bool, via: String, password: Bool = false) -> Step {
         func item(_ raw: String, _ description: String) -> Step {
             Step(id: id, line: raw, text: description, status: ok ? .done : .failed, ok: ok, via: via)
         }
+        if password { return item("protected", "Password field input") }
         guard let c = CommandParser.parse(line)?.command else { return item("unknown", "Unknown step") }
         switch c {
         case .type, .typeElement: return item("type", "Typed text")

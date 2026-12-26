@@ -172,14 +172,15 @@ public enum AXSearch {
 
     typealias Focus = (role: String, title: String, context: String)
 
-    static func focus(of a: NSRunningApplication?, document: Bool) -> (info: Focus, window: AXNode?)? {
+    static func focus(of a: NSRunningApplication?, document: Bool) -> (info: Focus, window: AXNode?, password: AXNode?)? {
         guard let a, !CredentialWindows.hidden(a) else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         let labels = AXNode.labels + [kAXParentAttribute] + (document ? FindBar.visibility : [])
         guard let f = root.focused, let fields = f.read(labels + ["AXPlaceholderValue", kAXHelpAttribute]),
               let (raw, subrole) = AXNode.kind(fields) else { return nil }
-        let role = isSecure(role: raw, subrole: subrole) ? "AXSecureTextField" : reportedRole(role: raw, subrole: subrole)
+        if isSecure(role: raw, subrole: subrole) { return (("AXSecureTextField", "", ""), nil, f) }
+        let role = reportedRole(role: raw, subrole: subrole)
         func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
         var title = ElementContext.name(title: text(kAXTitleAttribute), label: text(kAXDescriptionAttribute),
                                         placeholder: text("AXPlaceholderValue"), help: text(kAXHelpAttribute))
@@ -205,7 +206,7 @@ public enum AXSearch {
             if !title.isEmpty && !context.isEmpty { break }
             p = try? n.link(fields[kAXParentAttribute])
         }
-        return ((role, title, context), window)
+        return ((role, title, context), window, nil)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

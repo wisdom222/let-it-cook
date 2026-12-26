@@ -700,7 +700,9 @@ def required_target(cmd: Command, targets: Sequence[dict], under: str = "") -> s
         field = secure or el.get("role") in TEXT_INPUT_ROLES
         if field and cmd.verb in ("click", "double", "el_press"):
             continue  # focusing a field alone never fills it
-        if secure or any(sensitive_name(n, field) for n in element_names(el)):
+        if secure:
+            return "target is securetextfield"
+        if any(sensitive_name(n, field) for n in element_names(el)):
             return f"target is {element_describe(el)}"
         dialog = element_dialog(el)
         if dialog and not BACKS_OUT.fullmatch(element_name(el)) and sensitive_name(dialog):

@@ -160,6 +160,7 @@ public final class ClientSession {
             pendingElements = nil
             noteFindWindow(nil)
             lastFocus = nil
+            lastPassword = nil
             lastFocusAfter = nil
             overlay?.model.cancelPreview()
         }
@@ -200,6 +201,12 @@ public final class ClientSession {
     private var findWindow: AXNode?
     private var frontRevision: UInt32 = 0
     var lastFocus: AXSearch.Focus?
+    var lastPassword: AXNode? {
+        didSet {
+            if let review = passwordReview, !InputFocus.password(review.field).matches(lastPassword) { passwordReview = nil }
+        }
+    }
+    private var passwordReview: (request: ConfirmRequest, field: AXNode, approvedUntil: Double?)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
@@ -442,9 +449,6 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
-        overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
-        }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
             self.send(EventType.drawEvent, e)
@@ -862,6 +866,7 @@ public final class ClientSession {
     }
 
     private func clearPendingInput() {
+        passwordReview = nil
         cancelFirstText()
         pin = nil
         centerScroll = false
@@ -1249,6 +1254,7 @@ public final class ClientSession {
     }
 
     private func invalidateFront() {
+        lastPassword = nil
         if firstText != nil, config.targetApp == nil || (config.mode == .drive && frontRevision != 0) {
             cancelFirstText()
             overlay?.model.showError("Front app changed. Try again.")
@@ -1272,6 +1278,7 @@ public final class ClientSession {
     }
 
     private func reportState() {
+        if let until = passwordReview?.approvedUntil, clock.now() > until { passwordReview = nil }
         noteFront(framesHeld == nil ? executor.frontmostPID() : nil)
         let front = lastFront.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
         let p = framesHeld == nil ? Displays.pointer : .zero
@@ -1306,6 +1313,7 @@ public final class ClientSession {
                           self.config.targetApp != nil || revision == self.frontRevision else { return }
                     self.noteFindWindow(f?.window)
                     self.lastFocus = f?.info
+                    self.lastPassword = f?.password
                     self.lastFocusAfter = after
                 }
             }
@@ -1484,18 +1492,47 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    // Never show or announce password text. A single review cannot span fields
+    // or hold down a key that could keep typing after the field changes.
+    static func passwordPrompt(_ line: String) -> String? {
+        switch CommandParser.parse(line)?.command {
+        case .type(let text) where text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil:
+            return "Type \(text.count) characters into this password field"
+        case .press(let keys):
+            if keys == ["return"] { return "Press Return in this password field (may submit)" }
+            if keys == ["space"] { return "Type a space into this password field" }
+            if keys.count == 1 && keys[0].count == 1 { return "Type one key into this password field" }
+            if keys.count == 2 && keys.contains("v") && Keys.flags(for: keys) == Keys.flags(for: ["cmd"]) {
+                return "Paste into this password field"
+            }
+            return nil
+        default: return nil
+        }
+    }
+
     func confirm(_ r: ConfirmRequest) {
-        guard framesHeld == nil, !stopped else {
+        passwordReview = nil
+        let prompt = r.password_line.flatMap(Self.passwordPrompt)
+        guard framesHeld == nil, !stopped,
+              r.password_line == nil || (prompt != nil && lastPassword != nil && r.cmd_id != nil && overlay != nil) else {
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
             return
         }
         if let o = overlay {
+            if r.password_line != nil, let field = lastPassword { passwordReview = (r, field, nil) }
+            o.model.onConfirm = { [weak self, expected = r.confirm_id, password = r.password_line != nil] id, ok in
+                guard let self, id == expected else { return }
+                let approved = ok && (!password || self.passwordReview?.request.confirm_id == id)
+                if approved { self.passwordReview?.approvedUntil = self.clock.now() + 3 }
+                else { self.passwordReview = nil }
+                self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
+            }
             let editable = r.cmd_id == nil && brainVerified && capabilities.contains("search.edit")
             o.model.onSearchEdit = { [weak self, expected = r.confirm_id] id, term in
                 guard let self, editable, !self.stopped, id == expected else { return }
                 self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: false, correction: term))
             }
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
+            o.model.requestConfirm(id: r.confirm_id, summary: prompt ?? r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
                                    searchTerm: editable ? r.search_term : nil)
         } else {
@@ -1689,10 +1726,22 @@ public final class ClientSession {
     func pump() {
         guard inFlight == nil, !queue.isEmpty, onDesktop else { return }
         let cmd = queue.removeFirst()
+        let review = passwordReview
+        passwordReview = nil
         submittedSearch = nil
         inFlight = cmd
         busy = true
         let ticket = generation
+        var password: (field: AXNode, until: Double)?
+        if cmd.password_field == true || review?.request.cmd_id == cmd.cmd_id {
+            guard cmd.password_field == true, let review, review.request.cmd_id == cmd.cmd_id,
+                  let until = review.approvedUntil, clock.now() <= until,
+                  review.request.password_line?.utf8.elementsEqual(cmd.line.utf8) == true else {
+                finish(cmd, ExecOutcome(ok: false, error: "input_focus_changed", via: "none"))
+                return
+            }
+            password = (review.field, until)
+        }
         let mapping = history.contains(cmd.frame_seq) ? latest : nil
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
@@ -1790,13 +1839,14 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound)
+        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound, password: password)
     }
 
     /// Run pixel and accessibility actions on one serial queue. A move while
     /// waiting invalidates the target even if the window has since moved back.
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
-                         ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil) {
+                         ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil,
+                         password: (field: AXNode, until: Double)? = nil) {
         let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
         if let target, config.flyToTargets, !command.isShow {
             overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
@@ -1834,6 +1884,7 @@ public final class ClientSession {
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
             backend.pointPID = pointPID
+            backend.approvedPassword = password?.field
             var proof: ShortcutCheck?
             if checking {
                 backend.beforeShortcut = { pid in
@@ -1843,9 +1894,11 @@ public final class ClientSession {
                     } catch { return false }
                 }
             }
-            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.beforeShortcut = nil }
+            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.approvedPassword = nil; backend.beforeShortcut = nil }
             let out: ExecOutcome
-            if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
+            if let password, self.clock.now() > password.until {
+                out = ExecOutcome(ok: false, error: "input_focus_changed", via: "none")
+            } else if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
@@ -1948,6 +2001,7 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        lastPassword = nil
         generation = UUID()
         if scope != nil { clearPendingInput() }  // an earlier task can finish while the user is speaking
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending

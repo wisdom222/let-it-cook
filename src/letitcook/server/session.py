@@ -246,6 +246,8 @@ def delivery_warning(brain):
     )
     if any(t.extra.get("error") in uncertain for t in getattr(brain, "timings", ())):
         return "Check the app before trying again. The action may have gone through."
+    if any(t.extra.get("error") == "input_focus_changed" for t in getattr(brain, "timings", ())):
+        return "I couldn't verify the input field. Check the app before continuing."
     return None
 
 
@@ -447,8 +449,8 @@ class Session:
         finally:
             self.pending.pop(key, None)
 
-    async def confirm(self, summary, cmd_id=None):
-        return (await self._confirmation(summary, cmd_id)) is True
+    async def confirm(self, summary, cmd_id=None, **options):
+        return (await self._confirmation(summary, cmd_id, **options)) is True
 
     async def _confirmation(self, summary, cmd_id=None, **options):
         key = uuid.uuid4().hex

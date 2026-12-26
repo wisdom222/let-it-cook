@@ -196,6 +196,7 @@ class Command:
     source: str | None = None
     # Planned position, even if later streamed lines have already moved the pointer.
     activation: tuple[int, int] | None = field(default=None, compare=False, repr=False)
+    password_field: bool = field(default=False, compare=False, repr=False)
 
     @property
     def uses_button(self) -> bool:
@@ -205,7 +206,7 @@ class Command:
 
     def summary(self) -> str:
         """Local diagnostics. Text, labels and URLs belong only in the live command."""
-        return self.verb if "text" in self.args or "label" in self.args else self.raw
+        return self.verb if self.password_field or "text" in self.args or "label" in self.args else self.raw
 
     @property
     def as_written(self) -> str:

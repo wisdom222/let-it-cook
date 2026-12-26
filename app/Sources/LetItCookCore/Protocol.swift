@@ -630,6 +630,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var front_revision: UInt32?
     /// Require a registered web handler for a browser shortcut.
     public var browser_only: Bool?
+    /// Requires a one-use local approval for this password field.
+    public var password_field: Bool?
     /// Require a verified Find menu item. Never synthesize the shortcut.
     public var find_menu: Bool?
     /// Only semantic tab requests ask for a selection check.
@@ -682,6 +684,7 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
+    public var password_line: String?
     public var search_term: String?
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID

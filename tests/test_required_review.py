@@ -250,3 +250,38 @@ def test_declining_stops_the_streamed_batch(tmp_path, monkeypatch, mode, line, f
             assert len(client.data("confirm.request")) == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", ["input_focus_changed", "action_unverified"])
+def test_password_review_never_announces_or_repeats_text(tmp_path, monkeypatch, error):
+    from letitcook.providers.fake import FakeProvider
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            line = 'type "CANARY42"'
+            planner = FakeProvider(script=[line + '\npress return\ndone "finished"\n'])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            monkeypatch.setattr(client.session.cfg, "provider", "ollama:fixture")
+            client.session.confirmations = False
+            client.approve = True
+            client.frame(FIELD)
+            await client.receive(
+                "client.state",
+                held=[],
+                frontmost_app="FixtureApp",
+                pointer=dict(x=1, y=1),
+                ax_focus=dict(role="AXSecureTextField", title=""),
+            )
+            client.reply = {"ok": False, "error": error}
+            task = await client.ask("Complete the form")
+            assert task["state"] == "stopped" and client.lines == [line]
+            (review,) = client.data("confirm.request")
+            assert "password field" in review["summary"] and "CANARY42" not in review["summary"]
+            assert review["password_line"] == line and review["cmd_id"] == client.commands[0]["cmd_id"]
+            assert client.commands[0]["password_field"] is True
+            message = client.data("error")[-1]["message"]
+            assert "CANARY42" not in message
+            assert ("input field" if error == "input_focus_changed" else "Check the app") in message
+
+    asyncio.run(run())
