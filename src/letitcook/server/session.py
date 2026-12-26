@@ -34,12 +34,11 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import ALL_REFUSED
 from ..brain.prompt import BACKGROUND_HINT
-from ..commands import PIXELS
 from ..config import key_vendor, split_spec
 from ..capture.gate import jpeg_sample, scroll_changed
 from ..capture.ring import META_GRACE_S, FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, PIXELS, quote, visible_reply
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, private_text, redact, retainable
@@ -1336,9 +1335,9 @@ class Session:
                     break
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
-            if result.missing or result.diverged or not result.text.strip():
+            if result.missing or result.diverged or not (answer := visible_reply(result.text[:4_000])):
                 raise ValueError("incomplete answer")
-            return result.text.strip()[:4_000]
+            return answer
 
         try:
             if task:

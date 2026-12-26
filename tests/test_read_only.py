@@ -45,6 +45,27 @@ PLAIN = (
 )
 
 
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("closed", [False, True])
+def test_drafts_are_not_spoken_or_shown_in_read_only_answers(tmp_path, monkeypatch, selected, closed):
+    async def run():
+        async with app(tmp_path, monkeypatch) as c:
+            c.session.owner = True
+            answer = "第一行\n\n    保留缩进"
+            plan = "<think>\nCANARY\npress return\n" + ("</think>" if closed else "") + answer
+            model = FakeProvider(script=plan, chunk=1, delay_s=0)
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: model)
+            if selected:
+                await c.receive("selection.ask", text="Translate", quote="Example")
+                await c.session.job
+            else:
+                await c.ask(PLAIN[0])
+            assert c.data("selection.answer" if selected else "say") == ([dict(text=answer)] if closed else [])
+            assert not c.commands and "CANARY" not in str(c.events)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("text", PLAIN)
 @pytest.mark.parametrize("mode", ["background", "guide"])
 def test_plain_question_bypasses_screen_actions_and_other_context(tmp_path, monkeypatch, text, mode):

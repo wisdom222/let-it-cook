@@ -19,6 +19,25 @@ def _typed(backend):
     return [e.text for e in backend.posted if e.kind == "unicode"]
 
 
+@pytest.mark.parametrize("seed", range(8))
+def test_draft_actions_never_reach_the_executor_even_on_reconnect(seed):
+    plan = '<think>\nclick 2 3\ntype "CANARY"\npress return\ndone "wrong"\n</think>type "ok"\ndone "ready"\n'
+    brain, provider, backend, _ = _live(plan, max_turns=1)
+    provider.unreliable_seed, provider.restart_after = seed, 4
+    result = asyncio.run(brain.run("Prepare the text"))
+    assert [t.command for t in result.timings] == ['type "ok"', 'done "ready"']
+    assert _typed(backend) == ["ok"] and not _clicks(backend)
+    assert not any(e.kind == "key_down" for e in backend.posted)
+
+
+def test_cut_draft_does_not_claim_success_or_repeat_the_draft_in_feedback():
+    brain, provider, backend, _ = _live(['<think>\ntype "CANARY"\ndone "saved"', 'done "checked"\n'], max_turns=2)
+    asyncio.run(brain.run("Check the document"))
+    assert not backend.posted and len(provider.calls) == 2
+    feedback = provider.calls[1]["messages"][1].content
+    assert "draft" in feedback and "CANARY" not in feedback
+
+
 # ------------------------------------------------------------- the guard alone
 
 

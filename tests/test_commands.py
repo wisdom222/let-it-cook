@@ -7,6 +7,39 @@ def cmd(line, **kw):
     return p
 
 
+def test_drafts_disappear_across_every_split_without_suppressing_literal_text():
+    text = (
+        '\ufeff <THINK>\r\npress return\r\n<analysis>\ntype "草稿"\n</analysis>\n'
+        'done "wrong"</think> <think>second</think>click 500 500\r\n'
+        'type "<think>keep me</think>"\n<thinking>\nclick 700 900\n</thinking>done "ok"'
+    )
+    for i in range(len(text) + 1):
+        p = LineParser(width=100, height=50, space="norm1000")
+        out = p.feed(text[:i]) + p.feed(text[i:]) + p.flush()
+        assert [c.raw for c in out] == ["click 50 25 left", 'type "<think>keep me</think>"', 'done "ok"']
+        assert [c.index for c in out] == [0, 1, 2] and not p.prose and not p.buffer
+        assert p.flush() == []
+
+
+def test_unclosed_draft_discards_all_remaining_lines_with_one_safe_reason():
+    for tail in ["", "\n", "not done", "\nclick 100 200\n", "\n</analysis>\npress return"]:
+        p = LineParser()
+        assert p.feed("press left\n") == [cmd("press left")]
+        assert p.feed(" <think>\nCANARY\n" + tail) == []
+        (refusal,) = p.flush()
+        assert isinstance(refusal, Rejected) and refusal.index == 1 and "draft" in refusal.reason
+        assert "CANARY" not in str(refusal) and p.flush() == [] and not p.prose
+
+
+def test_draft_blocks_can_repeat_inline_without_eating_the_final_line():
+    assert parse_all("<think></think>" * 10_000 + "press left") == [cmd("press left")]
+    assert parse_all('say "A <think> tag"\npress right')[-1].raw == "press right"
+    assert parse_all('<think>\ntype "</think>"\npress return\n</think>\npress left') == [cmd("press left")]
+    for prefix in ["\u3000", "1. ", "- ", "> ", "```"]:
+        assert parse_all(prefix + "<think>\npress return\n</think>\npress left") == [cmd("press left")]
+    assert parse_all("```\n<think>\n```text\npress return\n```\n</think>\npress left\n```") == [cmd("press left")]
+
+
 def test_numeric_bounds():
     for prefix in ("wait ", "click 0 0 x", "task activate ", "scroll 0 0 0 "):
         assert isinstance(parse_line(prefix + "9" * 5000), Rejected)

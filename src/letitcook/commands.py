@@ -29,7 +29,8 @@ parser has the element table the model was shown (`elements=`); the id must
 be in it. They carry no coordinates: the client acts on the element itself. The parser is lenient with what models
 actually write: bullets, numbering, backticks, code fences, commas between
 numbers, `click(10, 20)` and smart quotes are accepted. Prose lines that do
-not start with a verb are ignored (kept in `LineParser.prose`).
+not start with a verb are ignored (kept in `LineParser.prose`). Lines in
+explicit think, thinking and analysis blocks never reach the command queue.
 """
 
 from __future__ import annotations
@@ -318,6 +319,9 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+_VERB = re.compile(r"([A-Za-z_]+)\b(.*)$")
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -327,21 +331,15 @@ def parse_line(
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
     """
-    s = _clean(line)
-    if not s or s.startswith("#") or s.startswith("//"):
-        return None
-    m = re.match(r"([A-Za-z_]+)\b(.*)$", s)
+    raw = _clean(line)
+    m = _VERB.match(raw)
     if not m:
         return None
-    verb = m.group(1).lower()
-    rest = m.group(2).strip()
-    verb_raw = verb
-    verb = VERB_ALIASES.get(verb, verb)
+    verb_word, rest = m[1], m[2].strip()
+    verb_raw = verb_word.lower()
+    verb = VERB_ALIASES.get(verb_raw, verb_raw)
     if verb not in VERBS:
         return None
-    # A capitalised prose sentence like "Move the mouse to..." has no numbers;
-    # treat verb lines that clearly aren't commands as prose, not errors.
-    raw = s
 
     def bad(reason: str) -> Rejected:
         return Rejected(raw=raw, reason=reason, index=index)
@@ -351,16 +349,16 @@ def parse_line(
             return x >= 0 and y >= 0
         return 0 <= x < width and 0 <= y < height
 
-    verb_word = m.group(1)
     if verb == "ink":
-        sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
-        sub_verb = draw.DRAW_ALIASES.get(sub.group(1).lower(), sub.group(1).lower()) if sub else ""
-        if sub_verb not in INK_VERBS:
+        sub = _VERB.match(rest)
+        name = sub[1].lower() if sub else ""
+        verb = draw.DRAW_ALIASES.get(name, name)
+        if verb not in INK_VERBS:
             return None if verb_word[0].isupper() else bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
-        verb, rest = sub_verb, sub.group(2).strip()
+        rest = sub[2].strip()
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
-        return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
+        return _element_line(verb, verb_raw, verb_word, rest, raw, index, elements)
 
     if verb == "point" and re.match(NUMBER, rest):
         # Guide mode: show a place (the pointer overlay flies there with a label).
@@ -594,6 +592,39 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+_DRAFT = re.compile(r'"(?:[^"\\]|\\.)*"|<(/?)(think(?:ing)?|analysis)\s*>', re.I | re.ASCII)
+
+
+def _visible(line: str, draft: list[str]) -> str:
+    """Only leading tags start drafts. Quoted examples cannot open or close them."""
+    if "<" not in line:
+        return "" if draft else line
+    end = 0
+    for tag in _DRAFT.finditer(line):
+        if tag[2] is None:
+            continue
+        if (
+            not draft
+            and tag.start() != end
+            and not _PREFIX.fullmatch(line[end : tag.start()].lstrip().lstrip("\ufeff"))
+        ):
+            break
+        name = tag[2].lower()
+        if not tag[1]:
+            draft.append(name)
+        elif draft and draft[-1] == name:
+            draft.pop()
+        end = tag.end()
+    return "" if draft else line[end:]
+
+
+def visible_reply(text: str) -> str:
+    """Read-only replies keep their formatting and never enter the command parser."""
+    draft = []
+    reply = "".join(_visible(line, draft) for line in text.splitlines(keepends=True)) if "<" in text else text
+    return "" if draft else reply.strip()
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -605,8 +636,8 @@ class LineParser:
     width: int | None = None
     height: int | None = None
     _parts: list[str] = field(default_factory=list, init=False)
+    _draft: list[str] = field(default_factory=list, init=False)
     count: int = 0
-    in_fence: bool = False
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
@@ -634,30 +665,32 @@ class LineParser:
 
     def flush(self) -> list[Parsed]:
         line, self._parts = self.buffer, []
-        return [p] if line and (p := self._line(line)) is not None else []
+        if line and (p := self._line(line)) is not None:
+            return [p]
+        if self._draft:
+            self._draft.clear()
+            self.count += 1
+            return [Rejected("draft", "unfinished draft block, reply with final command lines only", self.count - 1)]
+        return []
 
     def _line(self, line: str) -> Parsed | None:
-        stripped = line.strip()
+        if not (stripped := _visible(line, self._draft).strip()):
+            return None
+        line = stripped
         if stripped.startswith("```"):
-            self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()
             # ```text  -> language tag, ignore; ```click 1 2``` -> command
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return None
             line = rest
-        if self.space == NORM1000:
-            # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
-            if isinstance(p, Command):
-                p = grid_to_frame(p, self.width, self.height)
-        else:
-            p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
+        grid = self.space == NORM1000
+        w, h = (GRID + 1, GRID + 1) if grid else (self.width, self.height)
+        p = parse_line(line, width=w, height=h, index=self.count, elements=self.elements)
         if p is None:
-            if stripped:
-                self.prose.append(stripped)
+            self.prose.append(stripped)
             return None
         self.count += 1
-        return p
+        return grid_to_frame(p, self.width, self.height) if grid and isinstance(p, Command) else p
 
 
 def parse_all(
