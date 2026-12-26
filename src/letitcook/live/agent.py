@@ -24,12 +24,12 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 from .. import draw
 from ..audio.utterance import clean_transcript, is_stop
 from ..audio.vad import rms
-from ..capture.gate import encode_jpeg
+from ..capture.gate import change_box, encode_jpeg
 from ..capture.ring import META_GRACE_S
 from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
 from ..decide.base import Question
@@ -480,7 +480,7 @@ class LiveAgent:
         thumb.info.clear()
         if not same or thumb.size != prev[1].size:
             return f, "", thumb
-        box = ImageChops.difference(prev[1], thumb).point(lambda v: 255 if v > 24 else 0).getbbox()
+        box = change_box(prev[1], thumb, 24)
         if box is None:
             return None
         x0, y0, x1, y1 = box

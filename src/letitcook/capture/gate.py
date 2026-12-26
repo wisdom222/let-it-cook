@@ -14,6 +14,8 @@ THUMB = (96, 60)
 
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
     """Size with the long edge capped at max_edge, aspect kept, never upscaled."""
+    if min(width, height, max_edge) < 1:
+        raise ValueError("Capture dimensions must be positive")
     long_edge = max(width, height)
     if long_edge <= max_edge:
         return width, height
@@ -105,6 +107,11 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
+def change_box(before: Image.Image, after: Image.Image, threshold: float):
+    """Bounds where any color channel crossed the threshold, in sample coordinates."""
+    return ImageChops.difference(before, after).point(lambda v: v > threshold).getbbox()
+
+
 class ChangeGate:
     """Keep a frame when it differs enough from the last kept frame, or when
     `heartbeat_s` has passed so the model never works from a stale view."""
@@ -114,15 +121,27 @@ class ChangeGate:
         self.heartbeat_s = heartbeat_s
         self.last_thumb: Image.Image | None = None
         self.last_kept_t: float | None = None
+        self.cells: Image.Image | None = None
+        self.size: tuple[int, int] | None = None
+        self.rect: list[int] = []
 
     def check(self, img: Image.Image, t: float) -> tuple[bool, bool, float]:
         """Return (keep, changed, score)."""
-        th = thumbnail(img)
-        score = diff_score(self.last_thumb, th)
-        changed = score >= self.threshold
-        heartbeat = self.last_kept_t is None or (t - self.last_kept_t) >= self.heartbeat_s
-        keep = changed or heartbeat
+        # Measure both large fades and tiny status changes from the same RGB sample.
+        cells = (img if img.mode == "RGB" else img.convert("RGB")).reduce(4)
+        self.rect = []
+        if img.size == self.size and cells == self.cells:
+            th, score = self.last_thumb, 0.0
+        else:
+            th = thumbnail(cells)
+            score = diff_score(self.last_thumb, th)
+            if self.cells is None or img.size != self.size or score >= self.threshold:
+                self.rect = [0, 0, *img.size]
+            elif box := change_box(self.cells, cells, self.threshold * 4):
+                x, y, right, bottom = (n * 4 for n in box)
+                self.rect = [x, y, min(img.width, right) - x, min(img.height, bottom) - y]
+        changed = bool(self.rect) or self.threshold <= 0
+        keep = changed or self.last_kept_t is None or t - self.last_kept_t >= self.heartbeat_s
         if keep:
-            self.last_thumb = th
-            self.last_kept_t = t
+            self.cells, self.size, self.last_thumb, self.last_kept_t = cells, img.size, th, t
         return keep, changed, score

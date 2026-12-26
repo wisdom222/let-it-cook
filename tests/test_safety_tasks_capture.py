@@ -536,6 +536,54 @@ def test_change_gate():
     assert g.check(white, 1.5)[:2] == (True, False)  # heartbeat
 
 
+@pytest.mark.parametrize("dimensions", [(0, 800, 640), (1280, -1, 640), (1280, 800, 0)])
+def test_capture_requires_positive_dimensions(dimensions):
+    with pytest.raises(ValueError):
+        fit_size(*dimensions)
+
+
+def test_gate_accumulates_color_changes_and_notices_resize_within_one_cell():
+    gate = ChangeGate()
+    image = Image.new("RGB", (1279, 831), (50, 90, 130))
+    assert gate.check(image, 0)[:2] == (True, True)
+    image.paste((50, 90, 136), (1272, 824, 1279, 831))
+    assert gate.check(image, 0.1)[:2] == (False, False)
+    image.paste((50, 90, 137), (1272, 824, 1279, 831))
+    assert gate.check(image, 0.2)[:2] == (True, True)
+    assert gate.rect == [1272, 824, 7, 7]
+    assert gate.check(image, 2.3)[:2] == (True, False)
+    assert gate.rect == []
+    smaller = image.crop((0, 0, 1278, 830))
+    assert gate.check(smaller, 2.4)[:2] == (True, True)
+    assert gate.rect == [0, 0, 1278, 830]
+    gate.threshold = 0
+    assert gate.check(smaller, 2.5) == (True, True, 0.0)
+    assert gate.rect == []
+
+
+def test_local_capture_replaces_the_old_view_on_an_equal_brightness_status_change():
+    from letitcook.capture.capturer import Capturer
+    from letitcook.clock import SessionClock
+    from letitcook.types import DisplayGeometry
+
+    image = Image.new("RGB", (1280, 800))
+
+    class Backend:
+        name = "fixture"
+
+        def grab(self, display, max_edge):
+            return image
+
+    capture = Capturer(Backend(), DisplayGeometry(1, 0, 0, 640, 400), SessionClock())
+    image.paste((255, 0, 0), (100, 40, 108, 48))
+    red = capture.capture_once()
+    image.paste((0, 130, 0), (100, 40, 108, 48))
+    green = capture.capture_once()
+    assert green and green.changed and green.changed_rect == [100, 40, 8, 8]
+    assert red.jpeg != green.jpeg and "verified_t" not in red.meta
+    assert capture.capture_once() is None and "verified_t" in green.meta
+
+
 def test_ring_wait_for_change():
     async def go():
         ring = FrameRing(4)

@@ -641,7 +641,9 @@ An earlier grayscale check matched Freefall 4ddb9ab on 1,008 synthetic inputs. B
 
 The eight delayed updates were one-pixel outlines. Detecting more changes costs more uploads. With whole frames the same 648 updates used 25,439,954 bytes. A separate replay through the OpenAI adapter with a simulated socket checked 432 crops and 144 declined sends. Every subsequent attempt used the last accepted view. No provider, real desktop or network was involved. These cases deliberately emphasize color changes.
 
-At 1280 × 800 the Mac retains 195,200 sample bytes, up from 40,960. Live keeps a 320 × 200 RGB reference alongside the accepted JPEG. In ten alternating runs per optimized build, the median time for a small edit fell from 64 to 54 µs and a full-screen change rose from 64 to 92 µs. The two checks together removed 12 runtime lines.
+At 1280 × 800 the first Mac color sampler retained 195,200 bytes, up from 40,960. Live keeps a 320 × 200 RGB reference alongside the accepted JPEG. In ten alternating runs per optimized build, the median time for a small edit fell from 64 to 54 µs and a full-screen change rose from 64 to 92 µs. The two checks together removed 12 runtime lines.
+
+We repeated the 1,080 pairs against [683c012](https://github.com/wisdom222/let-it-cook/commit/683c012) with [four-pixel blocks](../app/Sources/LetItCookClient/FrameGate.swift) staggered across six rows at 1280 px. All 648 changes reached Live before the heartbeat, up from 640. Live sent none of the other 432. The 2,160 JPEGs matched byte for byte. The reference now uses 691,200 bytes. In eight alternating runs per optimized build on 1280 × 800 buffers, median comparison time went from 58 to 53 µs for small changes and 100 to 106 µs for full changes. An additional 10,976 generated edits on narrow, portrait and unaligned buffers had 36 misses before and zero after. Smaller marks can still fall between samples.
 
 ### Long Live sessions
 

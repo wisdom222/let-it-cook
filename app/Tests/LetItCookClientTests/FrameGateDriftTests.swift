@@ -11,6 +11,41 @@ extension FrameGate {
 }
 
 struct FrameGateDriftTests {
+    @Test func detectsSmallHollowIndicatorsAtEveryOffset() throws {
+        // ScreenCaptureKit can go idle as soon as the focus ring appears.
+        let w = 1280, h = 19
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        var gate = FrameGate()
+        _ = gate.feed(pixels, width: w, height: h)
+        for side in [6, 8, 12] {
+            for offset in 0..<48 {
+                let x = offset.isMultiple(of: 2) ? offset / 2 : w - side - offset / 2
+                let y = offset.isMultiple(of: 2) ? 0 : h - side
+                for row in 0..<side {
+                    for col in 0..<side where row == 0 || col == 0 || row == side - 1 || col == side - 1 {
+                        pixels[((row + y) * w + col + x) * 4] ^= 255
+                    }
+                }
+                let change = gate.feed(pixels, width: w, height: h)
+                let box = try #require(change)
+                #expect(box[0] < x + side && box[0] + box[2] > x)
+                #expect(box[1] < y + side && box[1] + box[3] > y)
+            }
+        }
+    }
+
+    @Test func checksTheLastPixelsOfShortOrUnpaddedRows() {
+        for w in [1, 2, 3, 5, 6, 7] {
+            var pixels = [UInt8](repeating: 0, count: 8 * w)
+            var gate = FrameGate()
+            #expect(gate.feed(pixels, width: w, height: 2) == [0, 0, w, 2])
+            pixels[8 * w - 1] = 255
+            #expect(gate.feed(pixels, width: w, height: 2) == nil)
+            pixels[8 * w - 2] = 7
+            #expect(gate.feed(pixels, width: w, height: 2) == [w - 1, 1, 1, 1])
+        }
+    }
+
     @Test func noticesThinLinesBetweenTheOldSampleCenters() {
         for (w, h) in [(1280, 800), (720, 1280), (390, 276)] {
             var gate = FrameGate()
