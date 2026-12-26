@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO
+from typing import Callable, NamedTuple, TextIO
 
 from ..act.events import OSEvent
 from ..act.executor import Executor, ExecResult, global_shortcut
@@ -54,6 +54,7 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    has_line_break,
     is_focus_key,
     leaves_field_at,
     presses_focus,
@@ -103,6 +104,22 @@ ADOPT_NEVER = frozenset(
 )
 RETARGET_POLL_S = 0.05
 ALL_REFUSED = "Stopped because every action in the last three turns was refused"
+RETYPE = "The plan tried to type the same text twice. Check the field for duplicate text before continuing."
+
+
+class FieldAction(NamedTuple):
+    verb: str
+    target: tuple
+    text: str
+
+
+def action_key(cmd: Command) -> str | FieldAction:
+    """Compare the edit and its target independently of aliases and transient AX numbers."""
+    if cmd.verb != "type" and "element" not in cmd.args:
+        return cmd.as_written
+    el = cmd.args.get("element")
+    keys = ("role", "id", "title", "label", "placeholder", "x", "y", "w", "h")
+    return FieldAction(cmd.verb, tuple(el.get(k) for k in keys) if el else (), cmd.args.get("text", ""))
 
 
 def keeps_app(
@@ -386,11 +403,11 @@ class Brain:
         # Verbs that passed the mode check, including waits and observations.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
-        # Repeated-step guard: the action lines of this turn and of the last
-        # turn that acted, and how many turns in a row repeated them.
-        self._turn_actions: list[str] = []
-        self._prev_actions: list[str] = []
-        self._repeat_streak = 0
+        # Only the last two turns with actions matter for the repeat guard.
+        self._turn_actions: list[str | FieldAction] = []
+        self._prev_actions: list[str | FieldAction] = []
+        self._repeat_streak = False
+        self._edited = False
         self._refused_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -911,7 +928,7 @@ class Brain:
             if held != self.gate.held:
                 self.gate.held.clear()
                 self.gate.held.update(held)
-            if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+            if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == action_key(cmd):
                 self._turn_actions.pop()
         self._not_run(cmd)
         self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -1170,7 +1187,7 @@ class Brain:
 
     async def _dispatch_checked(self, cmd, timing, frame, assessment, plan):
         """The Mac session can preview this line. Safety decisions still precede input."""
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        if cmd.verb in MUTATING and (repeat := self._repeats(cmd, frame)):
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1179,8 +1196,10 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            typed = cmd.verb in ("type", "el_type")
+            self._refused_turn |= typed  # Never submit a field after skipping the planned input.
+            self._repeat_blocked.append("type [redacted]" if typed else cmd.summary())
+            self.confirmed.append(f"{cmd.as_written} (skipped: {repeat})")
             self.print(f"  SKIPPED {cmd.summary()}: repeated")
             self._log("repeat_skipped", line=cmd.summary())
             self._finish_timing(timing)
@@ -1914,44 +1933,66 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
-    def _repeats(self, cmd: Command) -> bool:
-        """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+    def _repeats(self, cmd: Command, frame: Frame) -> str | None:
+        """Every preceding action must also have matched. No repeated prefix copies."""
         i = len(self._turn_actions)
-        self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        key = action_key(cmd)
+        self._turn_actions.append(key)
+        if i != len(self._repeat_blocked) or i >= len(self._prev_actions) or key != self._prev_actions[i]:
+            return None
+        if self._repeat_streak:
+            return "the same action already ran in the last two turns"
+        if self._edited and cmd.verb == "el_type" and len(self._prev_actions) == 1 and self.table:
+            el = cmd.args["element"]
+            if (
+                not el.get("inexact")
+                and el.get("value") == cmd.args["text"]
+                and self.table.observed_after(self.last_input, frame, self.ring)
+                and self.ring.still_shows(frame)
+            ):
+                return "the field already contains this text, check it before continuing"
+        return None
 
-    def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
-        """After a turn: update the repeat streak, warn on the first repeat.
-        True when the turn only tried to repeat itself again (every action
-        was skipped): the run is stuck. A repeat counts only when the screen
-        did not change during the turn: the same click on a wizard's Next, or
-        the same scroll down a page, that keeps changing the screen is making
-        progress, not stuck."""
+    def _after_repeat(self, changes0: int | None, result: RunResult, *, last=False) -> bool:
+        """Advancing a wizard can change the screen. So can appending the same text forever."""
         acts = self._turn_actions
         if self._refused_streak >= 3:
             result.status, result.error = "stuck", ALL_REFUSED
             return True
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
-        # Counted, not timed: a changed frame pushed during the turn can carry
-        # the same clock reading as the turn's start where the clock is coarse.
-        moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        if acts == self._prev_actions and not moved:
-            self._repeat_streak += 1
-        else:
-            self._repeat_streak = 0
-        self._prev_actions = list(acts)
         if len(self._repeat_blocked) == len(acts):
+            if not self._repeat_streak:  # A second edit was already visible. Let the planner inspect it.
+                self._repeat_streak = True
+                return False
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
-        if self._repeat_streak == 1:
-            self.feedback.append(
-                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
-                "the task. Do something different, or say what is blocking you. The same actions again will be "
-                "skipped."
-            )
+        same = acts == self._prev_actions
+        self._prev_actions = acts  # the next turn starts a new list
+        moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        previous = self._edited
+        text = acts[-1].text if isinstance(acts[-1], FieldAction) else ""
+        self._edited = (
+            bool(text)
+            and not self._refused_turn
+            and not self._stopping()
+            and self._turn_verbs.isdisjoint({"press", "hold", "scroll", "open", "drag"})
+            and not has_line_break(text)
+            and leaves_field_at(text) < 0
+        )
+        retyped = same and previous and self._edited
+        self._repeat_streak = same and (not moved or retyped)
+        if self._repeat_streak:
+            details = "; ".join(a if isinstance(a, str) else a.verb for a in acts)
+            hint = RETYPE if retyped else "Try another approach or say what is blocking you."
+            self.feedback.append(f"You wrote exactly the same actions as last turn: {details}. {hint}")
+        if retyped:
+            self._response = None  # no early completion until the planner has checked the field
+            if self._done_summary and last:
+                result.status, result.error = "unverified", RETYPE
+                return True
+            self._done_summary = None
         return False
 
     async def _replan_watch(self, base: Frame) -> None:
@@ -2215,6 +2256,7 @@ class Brain:
         # An interrupted completion check must never retry the same action.
         # Only exhausting the loop normally counts as max_turns.
         result = RunResult("stopped")
+        checked = None
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -2244,11 +2286,13 @@ class Brain:
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
+                and (checked is None or not self.ring.still_shows(checked))
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
             self._response = None
+            checked = None
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
@@ -2314,73 +2358,58 @@ class Brain:
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn)
                 break
-            if self._done_summary is not None:
-                summary = self._done_summary
-                acted = self._last_mutating_cmd is not None
-                p = None
-                async with self._reading_plan():
-                    unchanged = (self.cfg.verify_done or acted) and await self._settle()
+            p = None
+            last = turn == self.cfg.max_turns
+            async with self._reading_plan():
+                unchanged = self._response is not None and await self._settle()
+                view = self.ring.visible()
+                if self._response and view and self.last_input and self.last_input.posted is not None:
+                    captured = view.meta.get("captured")
+                    if type(captured) in (float, int) and captured < self.last_input.posted and not self._stopping():
+                        result.status = "unverified"
+                        result.error = "the screen was captured before the last action. Check the app before retrying."
+                        break
+                if not self._stopping() and self._after_repeat(changes0, result, last=last):
+                    break
+                if self._done_summary:
+                    checked = view  # a heartbeat cannot overturn a failed check
                     if not unchanged and self.cfg.verify_done and not self._stopping():
-                        p = await self._verify_done(summary)
-                if self._stopping():
-                    break
-                if unchanged:
-                    # The done turn's own action changed nothing on screen
-                    # (public #624): that is not done, whatever the summary says.
-                    self.print("done refused: the last action changed nothing on screen")
-                    self._log("done_check", ok=False, reason="no visible change after the last action")
-                    self.feedback.append(
-                        "You wrote done, but your last action changed nothing on screen, so it did not take "
-                        "effect. If the task was already complete before it, reply with done alone; "
-                        "otherwise try another way."
-                    )
-                    if self._after_repeat(changes0, result):
-                        break
-                    if turn < self.cfg.max_turns:
-                        self._done_summary = None
-                        continue
-                    result.status, result.summary = "unverified", summary
-                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
-                    break
-                result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
-                    # The action may have succeeded. A missing verdict is no reason to repeat it.
-                    result.status, result.summary = "unverified", summary
-                    result.error = (
-                        f"model said done but the app held the screen until the deadline ({self._verify_held}), "
-                        "so it was not checked"
-                        if self._verify_held
-                        else "check the app before repeating the action"
-                    )
-                    break
-                if p is not None and p < self.cfg.done_threshold:
-                    # Verification already waited for the screen. Count this
-                    # attempt before a retry, including a skipped last turn.
-                    if not self.cfg.dry_run and self._after_repeat(changes0, result):
-                        break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
-                        self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
-                        self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
-                        )
-                        self._done_summary = None
-                        continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
-                    result.status = "unverified"
-                    result.summary = summary
-                    result.error = (
-                        f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
-                        f"(the latest screenshot does not show the claimed effect; {why})"
-                    )
-                    break
-                result.status, result.summary = "done", summary
+                        p = await self._verify_done(self._done_summary)
+            if self._done_summary is None:
+                continue
+            if self._stopping():
                 break
-            # Let the screen react before the next observation.
-            if self._response is not None:
-                async with self._reading_plan():
-                    await self._settle()
-            if self._after_repeat(changes0, result):
+            result.verified_p = p
+            if unchanged:
+                self.print("done refused: the last action changed nothing on screen")
+                self._log("done_check", ok=False, reason="no visible change after the last action")
+                hint = (
+                    "Your last action changed nothing on screen. If the task was already complete, "
+                    "reply with done alone. Otherwise try another way."
+                )
+                reason = "its last action changed nothing on screen"
+            elif self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                # A missing verdict is no reason to repeat a possibly successful action.
+                result.status, result.summary = "unverified", self._done_summary
+                result.error = (
+                    f"the app held the screen until the deadline ({self._verify_held}), so it was not checked"
+                    if self._verify_held
+                    else "check the app before repeating the action"
+                )
                 break
+            elif p is not None and p < self.cfg.done_threshold:
+                reason = f"step_done p={p:.2f} < {self.cfg.done_threshold}"
+                hint = f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+            else:
+                result.status, result.summary = "done", self._done_summary
+                break
+            if last or self.cfg.dry_run:
+                why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                result.status, result.summary = "unverified", self._done_summary
+                result.error = f"model said done but {reason} ({why})"
+                break
+            self.feedback.append(hint)
+            self._done_summary = None
         else:
             result.status = "max_turns"
         if result.status == "stopped":

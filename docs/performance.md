@@ -675,6 +675,23 @@ Both older prompts suggested an element ID without a table in 32 cases. The [cur
 
 We also tested [Drive's foreground check](../tests/test_issue86_background_done.py) with a scripted verifier predicting success at 0.99. Of 26 mismatched names including Mail and MailMate, 25 were accepted at 2735437 and zero with the revised check. Of 17 matches including known aliases, Unicode spellings and folders shown by Finder, 10 and 17 were accepted respectively. These are selected simulated reports, with no apps opened. The instruction and verification changes together remove 48 runtime source lines.
 
+### Repeated edits and completion checks
+
+A scripted planner kept repeating a step for up to six turns. Each row covers 12 runs against [75feb15](https://github.com/wisdom222/let-it-cook/commit/75feb15) and the revised [planner loop](../src/letitcook/brain/loop.py). The app and input events were simulated. The Accessibility cases used the Mac session protocol with new control numbers each turn. Their early completion check was off. For the other cases a fake verifier scored completion at 0.1. The counts measure wasted work in these loops, without network or inference timing.
+
+| Input pattern | Text writes before / after | Completion checks before / after |
+|---|---:|---:|
+| Same field, new Accessibility read shows the requested text | 72 / 12 | 0 / 0 |
+| Same field, no value available | 72 / 24 | 0 / 0 |
+| Field changes each time | 72 / 72 | 0 / 0 |
+| Repeated typing followed by a claim of success | 72 / 24 | 132 / 12 |
+| Type and advance with Tab | 72 / 72 | 60 / 60 |
+| Type a line ending in Return | 72 / 72 | 60 / 60 |
+
+With incomplete evidence an edit may still run twice. The next plan must check for duplicates. A skipped edit stops the rest of its batch so a later Return cannot submit the old contents. After a failed completion check the same pixels on a heartbeat cannot reverse that decision. A different view or resumed capture allows a fresh assessment.
+
+If the Mac reports that the newest screenshot still predates the last action after the response timeout, the run ends unverified. A frame captured after input but delivered before its acknowledgement still counts. Older clients without capture timestamps retain the arrival-time fallback.
+
 ### Command parsing on the Mac
 
 We sent 15,000 generated strings through Python quoting, command parsing and the Swift parser, comparing Unicode scalars with the original text. The sample deliberately overrepresents typographic quotes, combining marks, emoji, backslashes and whitespace. [0579a8e](https://github.com/wisdom222/let-it-cook/commit/0579a8e93ea070613609a5f4e7ac7b9ee9016452) changed 11,541 strings. The revised parsers preserved all 15,000. In a separate test with mixed LF and CRLF, the parsers agreed on line order, text, rejections and unfinished tails in all 3,000 streams split into 47,463 chunks.

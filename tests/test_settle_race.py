@@ -15,6 +15,7 @@ import json
 import time
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from letitcook.act.executor import ExecResult
@@ -54,7 +55,7 @@ def click_then_done(monkeypatch):
     )
 
 
-def run_click(monkeypatch, before_ack, after_ack, after_done=()):
+def run_click(monkeypatch, before_ack, after_ack, after_done=(), *, stale=False):
     """Seconds from the click's acknowledgement to the task's end.
     `before_ack` / `after_ack`: frames (seq, ts, color, captured, meta_delay)
     sent around the ack, whose `at` is 1.5 on the client clock. `after_done`:
@@ -88,7 +89,12 @@ def run_click(monkeypatch, before_ack, after_ack, after_done=()):
                 await asyncio.sleep(0.05)  # the done's ack lands and _settle starts polling
             for f in after_done:
                 await frame(ws, *f)
-            await until(ws, "task.updated", state="done")
+            if stale:
+                error = await until(ws, "error", code="unverified")
+                assert "before" in error["message"]
+                await until(ws, "task.updated", state="stopped", outcome="unverified")
+            else:
+                await until(ws, "task.updated", state="done")
             return time.monotonic() - acked
 
     return asyncio.run(go())
@@ -109,7 +115,7 @@ def test_heartbeat_before_ack_settles_at_once(monkeypatch):
 def test_frame_captured_before_the_input_never_settles(monkeypatch):
     # Changed and arriving after the ack, but captured (1.4) before the input
     # was posted (1.5): it cannot show the click, so _settle keeps waiting.
-    elapsed = run_click(monkeypatch, before_ack=[], after_ack=[(18, 1.45, "black", 1.4)])
+    elapsed = run_click(monkeypatch, before_ack=[], after_ack=[(18, 1.45, "black", 1.4)], stale=True)
     assert elapsed >= TIMEOUT
 
 
@@ -118,7 +124,9 @@ def test_frame_whose_metadata_lags_its_jpeg_never_settles(monkeypatch):
     # media.frame.meta (captured 1.4, before the input) lands 20 ms after the
     # JPEG. _settle must not take the changed frame by its arrival time in
     # that gap.
-    elapsed = run_click(monkeypatch, before_ack=[], after_ack=[], after_done=[(18, 1.45, "black", 1.4, 0.02)])
+    elapsed = run_click(
+        monkeypatch, before_ack=[], after_ack=[], after_done=[(18, 1.45, "black", 1.4, 0.02)], stale=True
+    )
     assert elapsed >= TIMEOUT
 
 
@@ -176,7 +184,7 @@ def test_ring_waits_by_capture_time():
     asyncio.run(go())
 
 
-def click_then_done_brain(captured):
+def click_then_done_brain(captured, action="click 746 519", claim=True):
     """A brain whose `click; done` gets one changed frame while the click is
     in flight: it reaches the ring before the ack (session time earlier than
     the ack's), with `captured` on the client clock; the client posted the
@@ -184,7 +192,7 @@ def click_then_done_brain(captured):
     from test_brain import _live
 
     brain, provider, _, _ = _live(
-        ['click 746 519\ndone "submitted"\n', 'done "already submitted"\n'],
+        [action + "\n" + ('done "submitted"\n' if claim else ""), 'done "already submitted"\n'],
         decider=FakeDecider({"risk": 0, "step_done": 0.9}),
         early_done_threshold=None,
     )
@@ -192,7 +200,7 @@ def click_then_done_brain(captured):
 
     async def execute(cmd, frame):
         res = await run(cmd, frame)
-        if cmd.verb == "click":
+        if cmd.raw == action:
             arrived = brain.clock.now()
             brain.ring.push(Frame(b"\xff\xd8moved", 1280, 831, arrived, meta={"captured": captured}))
             res.posted_client_t, res.posted_t = 1.5, arrived + 0.05  # the ack lands after the frame
@@ -218,15 +226,14 @@ def test_frame_captured_at_the_clicks_own_time_is_a_change_for_done():
     assert result.status == "done" and result.summary == "submitted" and len(provider.calls) == 1
 
 
-def test_frame_captured_before_the_click_is_no_change_for_done():
-    # Changed and arriving while the click was in flight, but captured (1.4)
-    # before the click was posted (1.5): it cannot show the click, so the done
-    # is refused and the model is told, as for a click that changed nothing.
-    result, provider = click_then_done_brain(captured=1.4)
-    assert len(provider.calls) == 2, result
+@pytest.mark.parametrize("action", ["click 746 519", "press return", 'type "abc"', "press tab"])
+@pytest.mark.parametrize("claim", [False, True])
+def test_pre_input_frame_cannot_confirm_or_retry_an_action(action, claim):
+    # The newer frame was captured before posting. Never retry on it, even if done was omitted.
+    result, provider = click_then_done_brain(1.4, action, claim)
+    assert len(provider.calls) == 1, result
     assert result.timings[0].app_response_t is None
-    assert "No visible screen change after click 746 519" in provider.calls[1]["messages"][1].content
-    assert result.status == "done" and result.summary == "already submitted"
+    assert result.status == "unverified" and "before" in result.error and result.verified_p is None
 
 
 def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
@@ -384,9 +391,8 @@ def test_a_frame_captured_before_the_click_is_still_no_change_after_a_later_fail
     # `at`; before #263 that dropped the click's post time, so any counted
     # change passed, this one included.
     result, provider = click_then_failed_type_brain(captured=1.4, failed_at=None)
-    assert len(provider.calls) == 2, result
-    assert "No visible screen change after click 746 519" in provider.calls[1]["messages"][1].content
-    assert result.status == "done" and result.summary == "already submitted"
+    assert len(provider.calls) == 1, result
+    assert result.status == "unverified" and "before" in result.error
 
 
 def test_session_drops_a_captured_time_after_the_frame_ts(monkeypatch):

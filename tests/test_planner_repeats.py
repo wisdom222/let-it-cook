@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from letitcook.config import Config
+from letitcook.decide.fake import FakeDecider
 from letitcook.providers.fake import FakeProvider
 from letitcook.server.session import Session, failure_message
 from letitcook.types import Frame
@@ -54,13 +55,16 @@ def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
     assert "changed nothing on screen" in feedback and "exactly the same actions" in feedback
 
 
-def test_a_failed_verifier_check_does_not_reset_repeated_actions():
-    """Typing is outside the no-change check: the verifier refuses the done."""
-    brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
+@pytest.mark.parametrize("advance", ["", "press tab\n"])
+def test_a_failed_verifier_check_does_not_reset_repeated_actions(advance):
+    """The verifier rejects the first claim. A duplicate edit needs no second model call."""
+    brain, provider, backend, decider = _live(f'type "video"\n{advance}done "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
     assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
     feedback = provider.calls[2]["messages"][1].content
-    assert "Verifier thinks" in feedback and "exactly the same actions" in feedback
+    assert "Verifier thinks" in provider.calls[1]["messages"][1].content
+    assert "exactly the same actions" in feedback and ("Verifier thinks" if advance else "twice") in feedback
+    assert sum("step_done" in call["questions"] for call in decider.calls) == (2 if advance else 1)
 
 
 def test_shorter_third_attempt_reports_only_the_skipped_prefix():
@@ -90,6 +94,45 @@ def test_a_failed_done_check_does_not_settle_twice():
     assert result.status == "unverified" and len(calls) == 2
 
 
+@pytest.mark.parametrize("change", ["none", "heartbeat", "result", "resume"])
+@pytest.mark.parametrize("action", ["press tab", "click 8 9"])
+def test_no_second_guess_on_a_known_failed_frame(action, change):
+    responding = change in ("result", "resume")
+    brain, _, backend, _ = _live([action + '\ndone "submitted"\n', 'press a\ndone "fixed"\n'], max_turns=2)
+    wait = brain._wait_frames
+    checked = []
+
+    async def ready():
+        if brain.confirmed and change != "none":
+            f = brain.ring.newest()
+            if change == "resume":
+                brain.ring.set_held(True)
+                brain.ring.set_held(False)
+            brain.ring.push(
+                Frame(
+                    b"success" if change == "result" else f.jpeg,
+                    f.width,
+                    f.height,
+                    brain.clock.now(),
+                    display=f.display,
+                    changed=False,
+                )
+            )
+        return await wait()
+
+    async def check(frame, summary):
+        checked.append(summary)
+        return float(summary != "submitted")
+
+    brain._completion, brain._wait_frames = check, ready
+    result = asyncio.run(brain.run("submit"))
+    assert result.status == "done"
+    assert result.turns == (1 if responding else 2)
+    assert checked == (["submitted"] if action == "press tab" else []) + (
+        ["everything the task asks for is complete."] if responding else ["fixed"]
+    )
+
+
 @pytest.mark.parametrize("verb", ["type", "write"])
 def test_stuck_error_omits_typed_text(verb):
     # Regression suggested by @5aranx in #274. Keep comparison on the original lines.
@@ -103,6 +146,123 @@ def test_different_text_after_two_attempts_is_still_a_new_action():
     brain, _, backend, _ = _live(['type "one"\n', 'type "one"\n', 'type "two"\n'], max_turns=3)
     asyncio.run(brain.run("fill the box"))
     assert [e.text for e in backend.posted if e.kind == "unicode"] == ["one", "one", "two"]
+
+
+@pytest.mark.parametrize("prefix", ["", "click 8 9\n"])
+@pytest.mark.parametrize("suffix", ["", 'press return\ndone "submitted"\n'])
+def test_appending_more_of_the_same_is_not_progress(prefix, suffix):
+    script = [prefix + f'{verb} "sample"\n' for verb in ("type", "write", "type")]
+    script[-1] += suffix
+    brain, provider, backend, _ = _live(script, verify_done=False)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("fill the name"))
+    assert result.status == "stuck" and len(provider.calls) == 3
+    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["sample", "sample"]
+    assert not any(e.kind == "key_down" for e in backend.posted)
+    assert "sample" not in result.error and "twice" in failure_message(result)
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_check_the_field_after_a_retype_before_claiming_success(done):
+    line = 'type "abc"\n'
+    script = [line, line + ('done "entered"\n' if done else ""), 'done "checked"\n']
+    decider = FakeDecider({"risk": 0, "step_done": 1})
+    brain, provider, _, _ = _live(script, decider=decider, early_done_threshold=None if done else 0.9)
+    _screen_moves_after_each_action(brain)
+
+    async def first_check():
+        brain._early_done = lambda: asyncio.sleep(0, result=1.0)
+        return 0.0
+
+    brain._early_done = first_check
+    result = asyncio.run(brain.run("fill the name"))
+    assert result.status == "done" and result.summary == "checked" and result.turns == 3
+    assert "twice" in provider.calls[2]["messages"][1].content
+
+
+def test_retyping_then_done_on_the_last_turn_is_unverified():
+    brain, _, _, _ = _live(['type "abc"\n', 'type "abc"\ndone "entered"\n'], max_turns=2, verify_done=False)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("fill the name"))
+    assert result.status == "unverified" and "twice" in result.error and "abc" not in result.error
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['type "y\\n"\n', 'type "y"\npress return\n', 'type "y"\npress tab\n', 'press tab\ntype "y"\n', 'type "y\\t"\n'],
+)
+def test_a_step_that_moves_to_another_field_or_submits_can_repeat(line):
+    brain, _, backend, _ = _live(line, max_turns=4)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("confirm each step"))
+    assert result.status == "max_turns"
+    assert len([e for e in backend.posted if e.kind == "unicode"]) == 4
+
+
+@pytest.mark.parametrize(("change", "sent"), [("number", 2), ("name", 3), ("position", 3), ("id", 3)])
+@pytest.mark.parametrize("focus", [False, True])
+def test_only_repeating_the_same_element_stalls(tmp_path, monkeypatch, change, sent, focus):
+    from test_routines import FIELD, app
+
+    def move(client):
+        if client.lines[-1].startswith("focus"):
+            return move
+        i = len(client.lines) // (2 if focus else 1)
+        nxt = dict(FIELD, n=i + 1, value=str(i))
+        if change != "number":
+            nxt[{"position": "y", "name": "placeholder", "id": "id"}[change]] = i if change == "position" else str(i)
+        client.frame(nxt, color=["red", "blue", "green"][i - 1])
+        return move
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.after = move
+            script = [(f"focus #{n}\n" if focus else "") + f'type #{n} "item"\n' for n in (1, 2, 3)]
+            brain = client.session.brain(model=FakeProvider(script=script))
+            brain.cfg.max_turns, brain.cfg.early_done_threshold = 3, None
+            result = await brain.run("enter item")
+            assert result.status == ("stuck" if sent == 2 else "max_turns")
+            assert client.lines == "".join(script[:sent]).splitlines()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("evidence", ["fresh", "different", "inexact", "stale", "heartbeat", "truncated", "new field"])
+def test_only_a_fresh_exact_match_stops_a_second_edit_and_its_submission(tmp_path, monkeypatch, evidence):
+    from test_routines import FIELD, app
+
+    def move(client):
+        new = dict(FIELD, n=9, value="item" if evidence != "different" else "Item")
+        if evidence == "new field":
+            new["label"] = "A different field"
+        if evidence == "inexact":
+            new["inexact"] = True
+        client.frame(new, color="green")
+        if evidence == "stale":
+            client.session.ring.newest().meta["captured"] = 0.2
+        if evidence == "heartbeat":
+            client.session.elements.latest.read_seq = client.session.ring.seq - 1
+        if evidence == "truncated":
+            client.session.elements.latest.truncated = True
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.after = move
+            script = ['type #1 "item"\n', 'type #9 "item"\npress return\n', 'done "checked"\n']
+            planner = FakeProvider(script=script)
+            brain = client.session.brain(model=planner)
+            brain.cfg.early_done_threshold = None
+            result = await brain.run("enter item")
+            if evidence == "stale":
+                assert client.lines == ['type #1 "item"']
+                assert result.status == "unverified" and len(planner.calls) == 1
+                return
+            submitted = [] if evidence == "fresh" else ['type #9 "item"', "press return"]
+            assert client.lines == ['type #1 "item"', *submitted, 'done "checked"']
+            assert result.status == "done"
+            assert ("already" in planner.calls[2]["messages"][1].content) == (evidence == "fresh")
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("rest", ["", 'click 30 10\ndone "selected"\n'])

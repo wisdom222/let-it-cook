@@ -32,7 +32,7 @@ from ..audio.stt import (
 )
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import ALL_REFUSED
+from ..brain.loop import ALL_REFUSED, RETYPE
 from ..brain.prompt import BACKGROUND_HINT
 from ..config import key_vendor, split_spec
 from ..capture.gate import jpeg_sample, scroll_changed
@@ -206,9 +206,9 @@ def failure_message(result) -> str:
     elif result.status == "stuck":
         # The repeat guard's reason quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
-        text = (
-            ALL_REFUSED if result.error == ALL_REFUSED else "Stopped: the same actions kept repeating without progress"
-        )
+        if result.error == ALL_REFUSED:
+            return ALL_REFUSED
+        text = RETYPE if "type [redacted]" in reason else "Stopped: the same actions kept repeating without progress"
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
