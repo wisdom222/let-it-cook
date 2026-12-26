@@ -93,7 +93,7 @@ enum Connect {
                 }
             }
         }
-        s.events.task = { t in log("task \(t.task_id) \(t.state) \"\(t.title)\"") }
+        s.events.task = { t in log("task \(t.task_id) \(t.state)") }
         s.events.error = { e in log("error \(e.code): \(e.message)") }
         s.events.clock = { c in
             log("clock \(c.cmd_id) obs=\(fmt(c.obs)) net=\(fmt(c.net)) inf=\(fmt(c.inf)) disp=\(fmt(c.disp)) app=\(fmt(c.app)) fb=\(fmt(c.fb))")
@@ -104,7 +104,8 @@ enum Connect {
             if frames == 1 || frames % 20 == 0 { log("frame seq=\(f.seq) \(f.width)x\(f.height) \(f.jpeg.count / 1024) KB") }
         }
         s.events.commandDone = { c, out in
-            log("cmd \(c.cmd_id) \(out.report(c.line))")
+            let command = c.password_field == true ? nil : CommandParser.parse(c.line)?.command
+            log("cmd \(c.cmd_id) \(out.report(command))")
         }
         session = s
         s.start()

@@ -56,7 +56,7 @@ RESULT="$("$LET_IT_COOK_CLIENT" read --app FixtureApp --id result-label)"
 echo "== client log"
 grep -E "session.created|say |cmd |guide |overlay landed|error" "$LOG/let-it-cook-client.log" || true
 
-POINT_CMD="$(grep -E 'cmd c_[0-9]+ ok point #[0-9]+ "Search here" +via=overlay' "$LOG/let-it-cook-client.log" | grep -c 'id=search-field' || true)"
+POINT_CMD="$(grep -E 'cmd c_[0-9]+ ok point #[0-9]+ +via=overlay' "$LOG/let-it-cook-client.log" | grep -c 'id=search-field' || true)"
 AT="$(sed -n 's/.*guide point at \([0-9.]*,[0-9.]*\) rect .* label "Search here".*/\1/p' "$LOG/let-it-cook-client.log" | head -1)"
 LANDED="$(sed -n 's/.*overlay landed at \([0-9.]*,[0-9.]*\) labels \["Search here"\].*/\1/p' "$LOG/let-it-cook-client.log" | head -1)"
 ACTED="$(grep -cE 'cmd c_[0-9]+ .*(click|type) ' "$LOG/let-it-cook-client.log" || true)"

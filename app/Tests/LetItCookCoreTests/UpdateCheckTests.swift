@@ -208,6 +208,22 @@ import Testing
         #expect(result == nil && before.duration(to: .now) < .seconds(1.6))
     }
 
+    @Test func cancellingProgressDiscardsLinesAlreadyInThePipe() {
+        let p = ToolOutput("/bin/sh", ["-c", #"printf 'progress\nlate\n'"#])
+        var seen = [String]()
+        let result = p.run(timeout: 4, linesOnStdout: true) { seen.append($0); p.cancel() }
+        #expect(result == nil && seen == ["progress"])
+    }
+
+    @Test func cancellationDoesNotWaitForAnInheritedPipe() {
+        let p = ToolOutput("/bin/sh", ["-c", "trap '' TERM; /bin/sleep 2 & echo progress; wait"])
+        let before = ContinuousClock.now
+        let result = p.run(timeout: 4, linesOnStdout: true) { _ in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { p.cancel() }
+        }
+        #expect(result == nil && before.duration(to: .now) < .seconds(1.6))
+    }
+
     @Test func aLargeToolResponseIsRefused() {
         let p = ToolOutput("/usr/bin/head", ["-c", "1048577", "/dev/zero"])
         #expect(p.run(timeout: 4) == nil)

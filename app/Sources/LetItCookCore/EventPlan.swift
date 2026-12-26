@@ -50,9 +50,7 @@ public struct OSEvent: Equatable, Sendable {
             return "\(kind.rawValue)(\(key ?? "?")=0x\(String(format: "%02x", keyCode ?? 0)))\(fl)"
         case .scroll:
             return String(format: "scroll(%.1f,%.1f dx=%d dy=%d)", x ?? 0, y ?? 0, dx, dy)
-        case .unicode:
-            let t = text ?? ""
-            return "unicode(\"\(t.prefix(40))\(t.count > 40 ? "..." : "")\")"
+        case .unicode: return "unicode(\(text?.unicodeScalars.count ?? 0) chars)"
         case .sleep:
             return "sleep(\(ms)ms)"
         }
@@ -77,6 +75,7 @@ public struct HeldState: Equatable, Sendable {
 public enum EventPlanner {
     public static let scrollPxPerLine = 40
     public static let typeChunk = 20  // CGEventKeyboardSetUnicodeString takes up to 20 UTF-16 units
+    private static let glyphs = try! NSRegularExpression(pattern: #"\X"#)
 
     public enum PlanError: Error, Equatable { case noMapping }
 
@@ -124,27 +123,32 @@ public enum EventPlanner {
             }
             return [OSEvent(.mouseMove, x: gx, y: gy, flags: f), OSEvent(.scroll, x: gx, y: gy, flags: f, dx: lines(dx), dy: lines(dy))]
         case .type(let text):
+            let units = text.utf16, length = units.count
+            if length <= typeChunk { return text.isEmpty ? [] : [OSEvent(.unicode, flags: f, text: text)] }
             var evs: [OSEvent] = []
-            let units = text.utf16
-            var start = text.startIndex
-            func emit(to end: String.Index) {
-                evs.append(OSEvent(.unicode, flags: f, text: String(text.unicodeScalars[start..<end])))
-                start = end
-            }
-            while start < text.endIndex {
-                let limit = units.index(start, offsetBy: typeChunk, limitedBy: text.endIndex) ?? text.endIndex
-                if limit.samePosition(in: text) != nil { emit(to: limit); continue }
-                // Keep a whole grapheme together whenever it fits.
-                var end = start, next = text.index(after: start)
-                while next < limit { end = next; next = text.index(after: next) }
-                if end != start { emit(to: end); continue }
-                // A single long cluster spans events. Never split a surrogate pair.
-                while start < next {
-                    var cut = units.index(start, offsetBy: typeChunk, limitedBy: next) ?? next
-                    if cut.samePosition(in: text.unicodeScalars) == nil { units.formIndex(before: &cut) }
-                    emit(to: cut)
+            var start = text.startIndex, offset = 0
+            func emit(to end: Int) {
+                while offset < end {
+                    var n = min(typeChunk, end - offset)
+                    var cut = units.index(start, offsetBy: n)
+                    // A single long grapheme may span events. Never split a surrogate pair.
+                    if cut.samePosition(in: text.unicodeScalars) == nil { units.formIndex(before: &cut); n -= 1 }
+                    evs.append(OSEvent(.unicode, flags: f, text: String(text.unicodeScalars[start..<cut])))
+                    start = cut; offset += n
                 }
             }
+            // As in act/events.py, only ask ICU about text outside these single-unit ranges.
+            if !units.allSatisfy({ unit in
+                switch unit {
+                case 32...126, 0x3000...0x301F, 0x3400...0x9FFF, 0xFF01...0xFF5E: return true
+                default: return false
+                }
+            }) {
+                for m in glyphs.matches(in: text, range: NSRange(0..<length)) where m.range.upperBound - offset > typeChunk {
+                    emit(to: m.range.location)
+                }
+            }
+            emit(to: length)
             return evs
         case .press(let keys):
             let mods = keys.filter { Keys.isModifier($0) && !held.keys.contains($0) }

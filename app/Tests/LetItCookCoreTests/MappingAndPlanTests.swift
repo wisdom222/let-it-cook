@@ -118,6 +118,15 @@ import Testing
         }
     }
 
+    @Test func neverSplitsComposedInputAcrossMacKeyEvents() throws {
+        var held = HeldState()
+        for glyph in ["e\u{301}", "🇨🇳", "👩🏽‍💻", "한", "กำ", "か\u{3099}", "\r\n"] {
+            let prefix = String(repeating: "厨", count: 21 - glyph.utf16.count)
+            let events = try EventPlanner.plan(.type(text: prefix + glyph + "!"), mapping: nil, held: &held)
+            #expect(events.compactMap(\.text) == [prefix, glyph + "!"])
+        }
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))

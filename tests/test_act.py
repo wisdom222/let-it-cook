@@ -276,6 +276,20 @@ def test_unicode_events_fit_the_mac_utf16_budget(text):
     assert all(0 < len(e.text.encode("utf-16-le")) <= 40 and e.flags == MODIFIER_FLAGS["shift"] for e in events)
 
 
+@pytest.mark.parametrize("glyph", ["e\u0301", "👩🏽‍💻", "🇨🇳", "क्ष", "👍🏽", "1️⃣", "👨‍👩‍👧‍👦", "한", "กำ"])
+def test_mac_typing_keeps_a_complete_character_in_one_event(glyph):
+    prefix = "厨" * (21 - len(glyph.encode("utf-16-le")) // 2)
+    parts = [e.text for e in plan(f'type "{prefix}{glyph}!"')]
+    assert parts == [prefix, glyph + "!"]
+
+
+def test_one_oversized_character_cannot_split_a_surrogate_or_the_next_glyph():
+    text = "a" + "🌷\u200d" * 23 + "🌷" + "🇮🇳"
+    parts = [e.text for e in plan(f'type "{text}"')]
+    assert "".join(parts) == text and parts[-1].endswith("🇮🇳")
+    assert all(0 < len(chunk.encode("utf-16-le")) <= 40 for chunk in parts)
+
+
 def test_drag_has_down_moves_up():
     kinds = [e.kind for e in plan("drag 0 0 100 100") if e.kind != "sleep"]
     assert kinds[0] == "mouse_move" and kinds[1] == "mouse_down" and kinds[-1] == "mouse_up"

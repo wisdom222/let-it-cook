@@ -1996,7 +1996,7 @@ public final class ClientSession {
     /// Send only observations and errors. A local note can name another app.
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {
         var obs = out.observedJSON
-        if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun {
+        if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun, cmd.password_field != true {
             o["planned"] = .array(out.planned.prefix(12).map { .string($0.describe) })
             obs = .object(o)
         }

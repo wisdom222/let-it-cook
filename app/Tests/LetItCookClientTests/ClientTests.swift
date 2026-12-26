@@ -776,6 +776,20 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         }
     }
 
+    @MainActor @Test func dryRunReportsEventsWithoutEchoingText() throws {
+        var config = SessionConfig()
+        config.mode = .dryRun
+        let s = ClientSession(config: config)
+        var cmd = WireCommand(cmdID: "c1", line: #"type "private text""#, frameSeq: nil, mode: "dry-run")
+        let event = OSEvent(.unicode, text: "private text")
+        let out = ExecOutcome(ok: true, via: "dry-run", planned: [event])
+        let wire = String(decoding: try JSONEncoder().encode(s.commandResult(cmd, out)), as: UTF8.self)
+        #expect(wire.contains("unicode") && !wire.contains("private text"))
+        cmd.password_field = true
+        let protected = String(decoding: try JSONEncoder().encode(s.commandResult(cmd, out)), as: UTF8.self)
+        #expect(!protected.contains("planned"))
+    }
+
     /// The session logs the local note and never puts it in the result it
     /// sends: the result carries only `error` and `observed`.
     @MainActor @Test func localNoteIsLoggedNotSent() {

@@ -141,14 +141,14 @@ enum Probe {
         for (index, parsed) in lines.enumerated() {
             guard let line = parsed else { print("  REJECT line \(index + 1): not an element line"); continue }
             guard let cmd = line.command else {
-                if case .rejected(let why) = line.result { print("  REJECT \(line.raw): \(why)") }
+                print("  REJECT line \(index + 1): invalid command")
                 continue
             }
             checkDesktop(active(), releasing: exec)
             let start = Date(), out: ExecOutcome
             if let entries {
-                guard let n = cmd.element else { print("  REJECT \(line.raw): not an element line"); continue }
-                guard n > 0, n <= entries.count else { print("  FAIL \(line.raw): no element #\(n)"); continue }
+                guard let n = cmd.element else { print("  REJECT line \(index + 1): not an element line"); continue }
+                guard n > 0, n <= entries.count else { print("  FAIL line \(index + 1): no element #\(n)"); continue }
                 let e = entries[n - 1]
                 out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: mapping)
             } else {
@@ -156,7 +156,7 @@ enum Probe {
             }
             let timing = entries == nil ? "" : String(format: "  %.0f ms", Date().timeIntervalSince(start) * 1000)
             checkDesktop(active(), releasing: exec)
-            print("  \(out.report(line.raw, timing: timing))")
+            print("  \(out.report(cmd, timing: timing))")
             if exec.mode == .dryRun { for e in out.planned { print("        \(e.describe)") } }
             if exec.mode == .background, index + 1 < lines.count { usleep(entries == nil ? 120_000 : 150_000) }
         }
@@ -166,9 +166,12 @@ enum Probe {
 }
 
 extension ExecOutcome {
-    func report(_ line: String, timing: String = "") -> String {
-        let obs = observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-        return "\(ok ? "ok" : "FAIL") \(line)  via=\(via)\(error.map { " error=\($0)" } ?? "")\(timing) \(obs)"
+    func report(_ command: Command?, timing: String = "") -> String {
+        // A raw command, a parser error or an AX title can contain the text just typed.
+        let action = (command?.verb ?? "unknown") + (command?.element.map { " #\($0)" } ?? "")
+        let id = command?.isShow == true ? observed["id"].map { " id=\($0)" } ?? "" : ""
+        let failure = error.map { " error=\($0.prefix { $0 != ":" })" } ?? ""
+        return "\(ok ? "ok" : "FAIL") \(action)  via=\(via)\(failure)\(timing)\(id)"
     }
 }
 

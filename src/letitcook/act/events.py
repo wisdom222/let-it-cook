@@ -3,7 +3,9 @@ what live mode would post."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from ..commands import Command
 from .keys import KEY_CODES, MODIFIER_FLAGS, MODIFIERS, flags_for
@@ -65,6 +67,33 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
+def _type_chunks(text: str):
+    # Plain ASCII, Han and common CJK punctuation need one unit each.
+    if len(text) <= TYPE_CHUNK // 2 or re.fullmatch(r"[\x20-\x7e\u3000-\u301f\u3400-\u9fff\uff01-\uff5e]*", text):
+        for i in range(0, len(text), TYPE_CHUNK):
+            yield text[i : i + TYPE_CHUNK]
+        return
+    raw = text.encode("utf-16-le")
+    size, breaks = len(raw) // 2, [0]
+    if size > TYPE_CHUNK:
+        from Foundation import NSRegularExpression
+
+        # Match the Mac client's extended graphemes in UTF-16 coordinates.
+        glyphs, _ = NSRegularExpression.regularExpressionWithPattern_options_error_(r"\X", 0, None)
+        for match in glyphs.matchesInString_options_range_(text, 0, (0, size)):
+            pos, length = match.range()
+            if pos + length - breaks[-1] > TYPE_CHUNK:
+                breaks.append(pos)
+    breaks.append(size)
+    for start, stop in pairwise(breaks):
+        while start < stop:
+            end = min(stop, start + TYPE_CHUNK)
+            if end < stop and 0xDC <= raw[2 * end + 1] <= 0xDF:  # oversized glyph, keep surrogate pairs intact
+                end -= 1
+            yield raw[2 * start : 2 * end].decode("utf-16-le")
+            start = end
+
+
 def _lines(delta: int) -> int:
     """Quartz uses the opposite direction. Round ties away from zero like Swift."""
     if not delta:
@@ -114,20 +143,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return [OSEvent("mouse_move", x, y, flags=f), scroll]
 
     if v == "type":
-        text = a["text"]
-        if text.isascii():
-            return [OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f) for i in range(0, len(text), TYPE_CHUNK)]
-        evs = []
-        start = units = 0
-        for i, char in enumerate(text):
-            size = 2 if ord(char) > 0xFFFF else 1
-            if units + size > TYPE_CHUNK:
-                evs.append(OSEvent("unicode", text=text[start:i], flags=f))
-                start, units = i, 0
-            units += size
-        if start < len(text):
-            evs.append(OSEvent("unicode", text=text[start:], flags=f))
-        return evs
+        return [OSEvent("unicode", text=chunk, flags=f) for chunk in _type_chunks(a["text"])]
 
     if v == "press":
         keys = a["keys"]
