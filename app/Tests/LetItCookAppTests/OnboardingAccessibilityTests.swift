@@ -58,7 +58,7 @@ func onboardingState(mic: any MicrophoneStreaming = MicStreamer()) -> AppState {
 /// Renders one screen and returns what it gave VoiceOver. Yields the main
 /// actor first, so tests in other suites waiting on the main queue keep running.
 @MainActor
-func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibilityLog.Entry] {
+func spoken(_ step: OnboardingStep, _ state: AppState, controlAllowed: Bool = true) async -> [OBAccessibilityLog.Entry] {
     try? await Task.sleep(nanoseconds: 2_000_000)
     _ = NSApplication.shared
     OBAccessibilityLog.entries = []
@@ -66,7 +66,7 @@ func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibility
     defer { OBAccessibilityLog.recording = false }
     var install = SpeechInstall()  // no brain is asked in tests
     for m in LocalSpeechModel.all { install.status(line: "\(m.id) missing") }
-    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: [true, false, false],
+    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: [controlAllowed, false, false],
                                                   speechPreview: install)
         .environment(\.onboardingStatic, true))
     r.scale = 0.25  // only the view bodies matter here, not the pixels
@@ -81,7 +81,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
              "Configure manually", "Just looking? Use the Demo model", "Skip", "Continue"],
     .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Let it Cook sends your screen",
              "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
-    .permissions: ["Step 2 of 3: Permissions", "Choose what Let it Cook can access", "Accessibility: ", "Screen Recording: ",
+    .permissions: ["Step 2 of 3: Permissions", "Choose what Let it Cook can access", "\(AXPermission.settings.name): ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
              "Download SenseVoice Small", "SenseVoice by Alibaba, model license",
@@ -91,6 +91,13 @@ let expectedLabels: [OnboardingStep: [String]] = [
                 "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Let it Cook from any app",
                 "Open Let it Cook at login", "Remember my recent tasks", "Back", "Done"],
 ]
+
+@MainActor
+@Test func theAppControlButtonAnnouncesTheSettingsDestination() async {
+    let entries = await spoken(.permissions, onboardingState(), controlAllowed: false)
+    let button = entries.first { $0.control && $0.label == "Open System Settings for \(AXPermission.settings.name)" }
+    #expect(button?.hint?.contains("Privacy & Security > \(AXPermission.settings.page)") == true)
+}
 
 @MainActor
 @Test func everyOnboardingScreenGivesVoiceOverLabelsAndHints() async {

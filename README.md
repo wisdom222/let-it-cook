@@ -22,6 +22,8 @@ The build puts `Let it Cook.app` in `app/build/`, creates a Python environment i
 3. For speech, choose a transcription service or download a model in **Settings → Voice**. For Mandarin, try SenseVoice Small and select Chinese. Local transcription keeps push-to-talk audio on the Mac. A remote planner can still receive the transcript and screen context.
 4. In **Settings → Privacy**, choose **Private mode** to share just one app. The default capture setting covers the display. Use a test window for your first task.
 
+For app control, open **System Settings → Privacy & Security**. On macOS 26 and earlier, use **Accessibility**. On macOS 27.0–27.2, look under **Device Control and Data Access**. From macOS 27.3, look for [System & App Protection Override](https://support.apple.com/en-us/149699). If offered a choice, select only the apps you want Let it Cook to control.
+
 ## Use it
 
 | Shortcut or control | What happens |

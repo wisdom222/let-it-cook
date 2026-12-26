@@ -58,7 +58,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             switch self {
             case .captureStopped: return "Screen sharing stopped"
             case .movingDisplay: return "Waiting for the shared window"
-            case .noAccess: return "Allow Accessibility to share the screen"
+            case .noAccess: return "Screen paused. Check \(AXPermission.settings.page) in System Settings."
             case .noBounds: return "Screen paused: a password field is focused"
             case .credentials: return "Screen paused. Close password windows or share another app."
             case .focusedUnknown: return "Let it Cook can't check the focused field for a password. Click into the app to continue."

@@ -303,7 +303,7 @@ struct OnboardingView: View {
         case .permissions:
             return grantedCount == 3
                 ? Copy(title: "All allowed", subtitle: "Let it Cook can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Choose what Let it Cook can access", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                : Copy(title: "Choose what Let it Cook can access", subtitle: "You can continue now and change permissions later in Let it Cook → Settings → Privacy.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
         }
@@ -384,11 +384,13 @@ struct OnboardingView: View {
 
     struct PermissionInfo {
         let icon, name, why, pane: String
+        var page: String { pane == AXPermission.pane ? AXPermission.settings.page : name }
     }
 
     static let permissionInfo = [
-        PermissionInfo(icon: "hand.tap.fill", name: "Accessibility",
-                       why: "Press buttons and type for you. Stops the moment you touch the mouse.", pane: "Privacy_Accessibility"),
+        PermissionInfo(icon: "hand.tap.fill", name: AXPermission.settings.name,
+                       why: ["Click and type in your apps.", AXPermission.settings.note].compactMap { $0 }.joined(separator: " "),
+                       pane: AXPermission.pane),
         PermissionInfo(icon: "rectangle.dashed.badge.record", name: "Screen Recording",
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
@@ -409,7 +411,7 @@ struct OnboardingView: View {
         .onAppear { if !isStatic { perms.poll(state) } }
         .onDisappear { perms.stopPolling() }
         if grantedCount < 3 {
-            Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
+            Text("If macOS asks you to quit and reopen Let it Cook, setup will resume here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -459,7 +461,7 @@ struct OnboardingView: View {
             .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
             .disabled(isMic && mic.requesting)
             .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
-                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on Let it Cook there.")
+                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.page) for Let it Cook.")
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(current ? OB.cardOn : OB.card))

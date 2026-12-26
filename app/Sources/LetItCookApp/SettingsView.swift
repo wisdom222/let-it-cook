@@ -27,7 +27,7 @@ struct Diagnostics {
         Let it Cook \(LetItCook.version) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)
         \(state.status.presentation.0) · \(service)
         Input \(mode.rawValue) · Share \(capture.rawValue)
-        Screen Recording \(screen ? "yes" : "no") · Accessibility \(accessibility ? "yes" : "no")
+        Screen Recording \(screen ? "yes" : "no") · \(AXPermission.settings.name) \(accessibility ? "yes" : "no")
         Microphone \(microphone ? "yes" : "no")
         """
     }
@@ -358,9 +358,10 @@ struct SettingsView: View {
                 permissionRow("Screen Recording", perms.screen) {
                     perms.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", perms.accessibility) {
-                    perms.open("Privacy_Accessibility")
+                permissionRow(AXPermission.settings.name, perms.accessibility) {
+                    perms.open(AXPermission.pane)
                 }
+                if let note = AXPermission.settings.note { Text(note).font(T.callout).foregroundStyle(P.ink2) }
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
                     Task { await mic.resolve { perms.open("Privacy_Microphone") } }

@@ -19,7 +19,7 @@ import Testing
     state.status = .unreachable("private error\nsecond private line")
     let preview = Diagnostics(state, screen: true, accessibility: false, microphone: true)
     #expect(preview.text.contains("Not reachable") && preview.text.contains("Input dry-run"))
-    #expect(preview.text.contains("Screen Recording yes · Accessibility no") && preview.text.contains("Microphone yes"))
+    #expect(preview.text.contains("Screen Recording yes · \(AXPermission.settings.name) no") && preview.text.contains("Microphone yes"))
     #expect(!preview.text.contains("private"))
     #expect(!preview.copy(to: board, injected: "automated input") && board.writes.isEmpty)
     var config = SessionConfig()

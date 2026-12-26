@@ -76,8 +76,7 @@ public enum UpdateInstall {
     }
 
     public static let adhocNote = "This build is not notarized. Let it Cook checked the signed update manifest and the "
-        + "download's SHA-256 instead. After the restart, macOS will ask you to allow Screen Recording, "
-        + "Accessibility and Microphone again."
+        + "download's SHA-256. After the restart, macOS may ask again for screen, app control and microphone access."
 
     public static let runningBroken = "Your installed Let it Cook's signature does not verify; reinstall from the releases page."
 

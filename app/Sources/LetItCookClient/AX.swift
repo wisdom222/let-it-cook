@@ -249,6 +249,23 @@ public struct AXNode: CustomStringConvertible {
 }
 
 public enum AXPermission {
+    public static let pane = "Privacy_Accessibility"
+    public static let settings = guide(for: ProcessInfo.processInfo.operatingSystemVersion)
+
+    /// The same settings link has three destinations across supported Macs.
+    static func guide(for version: OperatingSystemVersion) -> (name: String, page: String, note: String?) {
+        switch (version.majorVersion, version.minorVersion) {
+        case (..<27, _):
+            return ("Accessibility", "Accessibility", nil)
+        case (27, ..<3):
+            let page = "Device Control and Data Access"
+            return ("Accessibility", page, "Find Accessibility under \(page).")
+        default:
+            let page = "System & App Protection Override"
+            return (page, page, "When prompted, choose only the apps you want Let it Cook to control.")
+        }
+    }
+
     public static var trusted: Bool { AXIsProcessTrusted() }
 
     /// Shows the system prompt only when `prompt` is true.

@@ -285,18 +285,26 @@ PERM_PANES = {
         "Screen & System Audio Recording",
         "Let it Cook cannot see the screen, so the model gets no frames.",
     ),
-    "Accessibility": (
-        "Privacy_Accessibility",
-        "Accessibility",
-        "Let it Cook cannot press buttons or type in live mode.",
-    ),
     "Input Monitoring": (
         "Privacy_ListenEvent",
         "Input Monitoring",
         "Esc twice (the stop key) and stop-on-touch do not work.",
     ),
-    "Post events": ("Privacy_Accessibility", "Accessibility", "live mode cannot post clicks or keys."),
 }
+
+
+def _control_page() -> tuple[str, str]:
+    import platform
+
+    try:
+        version = tuple(map(int, platform.mac_ver()[0].split(".")[:2]))
+    except ValueError:
+        version = ()
+    if version >= (27, 3):
+        return "System & App Protection Override", "When prompted, choose only the apps you need to control."
+    if version >= (27,):
+        return "Device Control and Data Access", "Look for Accessibility on that page."
+    return "Accessibility", ""
 
 
 def _host_app() -> str:
@@ -326,7 +334,13 @@ def doctor_fixes(
     its key is saved. A keyed provider with no key fails every request, so it
     is always a fix, never "All good"."""
     fixes: list[str] = []
-    for name, status, _why in perms:
+    # AX inspection and event posting share the same settings page.
+    missing = {
+        ("App control" if name in ("Accessibility", "Post events") else name): status
+        for name, status, _ in perms
+        if status != "ok"
+    }
+    for name, status in missing.items():
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(
@@ -334,12 +348,19 @@ def doctor_fixes(
                     "System Settings > Privacy & Security > Microphone, then restart the app."
                 )
             continue
-        if status == "ok" or name not in PERM_PANES:
+        if name == "App control":
+            pane = "Privacy_Accessibility"
+            label, note = _control_page()
+            effect = "Let it Cook cannot click or type in live mode."
+        elif name in PERM_PANES:
+            pane, label, effect = PERM_PANES[name]
+            note = ""
+        else:
             continue
-        pane, label, effect = PERM_PANES[name]
         fixes.append(
-            f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
-            f"{host_app}, then quit and reopen it. Shortcut: "
+            f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}. "
+            + (note + " " if note else "")
+            + f"Then turn on {host_app}, quit and reopen it. To open the settings page, run "
             f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'"
         )
     vendor, _ = split_spec(cfg.provider)

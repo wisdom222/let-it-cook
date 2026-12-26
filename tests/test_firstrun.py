@@ -75,6 +75,30 @@ def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     assert "offline 'local' checker" in doctor_notes(Config())[0]
 
 
+@pytest.mark.parametrize(
+    ("version", "page"),
+    [
+        ("", "Accessibility"),
+        ("26.6.2", "Accessibility"),
+        ("27.0", "Device Control and Data Access"),
+        ("27.2.1", "Device Control and Data Access"),
+        ("27.3", "System & App Protection Override"),
+        ("27.10.1", "System & App Protection Override"),
+        ("28.0", "System & App Protection Override"),
+    ],
+)
+def test_doctor_explains_control_access_once_for_the_terminal(monkeypatch, version, page):
+    monkeypatch.setattr("platform.mac_ver", lambda: (version, (), ""))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    for names in (["Accessibility"], ["Post events"], ["Post events", "Accessibility"]):
+        perms = [(name, "MISSING", "") for name in names]
+        cfg = Config(provider="openrouter:stub", decider="local")
+        (fix,) = doctor_fixes(perms, {"openrouter"}, set(), cfg, host_app="Example Terminal")
+        assert f"Privacy & Security > {page}" in fix and "Example Terminal" in fix
+        assert fix.count("Privacy_Accessibility") == 1
+        assert ("choose" in fix.lower()) == page.startswith("System")
+
+
 def test_doctor_points_to_a_model_you_have_a_key_for(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "x")

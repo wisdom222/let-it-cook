@@ -1845,7 +1845,7 @@ final class PermissionsModel: ObservableObject {
         // macOS lists an app under a privacy setting only after the app has asked for it.
         // MicrophonePermission already handles the first audio prompt.
         if pane == "Privacy_ScreenCapture", !screen { _ = CGRequestScreenCaptureAccess() }
-        if pane == "Privacy_Accessibility", !accessibility { _ = AXPermission.check(prompt: true) }
+        if pane == AXPermission.pane, !accessibility { _ = AXPermission.check(prompt: true) }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
     }
 }

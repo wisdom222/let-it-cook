@@ -22,7 +22,7 @@ public enum PostError: Error, CustomStringConvertible, Equatable {
     public var description: String {
         switch self {
         case .createFailed(let k): return "could not create \(k) event"
-        case .noPostAccess: return "no permission to post events (Accessibility)"
+        case .noPostAccess: return "Input unavailable. Check \(AXPermission.settings.page) in System Settings."
         case .windowChanged: return "off_target_window: the background window moved or closed"
         }
     }
