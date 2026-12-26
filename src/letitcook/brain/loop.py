@@ -47,7 +47,7 @@ from ..elements import TEXT_ROLES
 from ..mac_apps import same_app
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
-from ..redact import error_text
+from ..redact import MARK, error_text, task_label
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -337,6 +337,7 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self._typed: set[str] = set()
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.public_hints: list[str] = []
@@ -412,6 +413,19 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def receipt(self, text: str) -> str:
+        """Suppress exact input echoes in notes, outcomes and errors for this run only."""
+        for value in self._typed:
+            if value in text or "\\" in text and quote(value)[1:-1] in text:
+                return MARK
+        return text
+
+    def _error(self, exc, limit=300):
+        # Check before truncating. A partial echo no longer matches the original input.
+        if self._typed and self.receipt(str(exc)) == MARK:
+            return f"{type(exc).__name__}: {MARK}"
+        return error_text(exc, limit)
 
     def _answers_prompt(self, keycode: int | None, at: float) -> bool:
         """Was a key pressed at `at` (time.monotonic, on the monitor's
@@ -584,8 +598,8 @@ class Brain:
             hint += " The rest of that turn was skipped."
         self.confirmed.append(f"{cmd.as_written} (refused: {reason})")
         self.feedback.append(f"{cmd.as_written} refused: {hint}")
-        self.print(f"  REFUSED {cmd.raw}: {mode} mode")
-        self._log(f"{mode}_refused", line=cmd.raw)
+        self.print(f"  REFUSED {cmd.summary()}: {mode} mode")
+        self._log(f"{mode}_refused", line=cmd.summary())
         self._finish_timing(timing)
 
     def _skip_drawing(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
@@ -601,13 +615,13 @@ class Brain:
                     f"{MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke; "
                     "look at the new screenshot and draw the rest now."
                 )
-                self.print(f"  SKIPPED {cmd.raw}: {why}")
-                self._log("stroke_limit", line=cmd.raw, reason=why)
+                self.print(f"  SKIPPED {cmd.summary()}: {why}")
+                self._log("stroke_limit", line=cmd.summary(), reason=why)
         elif cmd.verb in draw.ALL_DRAW_VERBS and (why := self._draw_refusal(cmd)):
             self.confirmed.append(f"{cmd.as_written} (not drawn: {why})")
             self.feedback.append(f"{cmd.as_written} not drawn: {why}")
-            self.print(f"  NOT DRAWN {cmd.raw}: {why}")
-            self._log("draw_refused", line=cmd.raw, reason=why)
+            self.print(f"  NOT DRAWN {cmd.summary()}: {why}")
+            self._log("draw_refused", line=cmd.summary(), reason=why)
         else:
             return False
         if assessment is not None:
@@ -897,8 +911,8 @@ class Brain:
                 self._turn_actions.pop()
         self._not_run(cmd)
         self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
-        self.print(f"  SKIPPED {cmd.raw}: stopped before it was sent")
-        self._log("stop_skipped", line=cmd.raw)
+        self.print(f"  SKIPPED {cmd.summary()}: stopped before it was sent")
+        self._log("stop_skipped", line=cmd.summary())
         self._finish_timing(timing)
 
     async def _begin_attempt(self, cmd: Command, timing: ActionTiming, frame: Frame) -> bool:
@@ -1128,6 +1142,8 @@ class Brain:
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
         for `assessment`; a fast line checked again gets the same keywords."""
+        if cmd.verb in ("type", "el_type"):
+            self._typed.add(cmd.args["text"])
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -1161,8 +1177,8 @@ class Brain:
             timing.extra["repeat_skipped"] = True
             self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
             self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
-            self.print(f"  SKIPPED {cmd.raw}: repeated")
-            self._log("repeat_skipped", line=cmd.raw)
+            self.print(f"  SKIPPED {cmd.summary()}: repeated")
+            self._log("repeat_skipped", line=cmd.summary())
             self._finish_timing(timing)
             return
         self._showed = True
@@ -1182,7 +1198,7 @@ class Brain:
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
-            self.print(f'say: "{cmd.args["text"]}"')
+            self.print(f'say: "{self.receipt(cmd.args["text"])}"')
             self.said.append(cmd.args["text"])
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
@@ -1213,8 +1229,8 @@ class Brain:
             if retry:
                 # The Mac explicitly refused AX focus without clicking or typing.
                 # Reuse the original plan. Planning again would advance its state.
-                self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
-                self._log("fast_path_fallback", line=cmd.raw)
+                self.print(f"  {cmd.summary()}: AX focus failed, checking it the normal way")
+                self._log("fast_path_fallback", line=cmd.summary())
                 await self._begin_attempt(cmd, timing, frame)
                 if self._stopping():
                     self._skip_stopped(cmd, timing, held)
@@ -1288,7 +1304,7 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
-            self.tasks.note_for(note_task_id, cmd.args["text"])
+            self.tasks.note_for(note_task_id, self.receipt(cmd.args["text"]))
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -1311,7 +1327,7 @@ class Brain:
     async def _denied(self, cmd, timing, frame, verdict) -> None:
         timing.dispatched_t = self.clock.now()
         self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
-        self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+        self.print(f"  DENIED {cmd.summary()}: {self.receipt(verdict.reason)}")
         self._finish_timing(timing)
         lets_go = cmd.verb == "release" and (
             cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and self._held_at is not None)
@@ -1355,24 +1371,26 @@ class Brain:
                 return False
             sub_index += 1
             now = self.clock.now()
-            t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
-            self.print(f"  point -> {line}")
+            t = ActionTiming(
+                timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now, label=sub.summary()
+            )
+            self.print(f"  point -> {sub.summary()}")
             try:
                 await self._dispatch(sub, t, f)
             except Exception:
                 # The pointer lane may swallow it (Dexter's sender does): a
                 # line that raised is a failed line, so the run stops.
                 if self.stops_on_refused_line:
-                    self.killswitch.trigger(f"{line} inside {cmd.raw} failed with an error")
+                    self.killswitch.trigger(f"{sub.summary()} inside point failed with an error")
                 raise
             last = self.timings[-1] if self.timings else None
             ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
             if not ok and self.stops_on_refused_line:
-                self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
+                self.killswitch.trigger(f"{sub.summary()} inside point was denied or failed")
             return ok
 
         instruction = cmd.args["text"]
-        self.print(f"point: {instruction!r} -> {self.pointer.name}")
+        self.print(f"point -> {self.pointer.name}")
         result = await self.pointer.point(
             instruction,
             frames=self.ring,
@@ -1382,7 +1400,7 @@ class Brain:
         )
         timing.dispatched_t = self.clock.now()
         summary = result.summary()
-        self.print(f"  {summary}")
+        self.print(f"  {self.receipt(summary)}")
         self.confirmed.append(f"{cmd.raw} ({summary})")
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
@@ -1390,15 +1408,12 @@ class Brain:
             timing.extra["error"] = f"point_{result.status}"
         self._log(
             "point",
-            instruction=instruction,
             status=result.status,
-            detail=result.detail,
             steps=result.steps,
             step_ms=[round(v, 1) for v in result.step_ms],
             inference_ms=[round(v, 1) for v in result.inference_ms],
             setup_ms=round(result.setup_ms, 1),
             first_press_ms=result.first_press_ms,
-            lines=result.lines,
         )
         self.last_point = result
         self._finish_timing(timing)
@@ -1408,7 +1423,7 @@ class Brain:
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
         if verdict.fast or verdict.action == "confirm":
-            gate += f" [{verdict.reason}]"
+            gate += f" [{self.receipt(verdict.reason)}]"
         evs = " ".join(e.describe() for e in events if e.kind != "sleep")
         if self.cfg.show_events and evs:
             prefix = "would post" if self.cfg.dry_run else "posted"
@@ -1421,7 +1436,7 @@ class Brain:
     def _task_cmd(self, cmd: Command) -> None:
         op = cmd.args["op"]
         if op == "add":
-            t = self.tasks.add(cmd.args["text"])
+            t = self.tasks.add(self.receipt(cmd.args["text"]))
             if self.note_task_id is not None and t.status == "active":
                 self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
@@ -1658,15 +1673,13 @@ class Brain:
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
         if self.telemetry:
-            # Rebuild only for an enabled run log, using public inputs.
-            parts.update(hints=self.public_hints, app_notes=None, pointed_px=None)
             self._log(
                 "turn",
                 turn=turn,
                 frame_seq=frame.seq,
                 frame_t=frame.t,
                 request_t=request_t,
-                context=build_context(**parts),
+                context=self._log_task,
                 elements=len(table) if table else 0,
             )
 
@@ -1741,13 +1754,14 @@ class Brain:
                     turn=turn,
                     index=n_cmds,
                     command=p.raw,
+                    label=p.summary(),
                     frame_t=obs_t,
                     request_t=request_t,
                     headers_t=headers_t,
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
-                self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                self.print(f"cmd {turn}.{n_cmds}  {t.label}")
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self._assess(p, frame, **plan))
                 assessments.append(assessment)
@@ -1780,7 +1794,7 @@ class Brain:
                         if unreadable and parse_retry:
                             raise ProviderError(
                                 "the model server could not read the model's reply twice in a row, so the task "
-                                f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
+                                f"stopped ({self._error(exc, 200)}). Try again, or pick another model."
                             ) from None
                         delay = 0 if unreadable else retry_delay(exc)
                         if delay is None or not await allow_retry(delay):
@@ -1789,8 +1803,8 @@ class Brain:
                             parse_retry = True
                             note = "Your last reply could not be read by the model server. Answer in plain command lines without XML or tool markup."
                             messages = [messages[0], Message("user", f"{context}\n{note}")]
-                        self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=delay)
-                        self.print(f"model call failed ({error_text(exc, limit=200)}); retrying once")
+                        self._log("turn_retry", turn=turn, error=type(exc).__name__, wait_s=delay)
+                        self.print(f"model call failed ({self._error(exc, 200)}); retrying once")
                         stream = request()
                         continue
                     if reader.cancelling():
@@ -1842,9 +1856,9 @@ class Brain:
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
                 self._model_failed = not failed
-                detail = error_text(exc, limit=500)
+                detail = self._error(exc)
                 self.print(f"provider error: {detail[:300]}")
-                self._log("provider_error", error=detail)
+                self._log("provider_error", error=type(exc).__name__)
             children = [disp_task, *assessments]
             for child in children:
                 child.cancel()
@@ -1878,8 +1892,6 @@ class Brain:
             "turn_done",
             turn=turn,
             commands=n_cmds,
-            text="" if broken else guard.text,
-            prose=[] if broken else parser.prose[-5:],
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
@@ -1890,7 +1902,7 @@ class Brain:
         if not n_cmds and not broken and not stopped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
-                self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+                self.print("model prose ignored")
         return n_cmds
 
     def _asked(self) -> bool:
@@ -2183,6 +2195,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._log_task = task_label(task) if self.telemetry else ""
         self._deadline = self.clock.now() + self.cfg.max_seconds
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2266,7 +2279,7 @@ class Brain:
             except Exception as exc:
                 if self._stopping():
                     break
-                result.status, result.error = "error", error_text(exc)
+                result.status, result.error = "error", self._error(exc)
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
@@ -2295,7 +2308,7 @@ class Brain:
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
-                self._log("asked", turn=turn, said=self.said[-1])
+                self._log("asked", turn=turn)
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
@@ -2372,15 +2385,18 @@ class Brain:
         await self._let_go_before_exit(f"run ended: {result.status}")
         self._release_input()
         result.timings = self.timings
-        for t in self.timings:
-            self._log("timing", **t.to_dict())
+        result.summary = self.receipt(result.summary)
+        if result.error:
+            result.error = self.receipt(result.error)
+        self.said = [self.receipt(text) for text in self.said]
+        if self.telemetry:
+            for t in self.timings:
+                self._log("timing", **t.to_dict())
         self._log(
             "run_done",
             status=result.status,
-            summary=result.summary,
             turns=turn,
             commands=result.commands,
-            error=result.error,
         )
         return result
 
@@ -2393,6 +2409,8 @@ def timing_table(timings: list[ActionTiming]) -> str:
     for t in timings:
         c = t.clocks()
         cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in cols)
-        cmd = t.command if len(t.command) <= 34 else t.command[:31] + "..."
+        cmd = t.label or ""
+        if len(cmd) > 34:
+            cmd = cmd[:31] + "..."
         rows.append(f"{t.turn}.{t.index:<3}  {cmd:<34}{cells}")
     return "\n".join(rows)

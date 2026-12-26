@@ -38,8 +38,7 @@ class OSEvent:
         if self.kind == "scroll":
             return f"scroll({self.x:.1f},{self.y:.1f} dx={self.dx} dy={self.dy})"
         if self.kind == "unicode":
-            t = self.text or ""
-            return f"unicode({t[:40]!r}{'...' if len(t) > 40 else ''})"
+            return f"unicode({len(self.text or '')} chars)"
         if self.kind == "sleep":
             return f"sleep({self.ms}ms)"
         return self.kind

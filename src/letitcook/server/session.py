@@ -370,15 +370,12 @@ class Session:
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
-        # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
-        # only: the lines hold typed text, and benches read just their own run.
+        # (t, verb, diagnostic label) for recent acknowledged actions.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
         # Per acknowledged mutating command, session-clock marks for benches:
         # frame_t (the frame it was planned on reached the brain), decided_t
         # (the brain had the command), posted_t (the client posted the input,
         # mapped from the client clock), acked_t (the result came back).
-        # Only the newest ACTION_TIMES_KEPT: the lines hold typed text, and a
-        # long session must not keep all of it in memory.
         self.action_times: deque[dict] = deque(maxlen=ACTION_TIMES_KEPT)
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
@@ -1726,7 +1723,7 @@ class Session:
                     self.planning = None
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
-                self.remember(t, shown or "(nothing)")
+                self.remember(t, b.receipt(shown) or "(nothing)")
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
@@ -1979,8 +1976,11 @@ class Session:
                     if not b.cfg.dry_run and not b._stopping() and b._last_mutating_cmd.verb == "el_press":
                         summary = await verify_search(b, table)
             count = next((i for i, step in enumerate(b.timings) if not _accepted(step)), len(b.timings))
+            typing = intent.kind in ("element", "type") and bool(intent.text)
             if len(intent.controls) == 2:
                 self.tasks.note(summary or ("Search simulated" if b.cfg.dry_run else "Search interrupted"), t.id)
+            elif typing:
+                self.tasks.note("instant: type", t.id)
             else:
                 self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
             if count < len(lines) or count < len(b.timings) or b._stopping():
@@ -1999,7 +1999,8 @@ class Session:
                         raise instant.Unverified(progress + warning)
                     if progress:
                         raise instant.InstantError(progress + why.capitalize() + ".")
-                message = warning or f"“{t.title[:80]}” did not run: {why}"[:300]
+                title = "Typing" if typing else t.title[:80]
+                message = warning or f"“{title}” did not run: {b.receipt(why)}"[:300]
                 await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
@@ -2029,7 +2030,7 @@ class Session:
         # Omit arguments, client errors and the placeholder model timestamps from raw().
         try:
             for timing in timings:
-                safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
+                safe = replace(timing, label=kind, extra={}, headers_t=None, line_start_t=None)
                 self.telemetry.event("timing", **safe.to_dict())
             self.telemetry.event("run_done", status=status, summary=kind, turns=0, commands=len(timings))
         except OSError:

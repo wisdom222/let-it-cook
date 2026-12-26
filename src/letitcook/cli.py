@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from .redact import task_label
 from .providers import provider_lifetime
 from .config import (
     APP_KEYS_ENV,
@@ -819,9 +820,9 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
             return 2
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
-        request = tasks.add(task_text, activate=True)
+        request = tasks.add(task_label(task_text), activate=True)
         brain.note_task_id = request.id
-        out(f"task: {task_text}")
+        out(f"task: {request.title}")
         running = asyncio.create_task(brain.run(task_text))
         try:
             async with asyncio.timeout(cfg.max_seconds) as deadline:
@@ -909,7 +910,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
     def on_intent(text: str) -> None:
         if not first.done():
             brain.task_from_partial = pipe.events[-1].kind == "intent"
-            out(f"voice intent: {text!r}")
+            out(f"voice intent: {len(text)} chars")
             first.set_result(text)
 
     def on_final(text: str) -> None:
@@ -920,7 +921,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out, on_stop=None):
                     on_stop("voice correction")
                 return
             on_intent(text)
-        out(f"voice final: {text!r}")
+        out(f"voice final: {len(text)} chars")
         brain.add_utterance(text)
 
     pipe = VoicePipeline(
@@ -1049,7 +1050,7 @@ def cmd_run(args) -> int:
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     from .brain import timing_table
-    from .clock import ActionTiming
+    from .clock import ActionTiming, replay_line
     from .telemetry import RunRecordError, iter_run
 
     def emit(text: str, *, file: TextIO = sys.stdout) -> None:
@@ -1099,12 +1100,13 @@ def cmd_replay(args) -> int:
         elif kind == "turn_done":
             for line in (ev.get("text") or "").splitlines():
                 if line.strip():
-                    emit(f"           | {line}")
+                    emit(f"           | {replay_line(line)}")
         elif kind == "timing":
             fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
-            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+            suffix = f": {ev['summary']}" if ev.get("summary") else ""
+            emit(f"[{ev['t']:7.3f}] {ev['status']}{suffix}")
     if timings:
         emit("\n" + timing_table(timings))
     return 1 if incomplete else 0

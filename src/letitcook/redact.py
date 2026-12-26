@@ -46,6 +46,12 @@ def retainable(text, *, guide_answer=False, secrets=None):
 
 MARK = "[redacted]"
 
+
+def task_label(text: str) -> str:
+    """Keep ordinary task titles useful for replay without copying dictation to diagnostics."""
+    return text if retainable(text) else MARK
+
+
 # Env var names that hold keys, beyond the defaults in config.DEFAULT_KEY_ENVS.
 # Config.set_key_env adds names chosen with --key-env or a config file.
 _extra_envs: set[str] = set()

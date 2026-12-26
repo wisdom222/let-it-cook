@@ -396,8 +396,7 @@ class WireSink(Executor):
             )
         if cmd.verb in MUTATING:
             acked = s.clock.now()
-            # A bound field can contain a private search. Keep just its timing and action.
-            line = cmd.verb if bound and cmd.verb == "el_type" else cmd.raw
+            line = cmd.summary()
             s.acted.append((acked, cmd.verb, line))
             s.action_times.append(
                 dict(
@@ -747,7 +746,7 @@ class SessionBrain(Brain):
                         elif cmd.verb in ("move", "scroll"):
                             self.table = self.elements.for_frame(self.ring.newest() or frame)
                     t = self.clock.now()
-                    timing = ActionTiming(1, i, cmd.raw, step.t, t, t, t, t)
+                    timing = ActionTiming(1, i, cmd.raw, step.t, t, t, t, t, label=cmd.summary())
                     await self._dispatch(cmd, timing, step)
                     if self._stopping() or timing.extra.get("verdict") == "deny" and not timing.extra.get("soft"):
                         break

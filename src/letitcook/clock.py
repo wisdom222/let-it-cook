@@ -18,8 +18,9 @@ shows how long the model took to write the command itself.
 
 from __future__ import annotations
 
+import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 CLOCKS = ("observation", "transport", "inference", "dispatch", "app_response", "feedback")
 
@@ -47,6 +48,11 @@ def ms(a: float | None, b: float | None) -> float | None:
     return round((b - a) * 1000.0, 1)
 
 
+def replay_line(line: str) -> str:
+    """Older runs may have numbered, quoted or unparsed input lines."""
+    return "type" if re.match(r"(?i)[^a-z_]*(?:write|type|el_type)\b", line) else line
+
+
 @dataclass
 class ActionTiming:
     """Session-clock marks (seconds) for one command. Derived ms via clocks()."""
@@ -63,6 +69,11 @@ class ActionTiming:
     app_response_t: float | None = None
     feedback_t: float | None = None
     extra: dict = field(default_factory=dict)
+    label: str | None = None
+
+    def __post_init__(self):
+        if self.label is None:
+            self.label = replay_line(self.command or "")
 
     def clocks(self) -> dict[str, float | None]:
         headers = self.headers_t if self.headers_t is not None else self.request_t
@@ -101,6 +112,8 @@ class ActionTiming:
         )
 
     def to_dict(self) -> dict:
-        d = asdict(self)
-        d["clocks"] = self.clocks()
-        return d
+        # Keep the exact command and client error in memory for the executor only.
+        row = vars(self).copy()
+        row["command"] = row.pop("label")
+        row["extra"] = {k: v for k, v in self.extra.items() if k != "error"}
+        return dict(row, clocks=self.clocks())

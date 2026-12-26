@@ -2,7 +2,7 @@
 
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+sizes and timestamps. Task titles can be sensitive. Keep runs/ private.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ class Telemetry:
         self._fh = None
         if enabled:
             d = Path(runs_dir)
-            # Typed text lands here: a new runs dir and every log are owner-only.
+            # A new runs dir and every log are owner-only.
             # An existing dir keeps the mode its owner gave it.
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.path = d / f"{self.session_id}.jsonl"

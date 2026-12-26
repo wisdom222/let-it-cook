@@ -204,7 +204,8 @@ class Command:
         )
 
     def summary(self) -> str:
-        return self.raw
+        """Local diagnostics. Text, labels and URLs belong only in the live command."""
+        return self.verb if "text" in self.args or "label" in self.args else self.raw
 
     @property
     def as_written(self) -> str:
