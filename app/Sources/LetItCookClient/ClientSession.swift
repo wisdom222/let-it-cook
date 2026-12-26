@@ -216,6 +216,11 @@ public final class ClientSession {
     /// started, proved it holds the owner token. Until then nothing leaves
     /// this client but session.create, and nothing the brain sends runs.
     var brainVerified = false
+    // The stream delegate can revoke sharing before the main queue closes the session.
+    private var canTransmit: Bool {
+        guard brainVerified else { return false }
+        return capturer?.failure.map { $0 == .temporary } ?? true
+    }
     var pendingLookup: (id: String, until: ContinuousClock.Instant)?
     /// The owner proof the brain must send back (nil: no owner token, any brain).
     var expectedBrainProof: String?
@@ -388,6 +393,8 @@ public final class ClientSession {
 
     public static let inputRequired = "Drive requires Input Monitoring"
     package static let startCancelled = "Stopped before connecting"
+    package static let sharingStopped = "Sharing stopped. Reconnect to share."
+    package static let sharingFailed = "Sharing failed. Reconnect to retry."
 
     func inputUnavailable() {
         guard config.mode == .drive else {
@@ -423,6 +430,7 @@ public final class ClientSession {
         }
         connection.onClose = { [weak self] why in
             guard let self, self.onDesktop else { return }
+            if self.capturer?.failure != nil || self.captureAttempt > 0 { self.terminate(Self.sharingStopped); return }
             self.events.disconnected(why)
             self.close()
         }
@@ -479,7 +487,7 @@ public final class ClientSession {
         latest = nil
         lastState = nil
         overlay?.model.answerConfirm(false)
-        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        appObservers.forEach { workspace.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
         // Electron apps and browsers asked for their accessibility tree go
@@ -556,8 +564,9 @@ public final class ClientSession {
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
-    func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock)
+    func newCapturer(replacing old: ScreenCapturer? = nil) -> ScreenCapturer {
+        let c = ScreenCapturer(options: old?.options ?? configCapture(), clock: clock)
+        c.requiredTarget = old?.originalTarget
         c.seq = lastFrameSeq
         let deliver: (@escaping (ClientSession) -> Void) -> Void = { [weak self, weak c] work in
             DispatchQueue.main.async {
@@ -565,36 +574,65 @@ public final class ClientSession {
                 work(self)
             }
         }
-        c.onFrame = { [weak c] frame in deliver { if c?.stopped == false { $0.sendFrame(frame) } } }
+        c.onFrame = { frame in deliver { $0.sendFrame(frame) } }
         // Even a successful mask can be followed by a failed encode.
         // Only sendFrame can announce that pixels are available again.
         c.onHold = { why, since in
             if let why { deliver { $0.heldFrames(why, since: since) } }
         }
         c.onLog = { line in deliver { $0.events.log(line) } }
-        c.onError = { error in
-            deliver { session in
-                session.events.log(error)
-                if session.capturer?.stopped == true {
-                    session.capturing = false
-                    session.pauseCapture()
-                }
-                if error == ScreenCapturer.needsAccessibility {
-                    session.events.error(ErrorEvent(code: "accessibility", message: error))
+        c.onError = { [weak self, weak c] error in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c, self.brainVerified else { return }
+                self.events.log(error)
+                if let reason = c.failure {
+                    self.captureEnded(c, reason)
+                } else if c.stopped {
+                    self.capturing = false
+                    self.pauseCapture()
+                } else if error == ScreenCapturer.needsAccessibility {
+                    self.events.error(ErrorEvent(code: "accessibility", message: error))
                 }
             }
         }
         return c
     }
 
-    func startCapture() {
-        let c = newCapturer()
+    private var captureAttempt = 0
+    var canCapture = { ScreenCapturer.hasPermission }
+    var startStream: (ScreenCapturer) async throws -> Void = { try await $0.start() }
+    var scheduleCapture: (Double, DispatchWorkItem) -> Void = { delay, retry in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
+    }
+
+    private func captureEnded(_ source: ScreenCapturer, _ why: ScreenCapturer.Failure) {
+        guard capturing else { return }
+        capturing = false
+        guard why != .user, !stopped else { terminate(Self.sharingStopped); return }
+        heldFrames(.captureStopped, since: clock.now())
+        captureAttempt += 1
+        guard why == .temporary, let delay = ReconnectPolicy().delay(before: captureAttempt),
+              !config.isPrivate || source.originalTarget != nil else { terminate(Self.sharingFailed); return }
+        scheduleCapture(delay, DispatchWorkItem { [weak self, weak source] in
+            guard let self, let source, self.capturer === source, self.brainVerified, !self.stopped,
+                  self.connection.isOpen, self.onDesktop else { return }
+            if let id = source.originalTarget, ProcessIdentity.of(id.pid) != id {
+                self.terminate(Self.sharingFailed)
+                return
+            }
+            guard self.canCapture() else { self.terminate(Self.sharingStopped); return }
+            self.startCapture(replacing: source)
+        })
+    }
+
+    func startCapture(replacing old: ScreenCapturer? = nil) {
+        let c = newCapturer(replacing: old)
         capturer = c
         capturing = true
         Task {
-            do { try await c.start() } catch {
+            do { try await startStream(c) } catch {
                 await MainActor.run {
-                    self.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission)
+                    self.captureStartFailed(c, error: error, permitted: self.canCapture())
                 }
             }
         }
@@ -616,6 +654,11 @@ public final class ClientSession {
     /// Keep system error text and private app names out of the overlay.
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
+        let failure = ScreenCapturer.Failure(error)
+        if failure == .user || captureAttempt > 0 || (failure == .temporary && permitted) {
+            source.interrupted(error)
+            return
+        }
         let missingGrant = !permitted && !hasRecentScreenFrame
         capturing = false
         if source.bound != nil || latest != nil { source.stop(); pauseCapture() }
@@ -640,13 +683,14 @@ public final class ClientSession {
     /// bound process exited.
     var capturing = false
     var appObservers: [NSObjectProtocol] = []
+    var workspace = NSWorkspace.shared.notificationCenter
 
     /// Private mode: when the target app launches (or relaunches) after the
     /// session started, or the user switches Space, try capture again. Each
     /// start() binds to the new process instance (pid + start time) from scratch.
     func watchTargetApp() {
         guard appObservers.isEmpty else { return }
-        let ws = NSWorkspace.shared.notificationCenter
+        let ws = workspace
         if config.mode == .drive || config.captureMode == .screen {
             appObservers.append(ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
                                                queue: .main) { [weak self] note in
@@ -660,13 +704,15 @@ public final class ClientSession {
         }
         guard config.captureMode == .app, let target = config.targetApp else { return }
         let retry: (Notification) -> Void = { [weak self] note in
-            guard let self, !self.stopped, self.connection.isOpen else { return }
+            guard let self, !self.stopped, self.connection.isOpen, self.brainVerified,
+                  self.captureAttempt == 0, self.capturer?.failure == nil else { return }
             // A fast relaunch can beat the old stream's final callback.
             if self.capturing, let c = self.capturer, !c.stopped,
                c.bound == nil || self.executor.capturedApp != nil { return }
-            guard let app = ScreenCapturer.targetProcess(target) else { return }
+            guard self.onDesktop, let app = ScreenCapturer.targetProcess(target) else { return }
             if let launched = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                launched.processIdentifier != app.processIdentifier { return }
+            guard self.canCapture() else { return }
             self.capturer?.stop()
             self.events.log("capture: retrying target app")
             self.startCapture()
@@ -695,7 +741,7 @@ public final class ClientSession {
 
     /// Frame metadata and command results share their caller's synchronous desktop check.
     private func sendChecked<T: Encodable>(_ type: String, _ payload: T, lookup: Bool = false, id: String = Envelope.newID()) {
-        guard brainVerified,
+        guard canTransmit,
               let text = try? WireEnvelope(type: type, id: id, session: sessionID, ts: clock.now(), data: payload).encoded() else { return }
         if type == EventType.liveStart {
             discardAudioRetry()
@@ -785,7 +831,7 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard brainVerified, onDesktop else { return }
+        guard canTransmit, onDesktop else { return }
         if let take = retryAudio, take.id == nil {
             if live != nil || !chunk.count.isMultiple(of: 2) || chunk.count > MacSpeech.limit - take.pcm.count {
                 retryAudio = nil  // never recognize a truncated instruction
@@ -1043,7 +1089,7 @@ public final class ClientSession {
         let mapping = latest, revision = geometry
         let t0 = Date()
         let empty = AXResult(queryID: q.query_id, app: nil, elements: [])
-        if config.captureMode == .app && (bound == nil || mapping == nil) {
+        if stopped || framesHeld != nil || capturer?.failure != nil || config.captureMode == .app && (bound == nil || mapping == nil) {
             send(EventType.axResult, empty)
             events.axQuery(q, 0, 0)
             return
@@ -1054,7 +1100,7 @@ public final class ClientSession {
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                let answer = self.geometry == revision && !self.stopped && self.executor.capturedApp == bound
+                let answer = self.geometry == revision && !self.stopped && self.capturer?.failure == nil && self.executor.capturedApp == bound
                     ? AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                frame: mapping.map { [$0.shotW, $0.shotH] })
                     : empty
@@ -1097,6 +1143,7 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
+        guard capturer?.stopped != true else { cancelFirstText(); return }
         guard connection.isOpen, brainVerified, !stopped, f.seq > lastFrameSeq,
               (f.captured ?? f.ts) >= resumedAt, onDesktop else { return }
         lastCaptureFailure = nil
@@ -1107,6 +1154,7 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         guard !stopped else { return }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        captureAttempt = 0
         sendChecked(EventType.mediaFrameMeta, f.meta)
         latest = f.mapping
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -1205,6 +1253,7 @@ public final class ClientSession {
 
     /// Frames are numbered monotonically in this session, including restarts.
     func acceptsFrame(_ seq: UInt32?) -> Bool {
+        guard capturer?.failure == nil else { return false }
         guard let heldThrough else { return true }
         guard framesHeld == nil, let seq else { return false }
         return seq > heldThrough && seq <= lastFrameSeq
@@ -1273,7 +1322,7 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard brainVerified, onDesktop, force || (!busy && !stopped) else { return }
+        guard canTransmit, onDesktop, force || (!busy && !stopped) else { return }
         reportState()
     }
 
@@ -1348,7 +1397,7 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard brainVerified || (!stopped && env.type == EventType.sessionCreated) else { return }
+        guard canTransmit || (!stopped && env.type == EventType.sessionCreated) else { return }
         // The next line checks in pump(), including delayed lines from the same batch.
         guard (env.type == EventType.commands && inFlight == nil) || onDesktop else { return }
         switch env.type {
@@ -1784,7 +1833,7 @@ public final class ClientSession {
             switch command {
             case .release, .releaseMouse: break
             // Allow launching the selected app before its first window exists.
-            case .open where config.isPrivate && lastFrameSeq == 0 && framesHeld == nil && cmd.frame_seq == nil: break
+            case .open where config.isPrivate && lastFrameSeq == 0 && framesHeld == nil && cmd.frame_seq == nil && capturer?.failure == nil: break
             default:
                 finish(cmd, ExecOutcome(ok: false, error: "capture_paused", via: "none"))
                 return
@@ -1857,11 +1906,12 @@ public final class ClientSession {
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
-        let recipient = lastFront, desktop = desktop
+        let recipient = lastFront, desktop = desktop, source = capturer
         let document = cmd.find_menu == true ? findWindow : nil
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
             backend.interruption = { [unowned self] in
+                if source?.failure != nil { return .stopping }
                 let change: Executor.Interruption? = self.generationLock.withLock {
                     if self._generation != ticket { return .stopping }
                     if let expected, expected != self.frontRevision { return .moved }
@@ -1989,6 +2039,7 @@ public final class ClientSession {
     }
 
     public func userStop() {
+        if captureAttempt > 0 || capturer?.failure != nil { terminate(Self.sharingStopped); return }
         if !brainVerified, connection.task != nil {
             close()
             events.disconnected(Self.startCancelled)

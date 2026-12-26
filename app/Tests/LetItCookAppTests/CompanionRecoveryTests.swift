@@ -137,6 +137,48 @@ struct CompanionRecoveryTests {
         #expect(starts() == 0 && state.reconnectAttempt == 0 && state.status == .connected)
     }
 
+    @Test func systemStopEndsTheTaskWithoutStartingAnotherConnection() {
+        let (state, starts, delays) = app()
+        let s = session(state)
+        state.status = .connected
+        state.wantsLive = true
+        state.brainSession = "s"
+        state.taskUpdated(TaskUpdated(taskID: "task", state: "active", title: "example"))
+        state.pendingText = ["pending"]
+        let why = "Sharing stopped. Reconnect to share."
+        s.events.disconnected(why)
+        s.events.disconnected("late socket error")
+        #expect(starts() == 0 && delays().isEmpty)
+        #expect(state.tasks.first?.state == "stopped" && state.pendingText.isEmpty)
+        #expect(state.session == nil && !state.wantsLive && state.status == .off)
+        #expect(state.overlay.model.labelText == why)
+        #expect(state.sharingPaused)
+        state.draft = "draft"
+        state.ask(state.draft)
+        #expect(state.draft == "draft" && state.pendingText.isEmpty)
+        state.defaults.removeObject(forKey: "sharingPaused")
+    }
+
+    @Test func anExplicitResumeIsNeededEvenAfterRelaunch() throws {
+        let suite = "ai.letitcook.sharing-tests." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let old = AppState(store: store)
+        old.status = .connected
+        session(old).events.disconnected(ClientSession.sharingStopped)
+        let state = AppState(store: store)
+        state.autoStartBrain = true
+        state.brainURL = "ws://127.0.0.1:8785/v1/session"
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        var starts = 0
+        state.ensureBrain = { _, _ in starts += 1 }
+        state.connect()
+        state.reconnect(injected: "generated event")
+        #expect(state.sharingPaused && starts == 0 && !state.listening && !state.live)
+        state.reconnect(injected: nil)
+        #expect(!state.sharingPaused && starts == 1 && state.status == .connecting)
+    }
+
     @Test(arguments: ["retry", "starting", "locked"])
     func leavingTheDesktopCancelsEvenAnOutstandingConnection(_ path: String) {
         let (state, starts, _) = app()

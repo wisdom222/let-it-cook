@@ -228,7 +228,7 @@ struct SettingsView: View {
                         .privacySensitive().font(T.mono).textFieldStyle(.roundedBorder).frame(minWidth: 110, maxWidth: 230)
                         .onSubmit { brainDraft.apply(state) }
                     if !brainDraft.pending, state.status != .connected, state.status != .connecting {
-                        Button(state.status == .off ? "Connect" : "Retry") { state.connect() }
+                        Button(state.sharingPaused ? "Resume sharing" : state.status == .off ? "Connect" : "Retry") { state.reconnect() }
                     }
                 }
             }

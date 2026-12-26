@@ -57,6 +57,8 @@ In **Background**, scrolling a window leaves the keyboard target alone. For “R
 
 To interrupt a task by voice, try “Stop now”, “停止” or “请停一下”. Speech recognition can miss a short command. **Press Esc twice** for a direct stop. A spoken stop in Live pauses screen sharing and keeps the microphone connected until you end Live.
 
+Stopping screen sharing in the macOS menu ends the session and turns off the microphone. Sharing stays off across restarts. Choose **Resume sharing** in the Let it Cook menu to reconnect. For a temporary system interruption, the Mac tries the same display or private app up to five times. Pending clicks are discarded.
+
 If you change your mind while holding the talk shortcut, release it and say the final request separately. The built-in service pauses on recognized corrections and negated actions such as “Zoom in, no, zoom out” or “先别点击这里”. Recognition errors can hide the correction. Use Stop to interrupt an action already in progress.
 
 When your Mac locks, sleeps, starts the screen saver or switches users, the app disconnects and turns off the microphone. It drops pending requests and confirmations. After you return, reconnect or start a new request. Live stays off until you turn it on again.

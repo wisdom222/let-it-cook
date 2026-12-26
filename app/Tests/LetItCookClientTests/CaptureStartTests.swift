@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import ScreenCaptureKit
 import Testing
 @testable import LetItCookClient
 import LetItCookCore
@@ -241,12 +242,12 @@ import LetItCookCore
         #expect(session.capturing && errors.isEmpty)
     }
 
-    private func starting(target: Bool) async -> ClientSession {
+    private func starting(target: Bool, name: String = "PrivateTestTarget") async -> ClientSession {
         var cfg = SessionConfig()
         cfg.mode = .drive
         cfg.driveConsent = true
         cfg.captureMode = target ? .app : .screen
-        cfg.targetApp = target ? "PrivateTestTarget" : nil
+        cfg.targetApp = target ? name : nil
         let s = verifiedSession(config: cfg, poster: RecordingPoster())
         s.executor.frontmostPID = { getpid() }
         s.readingFocus = true
@@ -265,6 +266,190 @@ import LetItCookCore
     private func frame(_ s: ClientSession, _ n: UInt32 = 1) {
         s.sendFrame(CapturedFrame(jpeg: Data([1]), seq: n, ts: s.clock.now(), width: 128, height: 96,
                                   display: FlightDispatchTests.display))
+    }
+
+    private func failure(_ code: SCStreamError.Code) -> NSError {
+        NSError(domain: SCStreamError.errorDomain, code: code.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: "private window name"])
+    }
+
+    @Test(arguments: ["start", "denied", "paused", "active"])
+    func systemStopEndsEvenAPausedSession(_ phase: String) async throws {
+        let s = await starting(target: true)
+        defer { s.close() }
+        let c = s.newCapturer()
+        s.capturer = c
+        c.bound = ProcessIdentity.of(getpid())
+        var dropped = [String](), logs = [String]()
+        s.events.log = { logs.append($0) }
+        s.events.disconnected = { dropped.append($0) }
+        if phase == "start" {
+            s.captureStartFailed(c, error: failure(.userDeclined), permitted: false)
+        } else {
+            frame(s)
+            if phase == "paused" { s.userStop() }
+            c.interrupted(failure(phase == "denied" ? .userDeclined : .userStopped))
+        }
+        await drainCallbacks()
+        await drainCallbacks()
+        s.resumeInput()
+        #expect(s.stopped && !s.brainVerified && c.stopped && s.latest == nil)
+        #expect(s.executor.capturedApp == nil && s.connection.task == nil && s.appObservers.isEmpty)
+        #expect(dropped == ["Sharing stopped. Reconnect to share."])
+        #expect(!logs.joined().contains("private window name"))
+    }
+
+    private func retrying(target: Bool) async -> (ClientSession, ScreenCapturer) {
+        let s = await starting(target: target, name: String(getpid()))
+        let c = s.newCapturer()
+        s.capturer = c
+        if target { c.bound = ProcessIdentity.of(getpid()) }
+        s.canCapture = { true }
+        s.workspace = NotificationCenter()
+        s.startStream = { _ in }  // never ask macOS for a display
+        return (s, c)
+    }
+
+    @Test(arguments: [true, false])
+    func retryNeedsNewPixelsFromTheOriginalSource(_ target: Bool) async throws {
+        let (s, c) = await retrying(target: target)
+        defer { s.close() }
+        var retries = [(Double, DispatchWorkItem)]()
+        s.scheduleCapture = { retries.append(($0, $1)) }
+        frame(s)
+        s.queue = [WireCommand(cmdID: "wait", line: "wait 200", frameSeq: 1, mode: "drive")]
+        s.pump()
+        c.interrupted(failure(.failedApplicationConnectionInterrupted))
+        #expect(!s.acceptsFrame(1))
+        await drainCallbacks()
+        #expect(!s.inputUnfinished && s.framesHeld?.why == .captureStopped && s.latest == nil)
+        try #require(retries.count == 1)
+        retries[0].1.perform()
+        let second = try #require(s.capturer)
+        #expect(second !== c && second.seq == 1 && !s.acceptsFrame(1))
+        #expect(second.options.mode == c.options.mode && second.options.displayID == c.options.displayID)
+        #expect(second.requiredTarget == (target ? ProcessIdentity.of(getpid()) : nil))
+        // A successful start without a frame must not reset backoff.
+        second.interrupted(failure(.failedApplicationConnectionInvalid))
+        await drainCallbacks()
+        try #require(retries.count == 2)
+        retries[1].1.perform()
+        let third = try #require(s.capturer)
+        c.onFrame(CapturedFrame(jpeg: Data([9]), seq: 9, ts: s.clock.now(), width: 1, height: 1, display: FlightDispatchTests.display))
+        await drainCallbacks()
+        #expect(s.framesHeld != nil && s.lastFrameSeq == 1)
+        third.bound = third.requiredTarget
+        frame(s, 2)
+        #expect(!s.acceptsFrame(1) && s.acceptsFrame(2) && s.framesHeld == nil)
+        third.interrupted(failure(.failedApplicationConnectionInterrupted))
+        await drainCallbacks()
+        #expect(retries.map(\.0) == [0.5, 1, 0.5])
+    }
+
+    @Test func transientFailuresExhaustTheBudgetWithoutASingleFrame() async {
+        let (s, c) = await retrying(target: false)
+        defer { s.close() }
+        let error = failure(.failedApplicationConnectionInterrupted)
+        var delays = [Double](), ended = [String]()
+        s.events.disconnected = { ended.append($0) }
+        s.scheduleCapture = { delay, retry in delays.append(delay); retry.perform() }
+        s.startStream = { _ in throw error }
+        c.interrupted(error)
+        await drainCallbacks()
+        #expect(!s.acceptsFrame(nil))
+        await FlightDispatchTests().waitUntil { !ended.isEmpty }
+        #expect(delays == [0.5, 1, 2, 4, 8])
+        #expect(s.stopped && !s.brainVerified && ended == [ClientSession.sharingFailed])
+    }
+
+    @Test(arguments: ["permission", "reuse", "closed", "stopped", "replaced", "locked", "socket"])
+    func cancelledRetryCannotStartAnotherStream(_ reason: String) async throws {
+        let (s, c) = await retrying(target: true)
+        defer { s.close() }
+        if reason == "reuse" { c.bound?.startSec -= 1 }
+        var retry: DispatchWorkItem?
+        s.scheduleCapture = { _, work in retry = work }
+        c.interrupted(failure(.failedApplicationConnectionInterrupted))
+        await drainCallbacks()
+        let work = try #require(retry)
+        switch reason {
+        case "permission": s.canCapture = { false }
+        case "closed": s.close()
+        case "stopped": s.userStop(); s.resumeInput()
+        case "replaced": s.capturer = s.newCapturer()
+        case "socket": s.connection.close()
+        case "locked":
+            let local = NotificationCenter()
+            s.desktop = MacDesktop(workspace: local, distributed: local, available: { false }) { [weak s] in s?.close() }
+        default: break
+        }
+        let last = s.capturer
+        work.perform()
+        await drainCallbacks()
+        #expect(s.capturer === last && s.connection.sentFrames == 0 && s.executor.postedCount == 0)
+        if !["socket", "replaced"].contains(reason) { #expect(!s.brainVerified) }
+    }
+
+    @Test func onlyKnownSystemFailuresAreTemporary() {
+        typealias Failure = ScreenCapturer.Failure
+        if #available(macOS 15, *) { #expect(Failure(failure(.systemStoppedStream)) == .temporary) }
+        #expect(Failure(failure(.failedApplicationConnectionInterrupted)) == .temporary)
+        #expect(Failure(failure(.userDeclined)) == .user)
+        #expect(Failure(failure(.userStopped)) == .user)
+        #expect(Failure(failure(.noCaptureSource)) == .other)
+        #expect(Failure(NSError(domain: "other", code: SCStreamError.Code.failedApplicationConnectionInterrupted.rawValue)) == .other)
+    }
+
+    @Test func aWorkerSeesTheStopBeforeTheMainQueueDoes() async {
+        let poster = RecordingPoster()
+        let s = FlightDispatchTests().foregroundSession(poster)
+        defer { s.close() }
+        let c = s.newCapturer()
+        s.capturer = c
+        s.capturing = true
+        s.work.suspend()
+        s.queue = [WireCommand(cmdID: "once", line: "press cmd+r", mode: "drive")]
+        s.pump()
+        c.interrupted(failure(.userStopped))
+        s.work.resume()
+        s.work.sync {}
+        #expect(poster.log.isEmpty)
+        await drainCallbacks()
+        await drainCallbacks()
+        #expect(!s.inputUnfinished && !s.brainVerified)
+    }
+
+    @Test func noLateDataCrossesAUserStop() async {
+        let (s, c) = await retrying(target: false)
+        defer { s.close() }
+        frame(s)
+        let frames = s.connection.sentFrames, events = s.connection.sentEvents
+        c.interrupted(failure(.userStopped))
+        s.sendAudio(Data([0, 0]), seq: 1)
+        s.sendText("discard")
+        s.publishState(force: true)
+        s.handle(Envelope(type: EventType.axQuery, ts: 0, data: ["query_id": "late", "app": "PrivateTestTarget"]))
+        frame(s, 2)
+        await drainCallbacks()
+        await drainCallbacks()
+        #expect(s.connection.sentFrames == frames && s.connection.sentEvents == events)
+    }
+
+    @Test(arguments: [true, false])
+    func spaceChangeCannotRaceTheErrorOrSkipBackoff(_ user: Bool) async {
+        let (s, c) = await retrying(target: true)
+        defer { s.close() }
+        var retries = 0
+        s.scheduleCapture = { _, _ in retries += 1 }
+        s.watchTargetApp()
+        let error = failure(user ? .userStopped : .failedApplicationConnectionInterrupted)
+        c.interrupted(error)
+        s.workspace.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        c.interrupted(error)
+        await drainCallbacks()
+        s.workspace.post(name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        await drainCallbacks()
+        #expect(s.capturer === c && s.brainVerified != user && retries == (user ? 0 : 1))
     }
 
     @Test func lostSearchBindingReplacesEvenAnIdenticalTable() async throws {

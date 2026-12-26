@@ -39,7 +39,11 @@ struct PopoverView: View {
                 selectionEditor(quote).padding(.horizontal, 14).padding(.bottom, 12)
             } else {
                 askField.padding(.horizontal, 14)
-                talkHint.padding(.horizontal, 14).padding(.top, 6)
+                if state.sharingPaused {
+                    Text(sharingHint).font(T.callout).foregroundStyle(P.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14).padding(.top, 6)
+                } else { talkHint.padding(.horizontal, 14).padding(.top, 6) }
                 if let note = state.talkMovedNote ?? state.shortcutNote {
                     shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
                 }
@@ -144,6 +148,12 @@ struct PopoverView: View {
         }
     }
 
+    var sharingHint: String {
+        if state.captureMode == .screen { return "Sharing is off. Resume to share the display under your pointer." }
+        guard let app = state.sharedApp else { return "Sharing is off. Pick an app in Settings → Privacy." }
+        return "Sharing is off. Resume to share only \(app)."
+    }
+
     /// Why the brain is not there, in plain words, with a retry.
     func brainProblem(_ note: String) -> some View {
         let failed: Bool = { if case .unreachable = state.status { return true }; return false }()
@@ -200,11 +210,16 @@ struct PopoverView: View {
             CookMark(size: 16)
             Text("Let it Cook").font(T.headline).foregroundStyle(P.ink)
             Spacer()
-            HStack(spacing: 5) {
-                Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+            if state.sharingPaused {
+                Button("Resume sharing") { state.reconnect() }.buttonStyle(LinkButton(color: P.canopy))
+                    .help("Reconnect and share with the current privacy settings")
+            } else {
+                HStack(spacing: 5) {
+                    Circle().fill(statusText.1).frame(width: 6, height: 6)
+                    Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                }
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
@@ -263,6 +278,7 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
+            .disabled(state.sharingPaused)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
             TextField("Ask Let it Cook to do something", text: $state.draft)
@@ -352,7 +368,7 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            if !state.sharingPaused { liveToggle.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

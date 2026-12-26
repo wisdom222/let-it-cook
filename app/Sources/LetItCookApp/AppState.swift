@@ -901,14 +901,27 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
     var desktop: MacDesktop?
+    var sharingPaused: Bool { defaults.bool(forKey: "sharingPaused") }
+
+    /// Only an explicit click clears a stop from the macOS sharing menu.
+    func reconnect(injected: String? = BuddyModel.liveInjectedReason()) {
+        guard injected == nil, desktop?.check() != false else { return }
+        defaults.removeObject(forKey: "sharingPaused")
+        connect()
+    }
+
+    private func checkSharing() -> Bool {
+        if sharingPaused { overlay.model.showError(ClientSession.sharingStopped); return false }
+        return true
+    }
 
     /// A lock can also arrive between retries, during service startup or before Live connects.
-    func leaveDesktop() {
+    func leaveDesktop(_ reason: String = MacDesktop.unavailable) {
         wantsLive = false
         web.clear()
         abortMicrophone()
         disconnect()
-        failPending(MacDesktop.unavailable)
+        failPending(reason)
         discardQuote()
         dismissAnswer()
         label = .idle
@@ -942,6 +955,7 @@ final class AppState: ObservableObject {
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
         guard desktop?.check() != false else { return }
+        guard !sharingPaused else { failPending(ClientSession.sharingStopped); return }
         disconnect(retrying: true)
         let attempt = connectionAttempt
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -1138,6 +1152,13 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self = current() else { return }
             if why == ClientSession.startCancelled { self.stop(); return }
+            if why == ClientSession.sharingStopped || why == ClientSession.sharingFailed {
+                self.defaults.set(true, forKey: "sharingPaused")
+                self.needsDisclosure = false
+                self.leaveDesktop(why)
+                self.overlay.model.showError(why)
+                return
+            }
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1244,7 +1265,7 @@ final class AppState: ObservableObject {
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty, checkSharing() else { return }
         discardMemoryCard()
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
@@ -1322,7 +1343,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        guard !on || quote == nil else { return }
+        guard !on || (quote == nil && checkSharing()) else { return }
         if !on { wantsLive = false }
         if on == live { return }
         discardMemoryCard()
@@ -1371,7 +1392,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening(pointing: Bool = false) {
-        guard !listening, !live, quote == nil else { return }
+        guard !listening, !live, quote == nil, checkSharing() else { return }
         discardMemoryCard()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

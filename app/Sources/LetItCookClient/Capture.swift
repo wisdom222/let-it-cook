@@ -73,10 +73,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
     private var _stream: SCStream?
-    var stream: SCStream? {
-        get { stopLock.withLock { _stream } }
-        set { stopLock.withLock { _stream = newValue } }
-    }
+    private var stream: SCStream? { stopLock.withLock { _stream } }
     let queue = DispatchQueue(label: "letitcook.capture")
     var gate = FrameGate()
     var seq: UInt32 = 0
@@ -154,7 +151,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
             displayID = d.displayID
         }
-        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
             throw NSError(domain: "Let it Cook", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)
@@ -165,7 +162,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .targetApp:
             // Bind to this process instance (pid + start time) for the whole
             // capture; a later owner of the same pid is never captured.
-            guard let app = targetApp, let id = ProcessIdentity.of(app.processID) else { throw Self.stoppedError }
+            guard let app = targetApp, let id = ProcessIdentity.of(app.processID),
+                  requiredTarget == nil || requiredTarget == id else { throw Self.stoppedError }
             filter = Self.privateFilter(scDisplay, app)
             bound = id
             // Crop only here, to the process matched and bound above.
@@ -176,7 +174,6 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
             filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
-            followDrawLayer(scDisplay)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
@@ -184,9 +181,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
         try await s.startCapture()
+        let active = stopLock.withLock {
+            guard !_stopped else { return false }
+            _stream = s
+            if plan == .display { followDrawLayer(scDisplay) }
+            return true
+        }
+        guard active else { try? await s.stopCapture(); return }
         watchStream(filter)
-        stream = s
-        if stopped { stop() }  // stop() raced the asynchronous start
     }
 
     static let stoppedError = NSError(domain: "Let it Cook", code: 3, userInfo: [NSLocalizedDescriptionKey: "capture stopped"])
@@ -196,6 +198,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private let stopLock = NSLock()
     private var _stopped = false
     private var _bound: ProcessIdentity?
+    // A system retry must never follow a replacement process with the same name or pid.
+    var requiredTarget: ProcessIdentity?
+    var originalTarget: ProcessIdentity? { stopLock.withLock { _bound ?? requiredTarget } }
     private var moving = false
     var stopped: Bool { stopLock.withLock { _stopped } }
     /// A stopped stream never authorizes another read or input.
@@ -358,12 +363,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    var drawObserver: NSObjectProtocol?
+    private var drawObserver: NSObjectProtocol?
 
     /// The drawing panels were rebuilt or the user hid or showed them to the
     /// model: rebuild the filter of a running full-display capture.
-    func followDrawLayer(_ d: SCDisplay) {
-        guard drawObserver == nil else { return }
+    private func followDrawLayer(_ d: SCDisplay) {
         let includeOwn = options.includeOwnWindows
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
                                                               queue: .main) { [weak self] _ in
@@ -402,20 +406,26 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    public func stop() {
-        if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
-        let s = stopLock.withLock {
+    public func stop() { stop(failure: nil) }
+
+    @discardableResult private func stop(failure: Failure?) -> Bool {
+        let ended: (SCStream?, NSObjectProtocol?)? = stopLock.withLock {
+            guard !_stopped else { return nil }
+            _failure = failure
             _stopped = true
-            defer { _stream = nil }
-            return _stream
+            defer { _stream = nil; drawObserver = nil }
+            return (_stream, drawObserver)
         }
+        guard let (s, observer) = ended else { return false }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         queue.async { [self] in
             watchdog?.cancel()
             watchdog = nil
             snapshotFilter = nil
             nextFilter = nil
         }
-        Task { try? await s?.stopCapture() }
+        if let s { Task { try? await s.stopCapture() } }
+        return true
     }
 
     /// Password fields to black out of every frame (SecureFieldMask): the
@@ -468,9 +478,32 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    enum Failure {
+        case user, temporary, other
+
+        init(_ error: Error) {
+            let e = error as NSError
+            guard e.domain == SCStreamError.errorDomain else { self = .other; return }
+            switch SCStreamError.Code(rawValue: e.code) {
+            case .userStopped, .userDeclined: self = .user
+            case .failedApplicationConnectionInterrupted, .failedApplicationConnectionInvalid: self = .temporary
+            default:
+                if #available(macOS 15, *), e.code == SCStreamError.Code.systemStoppedStream.rawValue {
+                    self = .temporary
+                } else { self = .other }
+            }
+        }
+    }
+
+    private var _failure: Failure?
+    var failure: Failure? { stopLock.withLock { _failure } }
+
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        guard !stopped else { return }
-        stop()
+        interrupted(error)
+    }
+
+    func interrupted(_ error: Error) {
+        guard stop(failure: Failure(error)) else { return }
         onError?("capture stopped by macOS (\((error as NSError).code))")
     }
 
