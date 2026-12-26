@@ -15,6 +15,7 @@ import json
 import re
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -196,6 +197,25 @@ class FakeWS:
             event = json.loads(msg)
             self.text.append(event)
             await self.queue.put(event)
+
+
+def test_caption_packets_keep_utf8_and_reject_nonfinite_numbers():
+    async def run():
+        ws = AsyncMock()
+        s = Session(Config(provider="fake:demo", decider="fake"), ws)
+        try:
+            text = '指向 “设置” 👩🏽‍💻\n"Open" \\'
+            await s.emit("live.transcript", role="agent", text=text, final=True)
+            raw = ws.send.await_args.args[0]
+            assert raw == json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"))
+            assert json.loads(raw)["data"]["text"] == text
+            with pytest.raises(ValueError):
+                await s.emit("clock.report", cmd_id="cmd", obs=float("nan"))
+            assert ws.send.await_count == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
 
 
 def jpeg(w=128, h=96, color="white") -> bytes:
@@ -396,9 +416,13 @@ def compatible(swift: str, types: set[str] | None) -> bool:
 
 
 def test_swift_declares_the_same_events():
-    names = swift_event_names(swift_source())
+    src = swift_source()
+    names = swift_event_names(src)
     assert names[C2B] == set(events(C2B))
     assert names[B2C] == set(events(B2C))
+    keys = dict(re.findall(r'static let (\w+) = "([^"]+)"', src))
+    wire = [(keys[key], kind) for key, kind in re.findall(r"EventType\.(\w+): (\w+)\.self", src)]
+    assert sorted(wire) == sorted((name, DEFS[d]["x-swift"]) for name, d in events(B2C).items())
 
 
 def test_swift_codable_fields_agree_with_the_spec():

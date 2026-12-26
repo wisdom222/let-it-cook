@@ -52,7 +52,7 @@ public enum EventType {
     public static let error = "error"
 }
 
-/// Encode outgoing payloads directly. Only incoming events need dynamic fields.
+/// Generic envelopes support extensions and clients that inspect the raw data.
 public typealias Envelope = WireEnvelope<JSONValue>
 public struct WireEnvelope<Payload: Encodable>: Encodable {
     public var type: String
@@ -90,6 +90,36 @@ extension WireEnvelope where Payload == JSONValue {
 
     /// Decode `data` into a typed payload.
     public func payload<T: Decodable>(_ type: T.Type) throws -> T { try data.decode(type) }
+}
+
+/// Decode a service message once, before switching to the Mac's main queue.
+package struct BrainEvent: Decodable, Sendable {
+    package let type: String
+    package let session: String?
+    package let payload: (any Decodable & Sendable)?
+    private enum Key: CodingKey { case type, id, session, ts, data }
+
+    private static let types: [String: any (Decodable & Sendable).Type] = [
+        EventType.sessionCreated: SessionCreated.self, EventType.pointCheck: PointCheck.self, EventType.speechLocal: SpeechLocal.self,
+        EventType.labelUpdated: LabelUpdated.self, EventType.commands: CommandsEvent.self, EventType.safetyStarted: SafetyEvent.self,
+        EventType.safetyFinished: SafetyEvent.self, EventType.confirmRequest: ConfirmRequest.self, EventType.inkDraw: InkDraw.self,
+        EventType.memoryLookup: MemoryLookup.self, EventType.memoryReview: MemoryReview.self, EventType.selectionAnswer: SayEvent.self,
+        EventType.say: SayEvent.self, EventType.taskUpdated: TaskUpdated.self, EventType.axQuery: AXQuery.self,
+        EventType.liveState: LiveState.self, EventType.liveTranscript: LiveTranscript.self, EventType.liveActivity: LiveActivity.self,
+        EventType.clockReport: ClockReport.self, EventType.error: ErrorEvent.self,
+    ]
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        type = try c.decode(String.self, forKey: .type)
+        session = try c.decodeIfPresent(String.self, forKey: .session)
+        let id = try c.decode(String.self, forKey: .id)
+        guard (1...128).contains(id.unicodeScalars.count), (session?.unicodeScalars.count ?? 0) <= 128,
+              try c.decode(Double.self, forKey: .ts) >= 0, c.contains(.data) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "Invalid message header"))
+        }
+        payload = try Self.types[type]?.init(from: c.superDecoder(forKey: .data))
+    }
 }
 
 // MARK: - Typed payloads (client -> brain)

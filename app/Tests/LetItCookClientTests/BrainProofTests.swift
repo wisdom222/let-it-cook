@@ -86,15 +86,58 @@ func drainCallbacks() async {
     func created(proof: String?) -> Envelope {
         var data: [String: JSONValue] = ["session": "s_fake", "brain": "letitcook/0.1", "provider": "fake:demo"]
         if let proof { data["owner_proof"] = .string(proof) }
-        return Envelope(type: EventType.sessionCreated, ts: 0, data: .object(data))
+        return Envelope(type: EventType.sessionCreated, session: "s_fake", ts: 0, data: .object(data))
     }
 
-    @MainActor @Test(arguments: ["ok", "off", "screen", "old", "external", "target", "missing", "invalid", "shape", "guide", "own", "live", "opening"])
-    func onlyOneMessageCarriesTheReviewedSearchTerm(_ scenario: String) async throws {
-        // Concurrent executor tests share the app's input guard. Wait for its grace period.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
-        while InjectedInput.shared.posting && .now < deadline { try await Task.sleep(for: .milliseconds(40)) }
-        try #require(BuddyModel.liveInjectedReason() == nil)
+    @MainActor @Test func aLongSessionCannotRepeatAnEarlyActionOrReplayItsPreview() {
+        let (s, _) = session(owner: true)
+        defer { s.close() }
+        s.expectedBrainProof = "test"
+        s.handle(created(proof: "test"))
+        let first = "c_000000000001"
+        let held = WireCommand(cmdID: "busy", line: "wait 500")
+        s.inFlight = held  // collect the queue without executing anything
+        var commands: [JSONValue] = (1...1050).map {
+            ["cmd_id": .string(String(format: "c_%012d", $0)), "line": "done"]
+        }
+        commands.append(commands[0])
+        s.handle(Envelope(type: EventType.commands, session: "s_fake", ts: 1,
+                          data: ["frame_seq": 7, "cmds": .array(commands)]))
+        #expect(s.queue.count == 1050 && s.queue.allSatisfy { $0.frame_seq == 7 })
+        #expect(s.seenCmds.contains(first))
+        let ids = [first, "c_000000000500", "c_000000002300", "c_000000002299", "c_00000000004a"]
+        let accepted = ids.map { s.seenCmds.take($0) }
+        #expect(accepted == [false, false, true, false, true])
+        s.seenCmds.reset()
+        let again = s.seenCmds.take(first)
+        #expect(again)
+    }
+
+    @MainActor @Test func staleSessionCannotFinishANewTaskOrSendCommands() {
+        let (s, _) = session(owner: false)
+        defer { s.close() }
+        var tasks = [String]()
+        s.events.task = { tasks.append($0.task_id) }
+        var hello = created(proof: nil)
+        for id in ["old", nil] {
+            hello.session = id
+            s.handle(hello)
+            #expect(!s.brainVerified)
+        }
+        s.handle(created(proof: nil))
+        #expect(s.brainVerified)
+        s.handle(Envelope(type: EventType.commands, session: "old", ts: 0,
+                          data: ["cmds": [["cmd_id": "first", "line": "done"]]]))
+        #expect(!s.seenCmds.contains("first"))
+        for id in ["old", nil, "s_fake"] {
+            s.handle(Envelope(type: EventType.taskUpdated, session: id, ts: 0, data: ["task_id": .string(id ?? "missing"), "state": "done"]))
+        }
+        #expect(tasks == ["s_fake"])
+    }
+
+    @MainActor @Test(arguments: ["ok", "off", "screen", "old", "external", "target", "missing", "invalid", "shape",
+                                 "guide", "own", "live", "opening", "posting", "grace"])
+    func onlyOneMessageCarriesTheReviewedSearchTerm(_ scenario: String) throws {
         var cfg = SessionConfig()
         cfg.mode = scenario == "guide" ? .guide : .dryRun
         cfg.captureEnabled = false
@@ -106,12 +149,19 @@ func drainCallbacks() async {
         cfg.ownerToken = scenario == "external" ? nil : Self.token
         let s = ClientSession(config: cfg)
         defer { s.close() }
+        // Use the same guard as the executor without racing other sessions' simulated input.
+        #expect(s.executor.injected === InjectedInput.shared)
+        let inputGuard = InjectedInput()
+        inputGuard.clock = { 1 }
+        s.executor.injected = inputGuard
+        if scenario == "posting" || scenario == "grace" { inputGuard.begin() }
+        if scenario == "grace" { inputGuard.end() }
         s.expectedBrainProof = "synthetic"
-        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: [
+        s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: [
             "session": "s", "routines": true, "routine_query": .bool(scenario != "old"), "owner_proof": "synthetic"
         ]))
         #expect(s.capabilities.contains("routines.query") == !["off", "screen", "external", "own"].contains(scenario))
-        if scenario == "live" { s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true])) }
+        if scenario == "live" { s.handle(Envelope(type: EventType.liveState, session: "s", ts: 0, data: ["on": true])) }
         if scenario == "opening" { s.startLive() }
         let data = """
         {"request":"Search (term hidden)","target":"FixtureApp","steps":[

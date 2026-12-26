@@ -202,11 +202,11 @@ public final class BuddyModel: ObservableObject {
     /// Local log lines (approvals and ignored approvals, with their source).
     public var onLog: ((String) -> Void)?
 
-    public static func liveInjectedReason() -> String? {
+    public static func liveInjectedReason(_ input: InjectedInput = .shared) -> String? {
         if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
             return "the event was posted by Let it Cook"
         }
-        return InjectedInput.shared.posting ? "Let it Cook was posting input" : nil
+        return input.posting ? "Let it Cook was posting input" : nil
     }
 
     /// Why this approval does not count, or nil.

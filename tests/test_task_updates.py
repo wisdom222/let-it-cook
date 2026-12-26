@@ -28,6 +28,47 @@ def take_updates(s):
     return rows
 
 
+def test_only_the_matching_session_and_reply_can_complete_an_action():
+    async def run():
+        async with session() as s:
+            key = s.cmd_id = "c_1"
+            pending = asyncio.create_task(s.request(key, "computer.commands", 2, cmds=[]))
+            await asyncio.sleep(0)
+            receipt = {"cmd_id": key, "ok": True}
+
+            async def send(kind, data, sid=s.id):
+                await s.receive(json.dumps({"type": kind, "data": data, "session": sid}))
+
+            try:
+                for sid in ["other", None]:
+                    await send("computer.command.results", {"results": [receipt]}, sid)
+                    assert not s.pending[key].done()
+                await send("ax.result", {"query_id": key, "elements": []})
+                await send("confirm.reply", {"confirm_id": key, "approved": True})
+                assert not s.pending[key].done()
+                await send("computer.command.results", {"results": [receipt]})
+                assert await pending == receipt
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", [True, 1.2, "01", "+1", " 1"])
+def test_task_actions_never_round_or_coerce_a_different_identifier(value):
+    async def run():
+        async with session() as s:
+            s.tasks.next_id = None  # SQLite assigns 1, also the value of int(True).
+            first = s.tasks.add("first")
+            assert first.id == 1
+            with pytest.raises(ValueError):
+                await s.receive(json.dumps({"type": "task.finish", "data": {"task_id": value}}))
+            assert not take_updates(s) and s.tasks.active() == first
+
+    asyncio.run(run())
+
+
 def test_new_task_does_not_replay_completed_tasks_or_read_their_notes():
     async def run():
         async with session() as s:

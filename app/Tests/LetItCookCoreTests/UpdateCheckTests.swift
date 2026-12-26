@@ -219,7 +219,12 @@ import Testing
         let p = ToolOutput("/bin/sh", ["-c", "trap '' TERM; /bin/sleep 2 & echo progress; wait"])
         let before = ContinuousClock.now
         let result = p.run(timeout: 4, linesOnStdout: true) { _ in
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { p.cancel() }
+            // Parallel process probes can occupy the entire global queue.
+            // Issue cancellation from an independent thread while poll is waiting.
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: 0.05)
+                p.cancel()
+            }
         }
         #expect(result == nil && before.duration(to: .now) < .seconds(1.6))
     }

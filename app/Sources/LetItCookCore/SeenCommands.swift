@@ -1,32 +1,44 @@
-import Foundation
-
-/// The command ids this client has taken in this session, so a command the
-/// brain's message delivers again (a resent envelope after a reconnect, the
-/// same batch twice) never runs a second time. Ids restart with each session
-/// (`c_000000000001` again), so the set is cleared when a session starts.
-/// Bounded: the oldest ids are forgotten first.
+/// The built-in service sends c_ plus twelve digits in increasing order.
+/// Keep one ID for the entire session. Other IDs use a bounded recent set.
 public struct SeenCommands: Sendable {
     public let capacity: Int
+    private var last: String?
     private var ids = Set<String>()
-    private var order: [String] = []
+    private var order: ArraySlice<String> = []
     public private(set) var repeats = 0
 
-    public init(capacity: Int = 512) { self.capacity = max(1, capacity) }
+    public init(capacity: Int = 512, ordered: Bool = false) {
+        self.capacity = max(1, capacity)
+        last = ordered ? "" : nil
+    }
 
-    package func contains(_ id: String) -> Bool { ids.contains(id) }
-
-    /// True the first time an id is seen; false for a repeat.
-    public mutating func take(_ id: String) -> Bool {
-        guard ids.insert(id).inserted else {
-            repeats += 1
-            return false
+    private func previous(_ id: String) -> String? {
+        guard let last, id.utf8.count == 14 else { return nil }
+        var id = id
+        return id.withUTF8 { bytes in
+            guard bytes[0] == UInt8(ascii: "c"), bytes[1] == UInt8(ascii: "_") else { return nil }
+            return bytes.dropFirst(2).allSatisfy { (48...57).contains($0) } ? last : nil
         }
-        order.append(id)
-        if order.count > capacity { ids.remove(order.removeFirst()) }
-        return true
+    }
+
+    package func contains(_ id: String) -> Bool {
+        previous(id).map { id <= $0 } ?? ids.contains(id)
+    }
+
+    public mutating func take(_ id: String) -> Bool {
+        if let last = previous(id) {
+            if id > last { self.last = id; return true }
+        } else if ids.insert(id).inserted {
+            order.append(id)
+            if order.count > capacity { ids.remove(order.removeFirst()) }
+            return true
+        }
+        repeats += 1
+        return false
     }
 
     public mutating func reset() {
+        if last != nil { last = "" }
         ids.removeAll()
         order.removeAll()
     }

@@ -415,7 +415,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     said: list[str] = []
     acted: list[str] = []
     final: dict = {}
-    done = asyncio.Event()
+    session_id = None
 
     def mark(key: str) -> None:
         marks.setdefault(key, time.monotonic())
@@ -423,9 +423,8 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     async with connect(f"ws://127.0.0.1:{port}/v1/session", max_size=8 << 20) as ws:
 
         async def event(kind, **data):
-            await ws.send(
-                json.dumps(dict(type=kind, id=uuid.uuid4().hex, session="", ts=time.monotonic() - t0, data=data))
-            )
+            packet = dict(type=kind, id=uuid.uuid4().hex, session=session_id, ts=time.monotonic() - t0, data=data)
+            await ws.send(json.dumps(packet))
 
         last_table: list = [None, None]
 
@@ -526,10 +525,6 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
             input_backend="sim",
             target_app="FixtureSim",
         )
-        await frame([0, 0, W, H])
-        hb = asyncio.create_task(heartbeat())
-        busy = asyncio.create_task(banner()) if args.busy_screen else None
-        talker = None
         try:
             async with asyncio.timeout(args.timeout):
                 async for raw in ws:
@@ -537,10 +532,15 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                         continue  # spoken replies (off by default) are not a written answer
                     msg = json.loads(raw)
                     kind, data = msg["type"], msg["data"]
-                    if kind == "session.created":
-                        talker = asyncio.create_task(speak())
+                    if session_id is None and kind == "session.created":
+                        session_id = data["session"]
+                        await frame([0, 0, W, H])
+                        spawn(heartbeat())
+                        if args.busy_screen:
+                            spawn(banner())
+                        spawn(speak())
                         continue
-                    if "endpoint" not in marks:
+                    if msg.get("session") != session_id or "endpoint" not in marks:
                         continue  # nothing before the request counts as feedback for it
                     if kind == "computer.label.updated" and data.get("label") not in ("Listening", "Paused"):
                         mark("feedback")
@@ -592,7 +592,6 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                         if data.get("title") == sc.transcript:
                             final.update(data)
                             mark("done")
-                            done.set()
                             break
                     elif kind == "error" and data.get("code") in ("audio", "audio_busy", "audio_empty"):
                         final.update(state="error", note=data.get("message"))
@@ -600,9 +599,9 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         except TimeoutError:
             final.setdefault("state", "timeout")
         finally:
-            for task in [hb, busy, talker, *background]:
-                if task:
-                    task.cancel()
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
 
     ok = (
         final.get("state") == "done"

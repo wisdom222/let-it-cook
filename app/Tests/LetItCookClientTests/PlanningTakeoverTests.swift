@@ -5,6 +5,25 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct PlanningTakeoverTests {
+    @MainActor @Test func stopStillReceivesTaskHistoryAndRefusesNewInput() {
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        let s = verifiedSession(config: cfg)
+        defer { s.close() }
+        var labels = [String](), tasks = [String](), sent = [Envelope]()
+        s.events.label = { labels.append($0.label) }
+        s.events.task = { tasks.append($0.runState) }
+        s.connection.sentTap = { sent.append($0) }
+        s.userStop()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Paused"]))
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 2, data: ["task_id": 1, "state": "stopped"]))
+        s.handle(Envelope(type: EventType.confirmRequest, ts: 3,
+                          data: ["confirm_id": "old", "summary": "late", "countdown_s": 1]))
+        #expect(s.stopped && labels == ["Paused"] && tasks == ["stopped"])
+        #expect(sent.last?.type == EventType.confirmReply && sent.last?.data["approved"] == false)
+    }
+
     @MainActor @Test func aFailedRecoveryDisposesThePortAndCannotReenableIt() throws {
         // An ordinary Mach port, never a real input tap.
         let created = CFMachPortCreate(nil, { _, _, _, _ in }, nil, nil)
@@ -39,7 +58,7 @@ import Testing
         s.inputUnavailable()
         s.resumeInput()
         #expect(s.stopped && !s.brainVerified && ended.isEmpty)
-        s.handle(Envelope(type: EventType.sessionCreated, ts: 1, data: ["session": "late"]))
+        s.handle(Envelope(type: EventType.sessionCreated, session: "late", ts: 1, data: ["session": "late"]))
         await drainCallbacks()
         #expect(s.stopped && !s.busy && !s.inputUnfinished && !s.brainVerified)
         #expect(ended == ["mic", ClientSession.inputRequired])

@@ -169,7 +169,7 @@ import Testing
         let s = ClientSession(config: config)
         defer { s.close() }
         s.expectedBrainProof = "synthetic"
-        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "local", "owner_proof": "synthetic"]))
+        s.handle(Envelope(type: EventType.sessionCreated, session: "local", ts: 0, data: ["session": "local", "owner_proof": "synthetic"]))
         #expect(s.brainVerified && s.capabilities.contains("point.read") == (test != "external"))
         var events: [Envelope] = []
         s.connection.sentTap = { events.append($0) }
@@ -279,7 +279,7 @@ import Testing
         cfg.captureEnabled = false
         let s = ClientSession(config: cfg, overlay: OverlayController())
         defer { s.close() }
-        s.handle(Envelope(type: EventType.sessionCreated, ts: 0,
+        s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0,
                           data: ["session": "s", "audio_cancel": .bool(supported)]))
         s.latest = map
         s.windowAt = { _ in AppWindow(id: 1, pid: getpid(), frame: screen) }
@@ -443,7 +443,7 @@ import Testing
         config.inputTap = false
         let s = ClientSession(config: config)
         s.expectedBrainProof = "fixture"
-        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "current", "owner_proof": "fixture"]))
+        s.handle(Envelope(type: EventType.sessionCreated, session: "current", ts: 0, data: ["session": "current", "owner_proof": "fixture"]))
         s.stateTimer?.invalidate()
         defer { s.close() }
         var answers = [String]()

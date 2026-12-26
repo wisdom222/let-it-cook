@@ -209,7 +209,7 @@ public final class ClientSession {
     private var passwordReview: (request: ConfirmRequest, field: AXNode, approvedUntil: Double?)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
-    var seenCmds = SeenCommands()  // each cmd_id runs once per session
+    var seenCmds: SeenCommands
     var readingFocus = false
     var stateTimer: Timer?
     /// The brain answered session.created and, for the brain the app
@@ -315,6 +315,7 @@ public final class ClientSession {
 
     init(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster?) {
         self.config = config
+        seenCmds = SeenCommands(ordered: config.ownerToken?.isEmpty == false)
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         voiceRequested = config.speakLive
@@ -423,6 +424,7 @@ public final class ClientSession {
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
+        connection.onMessage = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
             guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.playVoice, !self.stopped,
                   self.onDesktop else { return }
@@ -1005,8 +1007,9 @@ public final class ClientSession {
             overlay?.model.showError("Review the search term again")
             return
         }
-        guard supportsRoutines, brainVerified, !busy, !planning, !stopped, live == nil, liveRequest == nil, BuddyModel.liveInjectedReason() == nil,
-              config.isPrivate, config.targetApp == plan.target, config.mode != .guide else {
+        guard supportsRoutines, brainVerified, !busy, !planning, !stopped, live == nil, liveRequest == nil,
+              BuddyModel.liveInjectedReason(executor.injected) == nil, config.isPrivate, config.targetApp == plan.target,
+              config.mode != .guide else {
             overlay?.model.showError("Reconnect to the shared app first")
             return
         }
@@ -1394,131 +1397,106 @@ public final class ClientSession {
 
     // MARK: - Incoming
 
+    /// The public raw-event hook and in-process clients use the same validation.
     func handle(_ env: Envelope) {
-        // Before the brain is verified only session.created counts: no
-        // command, AX query or confirmation from it runs.
-        guard canTransmit || (!stopped && env.type == EventType.sessionCreated) else { return }
-        // The next line checks in pump(), including delayed lines from the same batch.
+        if let message = try? JSONDecoder().decode(BrainEvent.self, from: JSONEncoder().encode(env)) { handle(message) }
+    }
+
+    private func handle(_ env: BrainEvent) {
+        if let c = env.payload as? SessionCreated {
+            guard !stopped, !brainVerified, !c.session.isEmpty, env.session == c.session,
+                  onDesktop, created(c) else { return }
+            sessionID = c.session
+            seenCmds.reset()
+            events.connected(c)
+            return
+        }
+        // A late event must not reserve a command ID or update another task.
+        guard canTransmit, env.session == sessionID else { return }
+        // Commands check the desktop again in pump(), including delayed lines from the same batch.
         guard (env.type == EventType.commands && inFlight == nil) || onDesktop else { return }
-        switch env.type {
-        case EventType.sessionCreated:
-            guard !brainVerified else { return }  // one per session
-            if let c = try? env.payload(SessionCreated.self), created(c) {
-                sessionID = c.session
-                seenCmds.reset()  // a new session numbers its commands from 1 again
-                events.connected(c)
+        switch env.payload {
+        case let q as PointCheck:
+            if !stopped, config.ownerToken?.isEmpty == false, live == nil, sessionID != nil { send(EventType.pointResult, checkPoint(q)) }
+        case let message as SpeechLocal:
+            if !stopped, config.ownerToken != nil, config.localRetry != nil, live == nil { localSpeech(message) }
+        case let l as LabelUpdated:
+            // The first response can take seconds. A confirmation
+            // is waiting for the user to click or type.
+            planning = l.label == "Thinking" || l.label == "Working"
+            if l.label == "Paused" { cancelFirstText() }
+            if l.label == "Paused" || l.label == "Listening" {
+                takeoverPending = false
+                halt(nack: nil)
             }
-        case EventType.pointCheck:
-            if config.ownerToken?.isEmpty == false, !stopped, live == nil, let sessionID, env.session == sessionID,
-               let q = try? env.payload(PointCheck.self) { send(EventType.pointResult, checkPoint(q)) }
-        case EventType.speechLocal:
-            if config.ownerToken != nil, config.localRetry != nil, !stopped, live == nil, env.session == sessionID,
-               let message = try? env.payload(SpeechLocal.self) { localSpeech(message) }
-        case EventType.labelUpdated:
-            if let l = try? env.payload(LabelUpdated.self) {
-                // The first response can take seconds. A confirmation
-                // is waiting for the user to click or type.
-                planning = l.label == "Thinking" || l.label == "Working"
-                if l.label == "Paused" { cancelFirstText() }
-                if l.label == "Paused" || l.label == "Listening" {
-                    takeoverPending = false
-                    halt(nack: nil)
-                }
-                // Keep the protocol label above for cleanup and below for observers.
-                let idle = l.label == AgentLabel.listening.rawValue && !microphoneOpen()
-                overlay?.model.setLabel(idle ? AgentLabel.idle.rawValue : l.label, detail: l.detail)
-                events.label(l)
-            }
-        case EventType.commands:
-            guard !takeoverPending else { return }  // old commands may still be in flight
-            if let c = try? env.payload(CommandsEvent.self) {
-                // A command delivered again never runs twice; the brain
-                // already has (or will get) the first run's result.
-                let fresh = c.cmds.filter { cmd in
-                    if seenCmds.take(cmd.cmd_id) { return true }
-                    events.log("cmd \(cmd.cmd_id): delivered again, not run")
-                    return false
-                }
-                queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
-                pump()
-            }
-        case EventType.safetyStarted, EventType.safetyFinished:
-            if let s = try? env.payload(SafetyEvent.self) {
-                if env.type == EventType.safetyStarted { preview(s) }
-                events.safety(s, env.type == EventType.safetyFinished)
-                // Blocked, or allowed and then not sent after all (stale target,
-                // repeat guard): no click comes, so the pointer goes back now.
-                if s.outcome == "block" || s.withdrawn == true { overlay?.model.finishPreview(s.cmd_id, ok: false) }
-                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
-            }
-        case EventType.confirmRequest:
+            // Keep the protocol label above for cleanup and below for observers.
+            let idle = l.label == AgentLabel.listening.rawValue && !microphoneOpen()
+            overlay?.model.setLabel(idle ? AgentLabel.idle.rawValue : l.label, detail: l.detail)
+            events.label(l)
+        case let c as CommandsEvent:
             guard !takeoverPending else { return }
-            if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
-        case EventType.inkDraw:
-            if let i = try? env.payload(InkDraw.self) { ink(i) }
-        case EventType.memoryLookup, EventType.memoryReview:
-            guard brainVerified, config.ownerToken != nil, !stopped, live == nil, env.session == sessionID,
-                  let pending = pendingLookup, .now < pending.until else { return }
-            if env.type == EventType.memoryReview {
-                guard let review = try? env.payload(MemoryReview.self), review.request_id == pending.id,
-                      MemoryStore.isNameStatement(review.statement) else { return }
+            for var cmd in c.cmds {
+                guard seenCmds.take(cmd.cmd_id) else { events.log("cmd \(cmd.cmd_id): delivered again, not run"); continue }
+                if cmd.frame_seq == nil { cmd.frame_seq = c.frame_seq }
+                queue.append(cmd)
+            }
+            pump()
+        case let s as SafetyEvent:
+            if env.type == EventType.safetyStarted { preview(s) }
+            events.safety(s, env.type == EventType.safetyFinished)
+            // Blocked, or allowed and then not sent after all (stale target,
+            // repeat guard): no click comes, so the pointer goes back now.
+            if s.outcome == "block" || s.withdrawn == true { overlay?.model.finishPreview(s.cmd_id, ok: false) }
+            if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
+        case let r as ConfirmRequest:
+            if !takeoverPending { confirm(r) }
+        case let i as InkDraw: if !stopped { ink(i) }
+        case is MemoryLookup, is MemoryReview:
+            guard !stopped, config.ownerToken != nil, live == nil, let pending = pendingLookup, .now < pending.until else { return }
+            if let review = env.payload as? MemoryReview, review.request_id == pending.id,
+               MemoryStore.isNameStatement(review.statement) {
                 pendingLookup = nil
                 events.memoryReview?(review.statement)
-            } else {
-                guard let lookup = try? env.payload(MemoryLookup.self), lookup.request_id == pending.id else { return }
+            } else if let lookup = env.payload as? MemoryLookup, lookup.request_id == pending.id {
                 pendingLookup = nil
                 events.memoryLookup?(lookup.slot)
             }
-        case EventType.selectionAnswer:
-            if !stopped, config.ownerToken?.isEmpty == false, let sessionID, env.session == sessionID,
-               live == nil, liveRequest == nil, let s = try? env.payload(SayEvent.self) {
-                overlay?.model.say(s.text)
-                events.selectionAnswer(s.text)
+        case let s as SayEvent where env.type == EventType.selectionAnswer:
+            guard !stopped, config.ownerToken?.isEmpty == false, sessionID != nil, live == nil, liveRequest == nil else { return }
+            overlay?.model.say(s.text)
+            events.selectionAnswer(s.text)
+        case let s as SayEvent: say(s.text)
+        case let t as TaskUpdated:
+            if t.state == "stopped" || t.state == "done" { submittedSearch = nil }
+            if t.runState == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+            events.task(t)
+        case let q as AXQuery: answerAX(q)
+        case let l as LiveState:
+            if let id = l.request_id, id != liveRequest { return }
+            if l.on && (stopped || live != nil) { return }  // never reset the microphone mid-stream
+            if !l.on { liveRequest = nil }
+            live = l.on ? l : nil
+            if !l.on { resetLiveCaption() }
+            if let model = overlay?.model, model.confirm == nil {
+                if let e = l.error { model.showError(e) }
+                else if l.on || model.state != .error { model.set(state: l.on && microphoneOpen() ? .listening : .idle) }
             }
-        case EventType.say:
-            if let s = try? env.payload(SayEvent.self) { say(s.text) }
-        case EventType.taskUpdated:
-            if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "stopped" || t.state == "done" { submittedSearch = nil }
-                if t.runState == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
-                events.task(t)
+            events.liveState(l)
+        case let t as LiveTranscript: transcript(t)
+        case let a as LiveActivity:
+            guard live != nil, !stopped else { return }
+            if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
+            if a.who == "user", a.active, !busy, microphoneOpen(), overlay?.model.confirm == nil {
+                overlay?.model.set(state: .listening)
             }
-        case EventType.axQuery:
-            if let q = try? env.payload(AXQuery.self) { answerAX(q) }
-        case EventType.liveState:
-            if let l = try? env.payload(LiveState.self) {
-                if let id = l.request_id, id != liveRequest { return }
-                if l.on && (stopped || live != nil) { return }  // never reset the microphone mid-stream
-                if !l.on { liveRequest = nil }
-                live = l.on ? l : nil
-                if !l.on { resetLiveCaption() }
-                if let model = overlay?.model, model.confirm == nil {
-                    if let e = l.error { model.showError(e) }
-                    else if l.on || model.state != .error { model.set(state: l.on && microphoneOpen() ? .listening : .idle) }
-                }
-                events.liveState(l)
-            }
-        case EventType.liveTranscript:
-            if let t = try? env.payload(LiveTranscript.self) { transcript(t) }
-        case EventType.liveActivity:
-            if live != nil, !stopped, let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true || (a.who == "user" && a.active) { resetLiveCaption() }
-                if a.who == "user", a.active, !busy, microphoneOpen(), overlay?.model.confirm == nil {
-                    overlay?.model.set(state: .listening)
-                }
-                events.liveActivity(a)
-            }
-        case EventType.clockReport:
-            if let c = try? env.payload(ClockReport.self) { events.clock(c) }
-        case EventType.error:
-            if let e = try? env.payload(ErrorEvent.self) {
-                if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
-                // A plain line that fits; the app puts the whole reason in the answer card.
-                overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
-                events.error(e)
-            }
-        default:
-            events.log("unhandled event \(env.type)")
+            events.liveActivity(a)
+        case let c as ClockReport: events.clock(c)
+        case let e as ErrorEvent:
+            if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
+            // A plain line that fits; the app puts the whole reason in the answer card.
+            overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+            events.error(e)
+        default: events.log("unhandled event \(env.type)")
         }
     }
 
@@ -2058,7 +2036,7 @@ public final class ClientSession {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
-        let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
+        let ids = [inFlight?.cmd_id].compactMap { $0 } + queue.map(\.cmd_id)
         queue.removeAll()
         insertPending = false
         if scope == .escape {

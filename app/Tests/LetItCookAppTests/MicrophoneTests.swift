@@ -39,7 +39,7 @@ import Testing
         session = ClientSession(config: config, overlay: state.overlay)
         state.session = session
         state.wire(session)
-        session.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "test", "services": [:], "audio_cancel": true]))
+        session.handle(Envelope(type: EventType.sessionCreated, session: "test", ts: 0, data: ["session": "test", "services": [:], "audio_cancel": true]))
         session.stateTimer?.invalidate()  // no periodic app or cursor reads during this synthetic test
         session.connection.sentTap = { [mic] in mic.events.append($0.type) }
     }
@@ -78,7 +78,7 @@ import Testing
         if path == "connecting" { state.status = .connecting }
         if path == "talk" || path == "release" { state.startListening() } else { state.setLive(true) }
         if path == "live" || path == "late" {
-            session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true, "audio_kind": 4]))
+            session.handle(Envelope(type: EventType.liveState, session: "test", ts: 1, data: ["on": true, "audio_kind": 4]))
         }
         if path != "already" {
             #expect(state.audioTake != nil)
@@ -196,7 +196,7 @@ import Testing
         mic.emit()
         await drain()
         tick(12.1)
-        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": false]))
+        session.handle(Envelope(type: EventType.liveState, session: "test", ts: 1, data: ["on": false]))
         #expect(state.overlay.model.confirm != nil && replies == 0 && !state.live)
     }
 
@@ -207,13 +207,13 @@ import Testing
         mic.emit()
         #expect(session.microphoneKind == .pcm16)
         let payload: JSONValue = tagged ? ["on": true, "audio_kind": 4] : ["on": true]
-        session.handle(Envelope(type: EventType.liveState, ts: 1, data: payload))
+        session.handle(Envelope(type: EventType.liveState, session: "test", ts: 1, data: payload))
         #expect(mic.resets == 1)
         #expect(session.microphoneKind == (tagged ? .livePCM16 : .pcm16))
         await drain()
         #expect(state.audioSeq == 0)
         mic.emit()
-        session.handle(Envelope(type: EventType.liveState, ts: 2, data: payload))
+        session.handle(Envelope(type: EventType.liveState, session: "test", ts: 2, data: payload))
         await drain()
         #expect(state.audioSeq == 1 && mic.resets == 1)
         state.endLive(notify: true)
@@ -224,7 +224,7 @@ import Testing
     func lostLiveAudioEndsTheStreamBeforeResuming(_ issue: String) async {
         defer { session.close() }
         state.setLive(true)
-        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true, "audio_kind": 4]))
+        session.handle(Envelope(type: EventType.liveState, session: "test", ts: 1, data: ["on": true, "audio_kind": 4]))
         switch issue {
         case "stall": mic.now += MicrophoneTake.warning; mic.emit()
         case "invalid": mic.emit(Data())
@@ -241,7 +241,7 @@ import Testing
         var starts = [String]()
         session.connection.sentTap = { if $0.type == EventType.liveStart { starts.append($0.id) } }
         func reply(_ id: String, _ on: Bool) {
-            session.handle(Envelope(type: EventType.liveState, ts: 1, data: [
+            session.handle(Envelope(type: EventType.liveState, session: "test", ts: 1, data: [
                 "on": .bool(on), "audio_kind": 4, "request_id": .string(id)
             ]))
         }

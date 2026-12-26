@@ -6,6 +6,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
+    case largeInteger(Int)  // task IDs outside Double's consecutive integer range
     case string(String)
     case array([JSONValue])
     case object([String: JSONValue])
@@ -14,7 +15,11 @@ public enum JSONValue: Codable, Equatable, Sendable {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null; return }
         if let b = try? c.decode(Bool.self) { self = .bool(b); return }
-        if let n = try? c.decode(Double.self) { self = .number(n); return }
+        if let n = try? c.decode(Double.self) {
+            if abs(n) >= 0x1p53, let i = try? c.decode(Int.self) { self = .largeInteger(i) }
+            else { self = .number(n) }
+            return
+        }
         if let s = try? c.decode(String.self) { self = .string(s); return }
         if let a = try? c.decode([JSONValue].self) { self = .array(a); return }
         if let o = try? c.decode([String: JSONValue].self) { self = .object(o); return }
@@ -26,8 +31,8 @@ public enum JSONValue: Codable, Equatable, Sendable {
         switch self {
         case .null: try c.encodeNil()
         case .bool(let b): try c.encode(b)
-        case .number(let n):
-            if n.rounded() == n, abs(n) < 1e15 { try c.encode(Int64(n)) } else { try c.encode(n) }
+        case .number(let n): try c.encode(n)
+        case .largeInteger(let i): try c.encode(i)
         case .string(let s): try c.encode(s)
         case .array(let a): try c.encode(a)
         case .object(let o): try c.encode(o)
@@ -43,11 +48,15 @@ public enum JSONValue: Codable, Equatable, Sendable {
     public var double: Double? {
         switch self {
         case .number(let n): return n
+        case .largeInteger(let i): return Double(i)
         case .string(let s): return Double(s)
         default: return nil
         }
     }
-    public var int: Int? { double.map { Int($0.rounded()) } }
+    public var int: Int? {
+        if case .largeInteger(let i) = self { return i }
+        return double.flatMap { Int(exactly: $0.rounded()) }
+    }
     public var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
     public var array: [JSONValue]? { if case .array(let a) = self { return a }; return nil }
     public var object: [String: JSONValue]? { if case .object(let o) = self { return o }; return nil }
@@ -57,7 +66,7 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, Ex
     ExpressibleByBooleanLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral, ExpressibleByNilLiteral
 {
     public init(stringLiteral value: String) { self = .string(value) }
-    public init(integerLiteral value: Int) { self = .number(Double(value)) }
+    public init(integerLiteral value: Int) { self = value.magnitude >= 1 << 53 ? .largeInteger(value) : .number(Double(value)) }
     public init(floatLiteral value: Double) { self = .number(value) }
     public init(booleanLiteral value: Bool) { self = .bool(value) }
     public init(arrayLiteral elements: JSONValue...) { self = .array(elements) }

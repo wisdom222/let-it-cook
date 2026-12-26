@@ -64,6 +64,7 @@ GUIDE_CONTEXT = Recall({"preferences": [], "tasks": []})  # guide follow-ups wit
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+_encode_event = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode
 
 
 class LiveStartError(ValueError):
@@ -408,18 +409,8 @@ class Session:
 
     async def emit(self, kind, **data):
         if self.ws is not None:
-            await self.ws.send(
-                json.dumps(
-                    dict(
-                        type=kind,
-                        id="evt_" + uuid.uuid4().hex,
-                        session=self.id,
-                        ts=self.clock.now(),
-                        data=data,
-                    ),
-                    allow_nan=False,
-                )
-            )
+            event = dict(type=kind, id="evt_" + uuid.uuid4().hex, session=self.id, ts=self.clock.now(), data=data)
+            await self.ws.send(_encode_event(event))
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
@@ -855,6 +846,8 @@ class Session:
                 await self.live_stop(error=reason)
             return
         event = json.loads(msg)
+        if event.get("session", self.id) != self.id:  # Older clients omit the field.
+            return
         d = event["data"]
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
@@ -1059,7 +1052,7 @@ class Session:
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
-                self.resolve(d["query_id"], d)
+                self.resolve(("ax", d["query_id"]), d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
@@ -1072,13 +1065,13 @@ class Session:
                         self.ring.notify()  # A pending Live lookup can retry before its next poll.
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
-                if not self.tasks.get(key):
+                if str(key) != str(d["task_id"]) or not (task := self.tasks.get(key)):
                     raise ValueError("unknown task")
                 if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
                     await self.stop()
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
-                    await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
+                    await self.start(task.title, key=key, user=key in self.user_tasks)
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)
@@ -2168,7 +2161,7 @@ class Session:
             return None
         generation = self.ring.generation
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.request(("ax", key), "ax.query", 2.0, query_id=key)
         if not reply or self.ring.generation != generation:
             return None
         wins = reply.get("windows")

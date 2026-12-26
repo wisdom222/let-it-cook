@@ -48,7 +48,7 @@ import Testing
     state.showDisclosure = { prompts += 1 }
     state.pendingText = ["a private draft"]
     s.opened()
-    let hello = Envelope(type: EventType.sessionCreated, ts: 0, data: [
+    let hello = Envelope(type: EventType.sessionCreated, session: "test", ts: 0, data: [
         "session": "test", "provider": "ollama:test",
         "services": ["planner": ["vendor": "ollama", "host": "gpu.example"],
                      "checker": ["vendor": "typesafe"], "speech": ["vendor": "deepseek"]]
@@ -87,7 +87,7 @@ import Testing
     defer { s.close() }
     state.session = s
     state.wire(s)
-    s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "s", "voice_local": true, "services": [:]]))
+    s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: ["session": "s", "voice_local": true, "services": [:]]))
     #expect(state.status == .connected && !state.voiceStaysLocal)
     #expect(state.sendingText.contains("brain.example") && !state.sendingText.contains("stays on this Mac"))
     state.startListening()
@@ -101,7 +101,7 @@ import Testing
     let s = ClientSession(config: cfg)
     state.session = s
     state.wire(s)
-    s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "s", "provider": "fake"]))
+    s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: ["session": "s", "provider": "fake"]))
     #expect(state.needsDisclosure && !state.disclosureAccepted && s.stopped)
     #expect(state.disclosureText.contains("cannot identify"))
 }

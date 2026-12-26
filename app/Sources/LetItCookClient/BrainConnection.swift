@@ -4,7 +4,8 @@ import LetItCookCore
 /// One WebSocket to the brain. Decode on the session queue, deliver on main.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public let url: URL
-    public var onEvent: ((Envelope) -> Void)?
+    public var onEvent: ((Envelope) -> Void)? { didSet { onMessage = nil } }
+    var onMessage: ((BrainEvent) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
@@ -23,7 +24,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         task = socket
         socket.resume()
         session.finishTasksAndInvalidate() // release the delegate when this one socket ends
-        receive(socket)
+        receive(socket, typed: onMessage != nil)
     }
 
     public func close() {
@@ -57,7 +58,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    private func receive(_ socket: URLSessionWebSocketTask) {
+    private func receive(_ socket: URLSessionWebSocketTask, typed: Bool) {
         socket.receive { [weak self] result in
             guard let self else { return }
             switch result {
@@ -65,12 +66,20 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
                 self.closed(socket, "Connection lost (\((error as NSError).code)).")
                 return
             case .success(.string(let s)):
-                if let event = try? Envelope.decode(s) { self.deliver(socket) { $0.onEvent?(event) } }
+                if typed {
+                    let event = try? JSONDecoder().decode(BrainEvent.self, from: Data(s.utf8))
+                    self.deliver(socket) { c in
+                        if let receive = c.onMessage { event.map(receive) }
+                        else if let raw = c.onEvent { (try? Envelope.decode(s)).map(raw) }
+                    }
+                } else if let event = try? Envelope.decode(s) {
+                    self.deliver(socket) { $0.onEvent?(event) }
+                }
             case .success(.data(let d)):
                 if let media = try? MediaFrame.decode(d) { self.deliver(socket) { $0.onMedia?(media) } }
             @unknown default: break
             }
-            self.receive(socket)
+            self.receive(socket, typed: typed)
         }
     }
 

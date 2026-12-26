@@ -3,6 +3,19 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct ProtocolTests {
+    @Test func decodesServiceEventsWithoutRoundingTaskIDsOrParsingUnknownBodies() throws {
+        func read(_ type: String, _ data: String, id: String = "e", ts: String = "0") throws -> BrainEvent {
+            let raw = #"{"type":"\#(type)","id":"\#(id)","ts":\#(ts),"session":"s","data":\#(data)}"#
+            return try JSONDecoder().decode(BrainEvent.self, from: Data(raw.utf8))
+        }
+        let event = try read(EventType.taskUpdated, #"{"state":"active","task_id":9007199254740993,"extra":"ok"}"#)
+        #expect((event.payload as? TaskUpdated)?.task_id == "9007199254740993")
+        #expect(try read("future", #"{"cmds":[{"cmd_id":"x","line":"done"}]}"#).payload == nil)
+        #expect(throws: DecodingError.self) { try read(EventType.commands, #"{"cmds":[{"line":"done"}]}"#) }
+        #expect(throws: DecodingError.self) { try read(EventType.axQuery, #"{"query_id":"x"}"#, id: "") }
+        #expect(throws: DecodingError.self) { try read(EventType.liveState, #"{"on":true}"#, ts: "-1") }
+    }
+
     @Test func typedEventsKeepTheExistingWireFormat() throws {
         func check(_ kind: String, _ data: some Encodable) throws {
             let typed = WireEnvelope(type: kind, id: "e", session: "s", ts: 1.25, data: data)
@@ -77,6 +90,14 @@ import Testing
         #expect(s.contains("\"a\":3"))
         #expect(s.contains("1.5"))
         #expect(v["c"]?.array?.count == 3)
+        for n in [9007199254740993, -9007199254740993, Int.min, Int.max] {
+            let text = #"{"type":"task.updated","id":"t","session":"s","ts":0,"data":{"task_id":\#(n),"state":"done"}}"#
+            let env = try Envelope.decode(text)
+            #expect(env.data["task_id"]?.int == n)
+            #expect(try env.payload(TaskUpdated.self).task_id == String(n))
+            #expect(try env.encoded().contains(String(n)))
+        }
+        #expect(JSONValue.string("NaN").int == nil && JSONValue.number(1e70).int == nil)
     }
 
     @Test func mediaFrameRoundTripBigEndian() throws {
