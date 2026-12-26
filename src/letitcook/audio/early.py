@@ -69,6 +69,7 @@ class EarlyTranscriber:
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
     _heard: bool = False
+    _ceiling: float = 0.0  # dBFS of the room when the latest transcript started
     _silent: int = 0  # samples of quiet since the last voiced window
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
@@ -83,8 +84,9 @@ class EarlyTranscriber:
         voice = db > max(self.min_db, self.noise_db + self.margin_db)
         sound = db > max(self.after_min_db, self.noise_db + self.after_margin_db)
         if not voice and not (self._heard and sound):
-            # Once speech begins only quiet samples can update the room noise.
-            self.noise_db = 0.95 * self.noise_db + 0.05 * db
+            # A quiet continuation can grow slowly enough to raise its own
+            # threshold. Keep adapting below the room level at the pause.
+            self.noise_db = min(self._ceiling, 0.95 * self.noise_db + 0.05 * db)
             self._silent += len(window) // 2
             return
         self._heard = True
@@ -118,6 +120,7 @@ class EarlyTranscriber:
         if self._task is not None:
             self.cancel()  # consume a superseded failure before replacing the task
         self._rest = b""  # this snapshot includes the partial window, too
+        self._ceiling = self.noise_db
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))

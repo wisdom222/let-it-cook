@@ -286,6 +286,10 @@ def _app_list(text: str) -> Intent | None:
 # product names like Safari Technology Preview intact.
 _APP = "(?:" + "|".join(map(re.escape, _MAC_APPS)) + ")"
 _UNCLEAR_APPS = re.compile(rf"{_APP}(?:.?| and| \S+ ){_APP}")
+# A quiet "no" can disappear between two complete app requests. Require
+# a join such as "and" or "然后" before treating them as consecutive actions.
+_LAUNCH = rf"(?:open |switch to |(?:[帮幫]我)?(?:打[开開]|[开開][启啟]|切[换換]到) ?){_APP}"
+_RESTART = re.compile(rf"{_LAUNCH}[ ,，.。]*(?:an |end |不|改[为為]|[别別])?{_LAUNCH}(?: instead)?", re.I)
 
 
 _NO_SCREEN = re.compile(
@@ -464,7 +468,7 @@ def needs_restatement(text: str) -> bool:
     s = _request(text).rstrip(".!。！")
     if no := _NEGATED.match(s):
         return _action_phrase(s[no.end() :])
-    if _KEY_NUMBERS.fullmatch(s):
+    if _KEY_NUMBERS.fullmatch(s) or _RESTART.fullmatch(s):
         return True
     if not (edit := _REVISION.search(s)):
         return False
@@ -768,6 +772,7 @@ def match(
             or _ARTICLE.match(name)
             or _TASKY.search(name)
             or _REVISION.search(name)
+            or _RESTART.fullmatch(s)
             or re.search(r"\band\d", name, re.I)
             or (_UNCLEAR_APPS.fullmatch(" ".join(name.lower().split())) and not is_browser(name))
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}

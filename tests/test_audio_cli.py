@@ -23,6 +23,36 @@ def silence(seconds):
     return b"\x00\x00" * int(RATE * seconds)
 
 
+@pytest.mark.parametrize("rate,count", [(20, 4), (16000, 1060), (22050, 22500)])
+def test_wav_playback_accounts_for_sample_rounding_reader_time_and_short_tail(tmp_path, monkeypatch, rate, count):
+    path = tmp_path / "fixture.wav"
+    data = b"\x00\x10" * count
+    write_wav(path, data, rate)
+
+    async def run():
+        now = 0.0
+        loop = asyncio.get_running_loop()
+
+        async def sleep(delay):
+            nonlocal now
+            assert delay >= 0
+            now += delay
+
+        out = bytearray()
+        ready = 0.0
+        with monkeypatch.context() as m:
+            m.setattr(loop, "time", lambda: now)
+            m.setattr(asyncio, "sleep", sleep)
+            async for chunk, sample_rate in wav_chunks(path):
+                out.extend(chunk)
+                assert sample_rate == rate and now == pytest.approx(max(ready, len(out) / (2 * rate)))
+                now += 0.003  # the consumer also takes time
+                ready = now
+        assert out == data
+
+    asyncio.run(run())
+
+
 def test_vad_finds_one_utterance():
     vad = EnergyVAD(rate=RATE)
     pcm = silence(0.5) + tone(1.0) + silence(1.0)

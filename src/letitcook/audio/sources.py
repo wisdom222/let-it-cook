@@ -98,11 +98,18 @@ async def wav_chunks(
         if exc.filename == str(source):
             exc.filename = str(path)
         raise
-    step = rate * chunk_ms // 1000 * 2
+    if chunk_ms <= 0:
+        raise ValueError("chunk duration must be positive")
+    step = 2 * max(1, rate * chunk_ms // 1000)
+    if realtime:
+        now = asyncio.get_running_loop().time
+        start = now()
     for i in range(0, len(pcm), step):
+        chunk = pcm[i : i + step]
         if realtime:
-            await asyncio.sleep(chunk_ms / 1000)
-        yield pcm[i : i + step], rate
+            # Deliver at the last sample, including time spent in the consumer.
+            await asyncio.sleep(max(0, start + (i + len(chunk)) / (2 * rate) - now()))
+        yield chunk, rate
 
 
 async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:

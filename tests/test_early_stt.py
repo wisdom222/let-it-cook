@@ -136,6 +136,26 @@ def test_voice_onset_does_not_raise_the_room_noise_floor():
     assert early.noise_db == baseline
 
 
+@pytest.mark.parametrize("packet_ms", [10, 20, 30, 47])
+@pytest.mark.parametrize("rise", [0, 3, 8, 10])
+def test_slowly_rising_last_word_cannot_lift_its_own_threshold(packet_ms, rise):
+    async def run():
+        early = EarlyTranscriber(CountingSTT("click"), RATE)
+        room = tone(1800, -48)
+        prefix = room + voiced(600) + room[: len(quiet(360))]
+        early.feed(prefix, prefix)
+        assert early.stats.started == 1
+        suffix = b"".join(tone(30, -48 + rise * i / 39) for i in range(40))
+        size = packet_ms * RATE // 1000 * 2
+        for i in range(0, len(suffix), size):
+            early.feed(suffix[i : i + size], prefix + suffix[: i + size])
+        expect = rise < 6
+        assert (await early.take(final=True) == "click") == expect
+        assert early.stats.discarded == int(not expect)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("tail", [voiced(8), tone(19, -50), tone(120, -54)], ids=["partial", "soft", "quiet-room"])
 def test_every_new_sound_after_the_snapshot_counts_even_on_release(tail):
     async def run():

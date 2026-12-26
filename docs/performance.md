@@ -129,6 +129,22 @@ On a later set of 432 Mandarin negations and corrections, Freefall 67d3757, [fa9
 
 In a Swift client replay at 155 and 215 words per minute, pauses rose from 124 to 140 for Tingting and Meijia, 38 to 48 for Flo and Eddy and 46 to 49 for the held-out voices Reed and Sandy. Each pair had 144 trials. The clients used the same final transcripts, with 19 empty and 176 still reaching the missing-key boundary after the change. Early and full audio gave different transcripts on 29 trials. Warm release to feedback took 32.17 / 65.11 and 34.20 / 67.96 ms (median / p95). No live planner or user input was involved. The clips were synthetic.
 
+### Quiet speech after a pause
+
+We compared [e7f2cec](https://github.com/wisdom222/let-it-cook/commit/e7f2cec) with a ceiling on the noise estimate after early transcription starts. Five macOS voices read English and Mandarin commands at 155 and 215 words per minute. We added a 480 ms pause and low background noise at two levels. Across 10, 20, 30, 40 and 47 ms packets, the old code kept the first transcript in 86 of 100 trials with a gradually louder second clause. The new code discarded it in all 100. Both reused all 200 early transcripts when the background stayed steady or rose by only 2.5 dB.
+
+We then ran SenseVoice Small on the CPU with 40 ms packets. In 20 gradually louder corrections, direct proposals for the first command fell from 17 to zero. In nine transcripts the recognition missed a correction word. Let it Cook now requests clarification when two recognizable app launches run together without a clear conjunction.
+
+We repeated the test with six other voices, different apps and rates of 178 and 226 words per minute. Each row counts local routing decisions. We used one of these results to refine how the app handles a misheard conjunction.
+
+| Spoken intent | Trials | Earlier direct proposals | Revised direct proposals | Revised requests to repeat | Empty | Left to planner |
+|---|---:|---:|---:|---:|---:|---:|
+| Change the requested app | 72 | 12 | 0 | 35 | 1 | 36 |
+| Open a second app as well | 72 | 9 | 0 | 3 | 2 | 67 |
+| Open one app | 48 | 26 | 26 | 0 | 1 | 21 |
+
+The remaining 36 corrections can still be misunderstood. The test stopped at routing and used no planner, live microphone or application input.
+
 ### Pointing and scrolling in Mandarin
 
 Six Mac voices at 168 and 217 words per minute read 51 gestures, 20 negations and corrections and 20 distractors. On the same SenseVoice Small transcripts, the Freefall 67d3757 service proposed no local gestures. Let it Cook 50dde03 proposed 53 of 204 correctly for Tingting and Meijia and 5 of 408 for the other four voices. The [revised grammar](../tests/test_point_and_name.py) reached 163 and 11 respectively. A separate 32 clips using “半个屏幕” or “半个页面” all matched. These are development samples.
