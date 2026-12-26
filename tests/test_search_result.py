@@ -4,6 +4,8 @@ import asyncio
 
 import pytest
 
+from letitcook.server.session import HEADER
+from test_protocol_spec import jpeg
 from test_routine_steps import BUTTON, FIELD, search
 from test_routines import app
 
@@ -111,6 +113,62 @@ def test_only_a_verified_search_finishes(tmp_path, monkeypatch, path, zh, case):
                     )
             if path == "review":
                 assert not s.history and not s.routines
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stage", ["edit", "press", "result"])
+@pytest.mark.parametrize("case", "fresh stale missing repaint switch evicted incomplete gap late forged".split())
+def test_heartbeat_cannot_replace_the_original_read(tmp_path, monkeypatch, stage, case):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as c:
+            s = c.session
+            s.cfg.app_response_timeout_s = 0.05
+            typed = dict(FIELD, value="Jev")
+
+            def heartbeat():
+                table, first = s.elements.latest, s.ring.newest()
+                if case == "stale":
+                    first.meta["captured"] = 0.5
+                if case == "missing":
+                    del first.meta["captured"]
+                for i in range(9 if case == "evicted" else 2):
+                    seq = s.ring.seq + (2 if case == "gap" else 1)
+                    color = "black" if i == 0 and case == "repaint" else "white"
+                    s.media(HEADER.pack(1, float(seq), seq) + jpeg(color=color))
+                    meta = s.ring.newest().meta
+                    if i or case != "incomplete":
+                        meta.update(captured=float(seq), meta_received=True)
+                    if not i and case == "switch":
+                        meta["window_revision"] = 2
+                    if not i and case == "late":
+                        meta["captured"] = 0.5
+                    update = dict(table=table.table, frame_seq=seq, frame=[128, 96], unchanged=True)
+                    if not i and case == "forged":
+                        update["after_search"] = c.commands[-1]["cmd_id"]
+                    s.elements.receive(update)
+
+            def submit(client):
+                client.results(typed, BUTTON)
+                if stage == "result":
+                    heartbeat()
+
+            def write(client):
+                client.frame(typed, BUTTON)
+                if stage == "edit":
+                    heartbeat()
+                return submit
+
+            async def label(value):
+                if value == "Working" and stage == "press" and len(c.commands) == 1:
+                    heartbeat()
+
+            s.label = label
+            c.after = write
+            result = await c.ask("Type Jev into the search field, then press Search button.")
+            refuse = stage != "result" and case != "fresh"
+            assert c.lines == ['type #1 "Jev"'] + ([] if refuse else ["press #2"])
+            assert result["outcome"] == ("completed" if case == "fresh" else "stopped" if refuse else "unverified")
 
     asyncio.run(run())
 

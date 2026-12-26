@@ -39,12 +39,19 @@ def table(*els, **kw):
     return parse_table(payload(*els, **kw))
 
 
-def test_search_evidence_expires_with_its_frame():
+def test_only_full_reads_can_attest_searches():
     store = ElementStore()
     store.receive(dict(payload(FIELD, SEARCH, RESULT), after_search="cmd1"))
     assert store.latest.after_search == "cmd1"
-    store.receive(dict(table="t1", frame_seq=18, frame=[W, H], unchanged=True, after_search="cmd2"))
-    assert store.latest.frame_seq == 18 and store.latest.after_search is None
+    heartbeat = dict(table="t1", frame=[W, H], unchanged=True)
+    store.receive(dict(heartbeat, frame_seq=18))
+    assert store.latest.frame_seq == 18 and store.latest.read_seq == 17
+    assert store.latest.after_search == "cmd1"
+    store.receive(dict(heartbeat, frame_seq=19, after_search="cmd2"))
+    assert store.latest.frame_seq == 19 and store.latest.after_search is None
+    assert store.latest.truncated
+    store.receive(dict(payload(FIELD, SEARCH, RESULT, seq=20)))
+    assert store.latest.read_seq is None and store.latest.after_search is None
     for invalid in (False, "", "x" * 129, ["cmd1"]):
         with pytest.raises(ValueError):
             store.receive(dict(payload(FIELD, SEARCH), after_search=invalid))

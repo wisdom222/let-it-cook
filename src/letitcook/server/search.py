@@ -69,7 +69,7 @@ async def verify_search(brain, original):
                 if session.instant_target() != sink.instant_target or brain._stopping():
                     break
                 states = _evidence(table, messages)
-                if not brain.last_input.precedes(frame, require_capture=True):
+                if not table.observed_after(brain.last_input, frame, brain.ring):
                     prior.update(states)
                     continue
                 if table.after_search != brain.timings[-1].extra["cmd_id"] or len(states) != 1 or states & prior:

@@ -267,6 +267,23 @@ import LetItCookCore
                                   display: FlightDispatchTests.display))
     }
 
+    @Test func lostSearchBindingReplacesEvenAnIdenticalTable() async throws {
+        let s = await starting(target: true)
+        defer { s.close() }
+        var tables = [Envelope]()
+        s.connection.sentTap = { if $0.type == EventType.axElements { tables.append($0) } }
+        frame(s)
+        let mapping = try #require(s.latest)
+        s.publishTable(seq: 1, mapping: mapping, entries: [], truncated: false)
+        s.submittedSearch = ("press", .init(table: "evicted", n: 2))
+        frame(s, 2)
+        s.publishTable(seq: 2, mapping: mapping, entries: [], truncated: false)
+        try #require(tables.count == 2)
+        #expect(s.submittedSearch == nil)
+        #expect(tables[0].data["table"]?.string != tables[1].data["table"]?.string)
+        #expect(tables[1].data["unchanged"] == nil && tables[1].data["after_search"] == nil)
+    }
+
     @Test(arguments: [false, true])
     func firstRequestFollowsItsViewAndOnlyTheLatestTable(target: Bool) async throws {
         let s = await starting(target: target)

@@ -101,6 +101,16 @@ class ElementTable:
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
     after_search: str | None = None
+    read_seq: int | None = None  # original full read, once a heartbeat advances frame_seq
+
+    def observed_after(self, mark, frame, ring) -> bool:
+        """A newer heartbeat can preserve a timely AX read, never make a stale read fresh."""
+        if self.truncated or mark is None or frame.seq != self.frame_seq:
+            return False
+        if self.read_seq is None:
+            return mark.precedes(frame, require_capture=True)
+        first = ring.get(self.read_seq)
+        return first is not None and ring.still_shows(first, after=mark)
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -285,8 +295,13 @@ class ElementStore:
                 and seq > t.frame_seq
                 and frame == [t.width, t.height]
             ):
+                if t.read_seq is None:
+                    t.read_seq = t.frame_seq
                 t.frame_seq = seq
-                t.after_search = None  # A heartbeat cannot turn an earlier result into new evidence.
+                if "after_search" in data or "elements" in data or data.get("truncated"):
+                    # Contradictory updates cannot attest or authorize a submission.
+                    t.truncated = True
+                    t.after_search = None
                 self._changed.set()
             return
         self.put(parse_table(data))

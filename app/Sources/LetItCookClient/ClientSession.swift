@@ -1160,9 +1160,9 @@ public final class ClientSession {
         defer { if seq == lastFrameSeq { sendFirstText() } }
         let size = [mapping.shotW, mapping.shotH]
         if let search = submittedSearch, !tables.followsSearch(search.ref, in: entries, sameRef: { CFEqual($0.element, $1.element) }) {
+            // Revoke the previous receipt even when every visible row still matches.
             submittedSearch = nil
-        }
-        if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
+        } else if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
             send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }

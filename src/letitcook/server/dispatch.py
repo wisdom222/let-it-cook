@@ -236,6 +236,7 @@ class WireSink(Executor):
         self.instant = None
         self.shortcut_verified = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
+        self.edit_mark = None  # submission must still follow the verified edit after approval
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
@@ -346,6 +347,8 @@ class WireSink(Executor):
             if checked is not table and (
                 bound or table is None or checked is None or table.at(*point) != checked.at(*point)
             ):
+                return ExecResult(cmd, error="stale_target")
+            if bound and self.search and not table.observed_after(self.edit_mark, latest, s.ring):
                 return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")

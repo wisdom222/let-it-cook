@@ -1805,8 +1805,10 @@ class Session:
                     latest
                     and latest.layout == frame.layout
                     and self.frame_ready(frame)
-                    and brain.last_input.precedes(latest)
+                    and table
+                    and table.observed_after(brain.last_input, latest, self.ring)
                 ):
+                    brain.executor.edit_mark = brain.last_input
                     return table
         except TimeoutError:
             return None
