@@ -114,6 +114,8 @@ public final class Executor {
     /// whatever the pointer was dragged onto.
     var lastPoint: CGPoint?
     public private(set) var pressedAt: CGPoint?
+    /// A freehand stroke can span multiple move commands.
+    private var heldWindow: ((CGPoint) -> Bool)?
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Background keyboard recipient. A wheel event never takes keyboard focus.
@@ -134,16 +136,14 @@ public final class Executor {
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
     public var restrictClicksToTarget = true
-    /// Drive mode with a target app: every on-screen window that can take the
-    /// click now, front to back, marked when the target owns it; nil when the
-    /// target is not running. Replaceable in tests.
-    public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
+    /// Private Drive needs only the first window under a point. A drag
+    /// checks both ends against one snapshot, so it asks for the full stack.
+    public lazy var windowStack: (CGPoint?) -> [StackedWindow]? = { [unowned self] hit in
         guard let pid = self.appPID else { return nil }
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as NSArray? else { return [] }
         let own = OwnWindows.snapshot()
-        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks,
+                               hit: hit, pointer: self.pointerLocation())
     }
 
     /// The windows a HID click can land on, front to back, from
@@ -154,18 +154,29 @@ public final class Executor {
     /// they ignore mouse events (`ownClickThrough`, by window number), and
     /// the parts of those that still take clicks (`ownTakingClicks`, Quartz
     /// global points) go on top as blocking.
-    static func clickStack(_ info: [[String: Any]], target pid: pid_t, own: pid_t,
-                           ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> [StackedWindow] {
+    static func clickStack(_ info: NSArray, target pid: pid_t, own: pid_t, ownClickThrough: Set<Int>, ownTakingClicks: [CGRect],
+                           hit: CGPoint? = nil, pointer: @autoclosure () -> CGPoint? = nil,
+                           path: (pid_t) -> String? = SecureFieldMask.processPath) -> [StackedWindow] {
+        lazy var point = pointer()
         var out = ownTakingClicks.map {
-            StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Let it Cook")
+            StackedWindow(x: $0.minX, y: $0.minY, w: $0.width, h: $0.height, isTarget: false, owner: "Let it Cook")
         }
-        for w in info {
-            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
-            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
-            let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-            if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
-            out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
-                                     isTarget: owner == pid && owner != own, owner: w[kCGWindowOwnerName as String] as? String))
+        for item in info {
+            guard let w = item as? NSDictionary else { break }
+            if w[kCGWindowAlpha] as? Double == 0 { continue }
+            // A malformed row cannot establish that a window below it is reachable.
+            guard let r = AppWindow.rect(w, allowEmpty: true) else { break }
+            if r.isEmpty || hit.map({ !r.contains($0) }) == true { continue }
+            let id = w[kCGWindowNumber] as? CGWindowID ?? 0, owner = w[kCGWindowOwnerPID] as? pid_t
+            if owner == own, ownClickThrough.contains(Int(id)) { continue }
+            let name = w[kCGWindowOwnerName] as? String
+            // macOS can list the pointer as a window. Never trust the process name alone.
+            if (name == "Window Server" || name == "WindowServer"), let owner, owner > 0, owner != own,
+               r.width <= 256, r.height <= 256, w[kCGWindowLayer] as? Int32 == CGWindowLevelForKey(.cursorWindow),
+               let point, r.contains(point), SecureFieldMask.isSystemNonFocusOwner(name: name, pid: owner, path: path) { continue }
+            out.append(StackedWindow(x: r.minX, y: r.minY, w: r.width, h: r.height,
+                                     isTarget: owner == pid && owner != own && id != 0, owner: name, id: id))
+            if hit != nil { break }
         }
         return out
     }
@@ -184,10 +195,7 @@ public final class Executor {
     }
 
     /// The real pointer (Quartz points), where a press without a point lands.
-    public var pointerLocation: () -> (x: Double, y: Double) = {
-        let p = CGEvent(source: nil)?.location ?? .zero
-        return (Double(p.x), Double(p.y))
-    }
+    public var pointerLocation: () -> CGPoint? = { CGEvent(source: nil)?.location }
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
@@ -213,8 +221,7 @@ public final class Executor {
     }
 
     struct TargetLeftFront: Error {}
-    /// Keys refused before they are posted; `message` is the outcome's error.
-    struct RefusedKeys: Error { let message: String }
+    struct RefusedInput: Error { let message: String }
     static let sessionChordRefused = "bad_command: system chord (lock, log out or Force Quit) is never sent"
     static let appOnlyChordRefused = "bad_command: system shortcut (app search, app switcher, screenshot, Dock, "
         + "VoiceOver or a focus key) is not sent while keys go only to the shared app"
@@ -242,8 +249,8 @@ public final class Executor {
         if sessionChords[flags]?.isDisjoint(with: names) == false { return sessionChordRefused }
         return appOnly && appOnlyChords[flags]?.isDisjoint(with: names) == false ? appOnlyChordRefused : nil
     }
-    /// Keys go only to the shared app: Private Drive and Background.
-    var keysStayInApp: Bool { mode == .background || (mode == .drive && targetApp != nil && restrictClicksToTarget) }
+    /// Private Drive and Background restrict input to the selected app.
+    var appOnlyInput: Bool { mode == .background || (mode == .drive && restrictClicksToTarget && (targetApp != nil || boundTarget != nil)) }
     /// cmd or control is down, so typed text would run shortcuts.
     var shortcutModifierHeld: Bool { Keys.flags(for: held.keys) & Self.shortcutFlags != 0 }
     static let shortcutFlags = (Keys.modifierFlags["cmd"] ?? 0) | (Keys.modifierFlags["control"] ?? 0)
@@ -355,7 +362,7 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: "input_focus_changed", via: "none")
             }
             if (browserOnly || beforeShortcut != nil) && !held.isEmpty { return .staleTarget }
-            if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: keysStayInApp) {
+            if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: appOnlyInput) {
                 return ExecOutcome(ok: false, error: why, via: "none")
             }
             if case .type = cmd, shortcutModifierHeld {
@@ -369,7 +376,7 @@ public final class Executor {
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
-        let planned: [OSEvent]
+        var planned: [OSEvent]
         do {
             planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
         } catch {
@@ -392,34 +399,51 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
-            // A release without a point (`release_mouse`) always goes through.
-            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
-                // HID events land on the frontmost window under the point:
-                // refuse any where that is not the target app's.
-                guard let stack = windowStack() else {
-                    return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
+            func refuse(_ reason: String, note: String? = nil) -> ExecOutcome {
+                var out = ExecOutcome(ok: false, error: reason, via: "none", planned: planned, cursor: cursor)
+                out.localNote = note
+                return out
+            }
+            var beforePress: ((CGPoint) -> Bool)?
+            if appOnlyInput, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll }) {
+                var hit = cursor
+                if planned.first?.kind == .mouseDown, planned[0].x == nil {
+                    // The service assessed the last move. Allow pixel rounding, not a different destination.
+                    guard let pointer = pointerLocation() else { return .staleTarget }
+                    let p = lastPoint ?? pointer
+                    guard abs(p.x - pointer.x) <= 1, abs(p.y - pointer.y) <= 1 else { return .staleTarget }
+                    hit = p
+                    planned[0].x = p.x
+                    planned[0].y = p.y
                 }
-                if let off = CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) {
+                let app = capturedApp
+                guard boundTarget == nil || app != nil, let stack = windowStack(cmd.verb == "drag" ? nil : hit) else {
+                    return refuse("no_target_app")
+                }
+                if let off = CaptureSource.offTarget(planned, stack: stack) {
                     let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
-                    var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor)
-                    out.localNote = msg.localNote
-                    return out
+                    return refuse(msg.error, note: msg.localNote)
+                }
+                beforePress = { [unowned self] p in
+                    guard let top = self.windowStack(p)?.first(where: { $0.contains(p.x, p.y) }), top.isTarget,
+                          self.capturedApp == app else { return false }
+                    return top == stack.first(where: { $0.contains(p.x, p.y) })
                 }
             }
             // A new action may follow an app switch. A chord or a single
             // text insertion must keep one recipient across all its chunks.
             var keyGuard: (() -> Bool)?
             if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
-                if keysStayInApp {
+                if appOnlyInput {
                     guard let target = keyTarget() else {
                         releaseAll()  // keys an earlier `hold` line left down
-                        return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
+                        return refuse("no_target_app")
                     }
                     // A click just before may still be bringing it forward: wait
                     // for the first key only, never once anything was typed.
                     guard waitFrontmost(target.pid), targetAlive(target) else {
                         releaseAll()
-                        return ExecOutcome(ok: false, error: Self.keysOffTarget, via: "none", planned: planned, cursor: cursor)
+                        return refuse(Self.keysOffTarget)
                     }
                     keyGuard = { [unowned self] in self.frontmostPID() == target.pid && self.targetAlive(target) }
                     keyPID = target.pid
@@ -432,18 +456,18 @@ public final class Executor {
                     keyGuard = { [unowned self] in self.frontmostPID() == pid }
                 }
                 // Bypass system panels for approved passwords, including any later releases.
-                driveKeys = keysStayInApp || approvedPassword != nil ? keyPID.map { .process($0) } : nil
+                driveKeys = appOnlyInput || approvedPassword != nil ? keyPID.map { .process($0) } : nil
                 if let failure = checkShortcut(keyPID, browserOnly) { return failure }
             }
             let keysTo = driveKeys  // Private keys bypass system panels. Releases follow the same route.
             let t = clock.now()
             do {
-                try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
+                try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard, beforePress: beforePress)
             } catch is TargetLeftFront {
                 return ExecOutcome(ok: false, error: Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
                                    postedAt: t, planned: planned, cursor: cursor)
-            } catch let refused as RefusedKeys {
-                return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
+            } catch let refused as RefusedInput {
+                return refuse(refused.message)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
@@ -461,7 +485,8 @@ public final class Executor {
     /// stops the batch (held keys are released) with `TargetLeftFront`.
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
-    func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
+    func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil,
+                 beforePress: ((CGPoint) -> Bool)? = nil) throws {
         var sentInput = false
         do {
             for e in evs {
@@ -469,27 +494,34 @@ public final class Executor {
                 // posted to one process: never, in any acting mode, however the
                 // keys were held. Nor system shortcuts where keys stay in the
                 // app, nor text while cmd or control is down.
-                if e.kind == .keyDown, let key = e.key, let why = Self.refusedChord(held.keys + [key], appOnly: keysStayInApp) {
-                    throw RefusedKeys(message: why)
+                if e.kind == .keyDown, let key = e.key, let why = Self.refusedChord(held.keys + [key], appOnly: appOnlyInput) {
+                    throw RefusedInput(message: why)
                 }
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
-                    throw RefusedKeys(message: Self.modifiedTypeRefused)
+                    throw RefusedInput(message: Self.modifiedTypeRefused)
                 }
                 // A prompt or a previous chunk can have moved focus within the same app.
                 let key = e.key ?? ""
                 if e.kind == .unicode || e.kind == .keyDown && (key == "return" || key == "space" || key == "v"
                     || (key.count == 1 && e.flags & Self.shortcutFlags == 0)) {
                     guard acceptsInput(keysTo ?? target) else {
-                        throw RefusedKeys(message: sentInput ? "action_unverified" : "input_focus_changed")
+                        throw RefusedInput(message: sentInput ? "action_unverified" : "input_focus_changed")
                     }
                     sentInput = true
                 }
                 // The AX read may outlast a foreground change.
                 if let beforeKey, e.kind == .keyDown || e.kind == .unicode, !beforeKey() { throw TargetLeftFront() }
-                guard !interrupted else { throw RefusedKeys(message: "action_unverified") }
+                let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
+                // Hover can open a panel. Check each press, wheel and drop after moving.
+                if let beforePress, let at, e.kind == .mouseDown || e.kind == .scroll || e.kind == .mouseUp && pressedAt != at {
+                    guard beforePress(at) else { throw RefusedInput(message: sentInput ? "action_unverified" : "stale_target") }
+                    sentInput = true
+                }
+                if beforePress == nil, let heldWindow, e.kind == .mouseDrag || e.kind == .mouseUp,
+                   let p = at ?? lastPoint, p != pressedAt, !heldWindow(p) { throw RefusedInput(message: "action_unverified") }
+                guard !interrupted else { throw RefusedInput(message: "action_unverified") }
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
                 if e.kind != .sleep { postedCount += 1 }
-                let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
                 switch e.kind {
                 case .keyDown:
@@ -497,9 +529,11 @@ public final class Executor {
                 case .keyUp: held.keys.removeAll { $0 == e.key }
                 case .mouseDown:
                     held.button = e.button
+                    heldWindow = beforePress
                     pressedAt = at ?? lastPoint  // `hold mouse` goes down where the last move left the pointer
                 case .mouseUp:
                     held.button = nil
+                    heldWindow = nil
                     pressedAt = nil
                 default: break
                 }
@@ -597,7 +631,7 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "action_unverified", via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch is TargetLeftFront {
             return fail("target_changed")
-        } catch let refused as RefusedKeys {
+        } catch let refused as RefusedInput {
             return fail(refused.message)
         } catch {
             return fail("\(error)")
@@ -1159,6 +1193,7 @@ public final class Executor {
     @discardableResult
     public func releaseAll() -> [String] {
         selectedAll = nil
+        heldWindow = nil
         let names = held.names
         guard !names.isEmpty else { return [] }
         // Esc twice, a takeover, a closed connection or a crash: the button

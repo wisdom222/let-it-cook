@@ -138,8 +138,8 @@ public enum CaptureSource: String, Equatable, Sendable {
 
     /// Same, plus the window that would take the event instead: another
     /// app's window on top, or nil for a point no window covers (a gap, the
-    /// padding, the desktop).
-    public static func offTarget(_ planned: [OSEvent], stack: [StackedWindow], pointer: (x: Double, y: Double))
+    /// padding, the desktop). An unknown pointer cannot match any window.
+    public static func offTarget(_ planned: [OSEvent], stack: [StackedWindow], pointer: (x: Double, y: Double) = (.nan, .nan))
         -> (point: (x: Double, y: Double), blocker: StackedWindow?)?
     {
         for e in planned {
@@ -163,13 +163,15 @@ public struct StackedWindow: Equatable, Sendable {
     public var x, y, w, h: Double
     public var isTarget: Bool
     public var owner: String?
-    public init(x: Double, y: Double, w: Double, h: Double, isTarget: Bool, owner: String? = nil) {
+    public var id: UInt32
+    public init(x: Double, y: Double, w: Double, h: Double, isTarget: Bool, owner: String? = nil, id: UInt32 = 0) {
         self.x = x
         self.y = y
         self.w = w
         self.h = h
         self.isTarget = isTarget
         self.owner = owner
+        self.id = id
     }
 
     public func contains(_ px: Double, _ py: Double) -> Bool { px >= x && px < x + w && py >= y && py < y + h }

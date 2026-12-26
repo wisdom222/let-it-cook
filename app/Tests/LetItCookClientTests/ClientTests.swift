@@ -339,7 +339,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         for mode in [InputMode.drive, .background] {
             let (e, poster) = executor(mode)
             for mods in [["control", "cmd"], ["cmd"], ["control"]] {
-                #expect(throws: Executor.RefusedKeys.self) {
+                #expect(throws: Executor.RefusedInput.self) {
                     try e.postAll([OSEvent(.unicode, flags: Keys.flags(for: mods), text: "q")], to: .process(42))
                 }
             }
@@ -561,7 +561,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let poster = RecordingPoster()
         let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         ex.restrictClicksToTarget = false
-        ex.windowStack = { [StackedWindow(x: 120, y: 120, w: 60, h: 40, isTarget: false, owner: "Mail"),
+        ex.windowStack = { _ in [StackedWindow(x: 120, y: 120, w: 60, h: 40, isTarget: false, owner: "Mail"),
                             StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)] }
         let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
         let other = ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m)  // on Mail's window
@@ -577,9 +577,9 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
     @Test func driveRefusesPressesOffTheTargetWindows() {
         let poster = RecordingPoster()
         let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
-        ex.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true),
+        ex.windowStack = { _ in [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true),
                             StackedWindow(x: 400, y: 100, w: 100, h: 100, isTarget: true)] }
-        ex.pointerLocation = { (350, 150) }
+        ex.pointerLocation = { CGPoint(x: 350, y: 150) }
         let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
 
         let gap = ex.execute(.click(x: 350, y: 150, button: .left, count: 1), mapping: m)
@@ -599,7 +599,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
 
         // Another app's window on top of the target's: the visible part
         // posts, the covered part posts nothing.
-        ex.windowStack = { [StackedWindow(x: 120, y: 120, w: 60, h: 40, isTarget: false),
+        ex.windowStack = { _ in [StackedWindow(x: 120, y: 120, w: 60, h: 40, isTarget: false),
                             StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)] }
         poster.clear()
         let covered = ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m)
@@ -608,22 +608,150 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(ex.execute(.click(x: 250, y: 150, button: .left, count: 1), mapping: m).ok)
 
         // Target app gone: nothing is pressed.
-        ex.windowStack = { nil }
+        ex.windowStack = { _ in nil }
         #expect(ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m).error == "no_target_app")
         // Without a target app (whole display) there is nothing to check.
         let free = Executor(mode: .drive, poster: RecordingPoster())
-        free.windowStack = { [] }
+        free.windowStack = { _ in [] }
         #expect(free.execute(.click(x: 350, y: 150, button: .left, count: 1), mapping: m).ok)
+    }
+
+    @Test func privateDriveRechecksTheDestinationAfterMoving() {
+        let m = Mapping(shotW: 600, shotH: 400, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 600, heightPt: 400, scale: 1))
+        let app = ProcessIdentity(pid: 500, startSec: 1, startUsec: 0)
+        let base = row(app.pid, layer: 0, 0, 0, 600, 400, number: 10)
+        let panel = row(600, layer: 3, 80, 80, 60, 60, number: 11, name: "Private name")
+        for change in ["covered", "replaced", "moved", "closed", "rebound", "scroll", "double", "drop", "stable"] {
+            let poster = RecordingPoster(), ex = Executor(mode: .drive, targetApp: "Example", poster: poster)
+            ex.boundTarget = { change == "rebound" && !poster.log.isEmpty ? ProcessIdentity(pid: app.pid, startSec: 2, startUsec: 0) : app }
+            ex.targetAlive = { _ in true }
+            ex.frontmostPID = { app.pid }
+            ex.windowStack = { hit in
+                var rows = [base]
+                if !poster.log.isEmpty {
+                    switch change {
+                    case "replaced": rows = [row(app.pid, layer: 0, 0, 0, 600, 400, number: 12)]
+                    case "moved": rows = [row(app.pid, layer: 0, 1, 0, 600, 400, number: 10)]
+                    case "closed": return nil
+                    case "covered", "scroll": rows = [panel, base]
+                    case "double" where poster.log.contains(where: { $0.0.kind == .mouseUp }): rows = [panel, base]
+                    case "drop" where poster.log.contains(where: { $0.0.kind == .mouseDrag }): rows = [panel, base]
+                    default: break
+                    }
+                }
+                return Executor.clickStack(rows as NSArray, target: app.pid, own: 700, ownClickThrough: [], ownTakingClicks: [], hit: hit)
+            }
+            let cmd: Command = switch change {
+            case "scroll": .scroll(x: 100, y: 100, dx: 0, dy: 50)
+            case "double": .double(x: 100, y: 100)
+            case "drop": .drag(x1: 20, y1: 20, x2: 100, y2: 100)
+            default: .click(x: 100, y: 100, button: .left, count: 1)
+            }
+            let out = ex.execute(cmd, mapping: m)
+            #expect(out.ok == (change == "stable"), "change: \(change)")
+            #expect(!String(describing: out.error).contains("Private name"))
+            #expect(ex.held.isEmpty)
+            let events = poster.log.map(\.0)
+            switch change {
+            case "stable": #expect(events.map(\.kind) == [.mouseMove, .mouseDown, .mouseUp])
+            case "double", "drop":
+                #expect(out.error == "action_unverified")
+                #expect(events.filter { $0.kind == .mouseDown }.count == 1)
+                #expect(events.last?.kind == .mouseUp && events.last?.x == events.first?.x && events.last?.y == events.first?.y)
+            default: #expect(events.map(\.kind) == [.mouseMove], "change: \(change)")
+            }
+        }
+    }
+
+    @Test func privateHoldPostsToTheExactPointThatWasChecked() {
+        let poster = RecordingPoster(), ex = Executor(mode: .drive, targetApp: "Example", poster: poster)
+        ex.windowStack = { _ in [StackedWindow(x: 0, y: 0, w: 160, h: 100, isTarget: true)] }
+        ex.pointerLocation = { CGPoint(x: 80, y: 60) }
+        #expect(ex.execute(.holdMouse(button: .left), mapping: nil).ok)
+        #expect(poster.log.first?.0 == OSEvent(.mouseDown, x: 80, y: 60))
+        #expect(ex.pressedAt == CGPoint(x: 80, y: 60))
+        ex.windowStack = { _ in nil }
+        #expect(ex.execute(.releaseMouse, mapping: nil).ok)
+        #expect(ex.held.isEmpty && poster.log.last?.0.kind == .mouseUp)
+        ex.pointerLocation = { nil }
+        ex.windowStack = { _ in [StackedWindow(x: 0, y: 0, w: 160, h: 100, isTarget: true)] }
+        #expect(!ex.execute(.holdMouse(button: .left), mapping: nil).ok)
+        #expect(poster.log.count == 2)
+    }
+
+    @Test func privateStrokeStaysOnItsCheckedDocumentAcrossCommands() {
+        let m = Mapping(shotW: 400, shotH: 200, display: DisplayGeometry(id: 1, x: -200, y: 0, widthPt: 400, heightPt: 200, scale: 1))
+        for change in ["drift", "covered", "replaced", "onRelease", "stable"] {
+            let poster = RecordingPoster(), ex = Executor(mode: .drive, targetApp: "Example", poster: poster)
+            var changed = false
+            ex.pointerLocation = { change == "drift" ? CGPoint(x: 10, y: 10) : CGPoint(x: -180, y: 10) }
+            ex.windowStack = { _ in
+                [StackedWindow(x: -200, y: 0, w: 400, h: 200, isTarget: !changed || change == "replaced", id: changed ? 9 : 8)]
+            }
+            #expect(ex.execute(.move(x: 20, y: 10), mapping: m).ok)
+            let start = ex.execute(.holdMouse(button: .left), mapping: m)
+            if change == "drift" {
+                #expect(!start.ok && poster.log.count == 1 && ex.held.isEmpty)
+                continue
+            }
+            #expect(start.ok && ex.pressedAt == CGPoint(x: -179.5, y: 10.5))
+            changed = change == "covered" || change == "replaced"
+            let move = ex.execute(.move(x: 110, y: 35), mapping: m)
+            #expect(move.ok == !changed)
+            changed = change == "onRelease"
+            let up = ex.execute(.releaseMouse, mapping: m)
+            #expect(up.ok == !changed)
+            #expect(ex.held.isEmpty && ex.pressedAt == nil)
+            let releases = poster.log.map(\.0).filter { $0.kind == .mouseUp }
+            #expect(releases.count == 1)
+            if change != "stable" {
+                #expect((move.error ?? up.error) == "action_unverified")
+                #expect(releases.first?.x == -179.5 && releases.first?.y == 10.5)
+            }
+        }
     }
 
     /// One CGWindowListCopyWindowInfo row.
     func row(_ pid: Int32, layer: Int, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
-             alpha: Double = 1, number: Int = 0, name: String? = nil) -> [String: Any] {
+             alpha: Double = 1, number: Int = 1, name: String? = nil) -> [String: Any] {
         var r: [String: Any] = [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowLayer as String: NSNumber(value: layer),
          kCGWindowAlpha as String: NSNumber(value: alpha), kCGWindowNumber as String: NSNumber(value: number),
          kCGWindowBounds as String: ["X": x, "Y": y, "Width": w, "Height": h] as [String: CGFloat]]
         if let name { r[kCGWindowOwnerName as String] = name }
         return r
+    }
+
+    @Test func onlyAnAuthenticatedCursorCanLetAPrivateClickThrough() {
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        let actual = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer"
+        let base = row(500, layer: 0, -500, -200, 640, 480, number: 30)
+        let cursor = row(601, layer: level, -32, -32, 32, 32, name: "Window Server")
+        var lookups = 0
+        func passes(_ candidate: [String: Any], at p: CGPoint? = CGPoint(x: -32, y: -32), path: String? = nil,
+                    above: [[String: Any]] = []) -> Bool {
+            let stack = Executor.clickStack((above + [candidate, base]) as NSArray, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: [],
+                                            pointer: p, path: { pid in lookups += 1; return pid == 601 ? path : nil })
+            return stack.first { $0.contains(-10, -10) }?.isTarget == true
+        }
+        #expect(!passes(cursor, at: nil, path: actual))
+        #expect(!passes(cursor, at: .zero, path: actual))
+        #expect(!passes(row(601, layer: 24, -32, -32, 32, 32, name: "Window Server"), path: actual))
+        #expect(!passes(row(601, layer: level, -32, -32, 257, 32, name: "Window Server"), path: actual))
+        #expect(!passes(row(601, layer: level, -32, -32, 32, 257, name: "Window Server"), path: actual))
+        #expect(!passes(row(0, layer: level, -32, -32, 32, 32, name: "Window Server"), path: actual))
+        #expect(lookups == 0)
+        #expect(!passes(cursor))
+        #expect(!passes(cursor, path: "/tmp/WindowServer"))
+        #expect(!passes(row(602, layer: level, -32, -32, 32, 32, name: "Window Server"), path: actual))
+        #expect(!passes(row(601, layer: level, -32, -32, 32, 32, name: "Dock"), path: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"))
+        #expect(passes(cursor, path: actual))
+        #expect(passes(row(601, layer: level, -32, -32, 256, 256, name: "WindowServer"), path: actual))
+        #expect(!passes(cursor, path: actual, above: [row(602, layer: 3, -32, -32, 32, 32)]))
+        #expect(!passes(row(500, layer: 0, -32, -32, 32, 32, number: 0)))
+        var malformed = cursor
+        malformed.removeValue(forKey: kCGWindowBounds as String)
+        #expect(!passes(malformed, path: actual))
+        #expect(passes(row(601, layer: level, -32, -32, 0, 32), path: actual))
     }
 
     @Test func visibleDocumentWindowsPreserveOrderAndRejectInvalidBounds() {
@@ -691,7 +819,10 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let target: Int32 = 500, other: Int32 = 600, own: Int32 = 700
         func refused(_ info: [[String: Any]], _ x: Double, _ y: Double,
                      clickThrough: Set<Int> = [], takingClicks: [CGRect] = []) -> Bool {
-            let stack = Executor.clickStack(info, target: target, own: own, ownClickThrough: clickThrough, ownTakingClicks: takingClicks)
+            let stack = Executor.clickStack(info as NSArray, target: target, own: own, ownClickThrough: clickThrough, ownTakingClicks: takingClicks)
+            let top = Executor.clickStack(info as NSArray, target: target, own: own, ownClickThrough: clickThrough,
+                                          ownTakingClicks: takingClicks, hit: CGPoint(x: x, y: y))
+            #expect(top.first { $0.contains(x, y) } == stack.first { $0.contains(x, y) })
             return CaptureSource.offWindow([OSEvent(.mouseDown, x: x, y: y)], stack: stack, pointer: (0, 0)) != nil
         }
         let base = row(target, layer: 0, 100, 100, 400, 300)
@@ -736,7 +867,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         let info = [row(600, layer: 3, 150, 150, 100, 80, name: "Slack"), row(0, layer: 24, 0, 0, 1000, 24, name: "Window Server"),
                     row(500, layer: 0, 100, 100, 400, 300, name: "FixtureApp")]
-        ex.windowStack = { Executor.clickStack(info, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: []) }
+        ex.windowStack = { _ in Executor.clickStack(info as NSArray, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: []) }
         let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
 
         // The brain gets a fixed line; only the local note names the app on top.
@@ -762,7 +893,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let info = [row(600, layer: 3, 150, 150, 100, 80, name: "Slack"), row(601, layer: 0, 120, 120, 300, 200, name: "Mail"),
                     row(602, layer: 0, 400, 380, 50, 50), row(500, layer: 0, 100, 100, 400, 300, name: "FixtureApp")]
         func blocker(_ x: Double, _ y: Double, pill: [CGRect] = []) -> String? {
-            let stack = Executor.clickStack(info, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: pill)
+            let stack = Executor.clickStack(info as NSArray, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: pill)
             return CaptureSource.offTarget([OSEvent(.mouseDown, x: x, y: y)], stack: stack, pointer: (0, 0))?.blocker?.owner
         }
         #expect(blocker(200, 200) == "Slack")  // Slack's panel is above Mail

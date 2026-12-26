@@ -41,9 +41,10 @@ struct AppWindow: Equatable {
         }
     }
 
-    static func rect(_ row: NSDictionary) -> CGRect? {
+    static func rect(_ row: NSDictionary, allowEmpty: Bool = false) -> CGRect? {
         guard let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),
-              r.size.width > 0, r.size.height > 0, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
+              r.size.width >= 0, r.size.height >= 0, allowEmpty || !r.isEmpty,
+              r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
         else { return nil }
         return r
     }
