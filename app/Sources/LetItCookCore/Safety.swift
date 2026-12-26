@@ -234,11 +234,11 @@ public struct FrameHistory: Sendable {
 
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
-    /// touch a small box around it count.
-    public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
+    /// touch a small box around it count. Before changing focus, check even recent frames.
+    public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48, checkRecent: Bool = false) -> Bool {
         guard let seq, seq != latest?.seq else { return false }
         guard let i = entries.lastIndex(where: { $0.seq == seq }) else { return true }
-        guard (now - entries[i].ts) * 1000 > staleMs else { return false }
+        guard checkRecent || (now - entries[i].ts) * 1000 > staleMs else { return false }
         guard let p = point else { return true }
         for e in entries[(i + 1)...] {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed

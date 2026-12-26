@@ -152,8 +152,10 @@ public final class ClientSession {
     var latest: Mapping? {
         didSet {
             guard latest == nil || (oldValue != nil && oldValue != latest) else { return }
-            generationLock.withLock { geometry &+= 1 }
-            history = FrameHistory(staleMs: config.staleMs)
+            generationLock.withLock {
+                geometry &+= 1
+                history = FrameHistory(staleMs: config.staleMs)
+            }
             clearPendingInput()
             tables.removeAll()
             submittedSearch = nil
@@ -200,6 +202,17 @@ public final class ClientSession {
     private var lastFront: ProcessIdentity?
     private var findWindow: AXNode?
     private var frontRevision: UInt32 = 0
+    private var privateDrive: Bool { config.isPrivate && config.mode == .drive && config.driveConsent && config.ownerToken?.isEmpty == false }
+    // Main owns the request and views. Input reads only front and revision, under generationLock.
+    private let driveFocus = DriveFocus()
+    var identity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
+    var activateDocument: (ProcessIdentity, ProcessIdentity) -> Bool = { origin, target in
+        guard origin.pid == getpid() || NSRunningApplication(processIdentifier: origin.pid)?.activationPolicy == .regular,
+              let app = NSRunningApplication(processIdentifier: target.pid), app.activationPolicy == .regular,
+              ProcessIdentity.of(target.pid) == target, ProcessIdentity.of(origin.pid) == origin,
+              Apps.frontmost?.processIdentifier == origin.pid else { return false }
+        return app.activate()
+    }
     var lastFocus: AXSearch.Focus?
     var lastPassword: AXNode? {
         didSet {
@@ -793,6 +806,7 @@ public final class ClientSession {
         resumeInput()
         stopSpeaking()
         if capturer != nil { publishState() }
+        beginDriveRequest(recording: false)
         let ready = latest != nil && (config.targetApp == nil || tables.latest != nil)
         if capturing, !stopped, framesHeld == nil, !ready {
             let timeout = DispatchWorkItem { [weak self] in self?.sendFirstText() }
@@ -853,6 +867,7 @@ public final class ClientSession {
     public func beginAudio() {
         discardAudioRetry()
         clearPendingInput()
+        beginDriveRequest(recording: true)
         centerScroll = true
         if brainVerified, !stopped, live == nil, config.ownerToken != nil, config.localRetry != nil {
             retryAudio = AudioRetry()
@@ -930,6 +945,7 @@ public final class ClientSession {
 
     /// Discard a partial utterance without asking the service to transcribe it.
     public func cancelAudio() {
+        if privateDrive { generationLock.withLock { driveFocus.cancel() } }
         discardAudioRetry()
         pendingLookup = nil
         clearPendingInput()
@@ -947,6 +963,7 @@ public final class ClientSession {
             var pointer: ClientState.Point?
         }
         if capturer != nil { publishState() }
+        driveFocus.request?.recording = false
         let id = Envelope.newID()
         var data = AudioEnd(audio_bytes: bytes)
         if let pin, pin.mapping == latest, framesHeld == nil, canPoint(to: pin.owner),
@@ -1151,7 +1168,6 @@ public final class ClientSession {
               (f.captured ?? f.ts) >= resumedAt, onDesktop else { return }
         lastCaptureFailure = nil
         lastFrameSeq = f.seq
-        windowRevision = f.windowRevision
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
@@ -1159,11 +1175,23 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         captureAttempt = 0
         sendChecked(EventType.mediaFrameMeta, f.meta)
-        latest = f.mapping
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        rememberFrame(f)
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
         if config.targetApp == nil { sendFirstText() }
+    }
+
+    func rememberFrame(_ f: CapturedFrame) {
+        windowRevision = f.windowRevision
+        latest = f.mapping
+        let pid = privateDrive ? executor.frontmostPID() : nil
+        generationLock.withLock {
+            if privateDrive {
+                driveFocus.observe(pid, now: clock.now())
+                driveFocus.record(f)
+            }
+            history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        }
     }
 
     // MARK: element tables (ax.elements)
@@ -1297,7 +1325,18 @@ public final class ClientSession {
             && (config.mode == .background || config.mode == .drive && config.driveConsent)
     }
 
-    private func noteFront(_ pid: pid_t?) {
+    private func beginDriveRequest(recording: Bool) {
+        guard privateDrive else { return }
+        generationLock.withLock { driveFocus.cancel() }
+        guard brainVerified, !stopped, framesHeld == nil, let target = executor.capturedApp,
+              let pid = executor.frontmostPID(), pid != target.pid, let origin = identity(pid) else { return }
+        let now = clock.now()
+        generationLock.withLock { driveFocus.observe(pid, now: now) }
+        driveFocus.request = (origin, target, now + 30, recording)
+    }
+
+    func noteFront(_ pid: pid_t?) {
+        if privateDrive { generationLock.withLock { driveFocus.observe(pid, now: clock.now()) } }
         let visible = config.captureMode == .app ? executor.capturedApp.flatMap { $0.pid == pid ? $0 : nil }
             : pid.flatMap(ProcessIdentity.of)
         guard lastFront != visible else { return }
@@ -1886,13 +1925,25 @@ public final class ClientSession {
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
         let recipient = lastFront, desktop = desktop, source = capturer
         let document = cmd.find_menu == true ? findWindow : nil
+        let click = privateDrive && backend.mode == .drive && (command.verb == "click" || command.verb == "double")
+        let focusRevision = click ? driveFocus.revision : nil
+        let activation = click && expected == nil ? bound.flatMap { app in
+            target.flatMap { driveFocus.take(cmd.frame_seq, at: CGPoint(x: $0.x, y: $0.y), target: app, now: clock.now()) }
+        } : nil
         work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
+            var activating = false
             backend.interruption = { [unowned self] in
                 if source?.failure != nil { return .stopping }
                 let change: Executor.Interruption? = self.generationLock.withLock {
                     if self._generation != ticket { return .stopping }
                     if let expected, expected != self.frontRevision { return .moved }
+                    if let focusRevision, focusRevision != self.driveFocus.revision,
+                       !(activating && self.driveFocus.revision == focusRevision &+ 1 && self.driveFocus.front == bound?.pid) { return .moved }
+                    if let activation {
+                        let now = self.clock.now()
+                        if now > activation.until || self.history.isStale(seq: cmd.frame_seq, now: now, point: command.point, checkRecent: true) { return .moved }
+                    }
                     return positioned && self.geometry != revision ? .moved : nil
                 }
                 if let change { return change }
@@ -1911,6 +1962,15 @@ public final class ClientSession {
                 }
                 return bound != nil && bound != backend.capturedApp ? .moved : nil
             }
+            if let activation {
+                backend.requestFront = { [unowned self] app, top in
+                    let doc = activation.document
+                    guard app == bound, doc.id == top.id, doc.frame == CGRect(x: top.x, y: top.y, width: top.w, height: top.h),
+                          backend.targetAlive(activation.from), backend.frontmostPID() == activation.from.pid, !backend.interrupted else { return false }
+                    activating = true
+                    return self.activateDocument(activation.from, app)
+                }
+            }
             backend.pointPID = pointPID
             backend.approvedPassword = password?.field
             var proof: ShortcutCheck?
@@ -1922,7 +1982,13 @@ public final class ClientSession {
                     } catch { return false }
                 }
             }
-            defer { backend.interruption = { nil }; backend.pointPID = nil; backend.approvedPassword = nil; backend.beforeShortcut = nil }
+            defer {
+                backend.interruption = { nil }
+                backend.requestFront = nil
+                backend.pointPID = nil
+                backend.approvedPassword = nil
+                backend.beforeShortcut = nil
+            }
             let out: ExecOutcome
             if let password, self.clock.now() > password.until {
                 out = ExecOutcome(ok: false, error: "input_focus_changed", via: "none")
@@ -2031,6 +2097,7 @@ public final class ClientSession {
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
         lastPassword = nil
+        if scope != nil || driveFocus.request?.recording != true { driveFocus.request = nil }
         generation = UUID()
         if scope != nil { clearPendingInput() }  // an earlier task can finish while the user is speaking
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending

@@ -315,22 +315,24 @@ final class FakeSink: PCMSink {
     @MainActor @Test(arguments: [0, 1, 4_800])
     func cloudReplyFallsBackOnlyBeforeACompleteAudioPacket(count: Int) async {
         let fallback = FakeSpeech(), sink = FakeSink()
-        let tts = OpenAISpeech(key: "test", sink: sink, fallback: fallback) { _ in
-            AsyncThrowingStream { stream in
-                stream.yield(Data(count: count))
-                if count == 4_800 { stream.finish(throwing: URLError(.networkConnectionLost)) }
-                else { stream.finish() }
-            }
-        }
+        let (stream, audio) = AsyncThrowingStream<Data, Error>.makeStream()
+        let tts = OpenAISpeech(key: "test", sink: sink, fallback: fallback) { _ in stream }
         var notice = "", last = ""
         tts.onError = { notice = $0 }
         tts.caption = { last = $0 }
         tts.speak("hello")
-        await waitUntil { !last.isEmpty || !fallback.spoken.isEmpty }
+        audio.yield(Data(count: count))
         if count == 4_800 {
+            // The first caption can arrive while the connection is still open.
+            await waitUntil { !last.isEmpty }
+            #expect(last == "h" && notice.isEmpty)
+            audio.finish(throwing: URLError(.networkConnectionLost))
+            await waitUntil { !notice.isEmpty && last == "hello" }
             #expect(sink.chunks.count == 1 && fallback.spoken.isEmpty && last == "hello")
             #expect(!notice.isEmpty && !notice.contains("using the on-device voice"))
         } else {
+            audio.finish()
+            await waitUntil { !fallback.spoken.isEmpty }
             #expect(sink.chunks.isEmpty && fallback.spoken == ["hello"] && last.isEmpty)
             #expect(notice.contains("on-device voice"))
         }

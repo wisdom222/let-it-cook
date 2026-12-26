@@ -199,6 +199,8 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Supplied only for a user-requested click on a verified shared document.
+    var requestFront: ((ProcessIdentity, StackedWindow) -> Bool)?
     /// When installed, capture alone selects the process. No lookup by name
     /// while the app is starting, stopped or has been replaced.
     public var boundTarget: (() -> ProcessIdentity?)?
@@ -424,11 +426,20 @@ public final class Executor {
                     let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
                     return refuse(msg.error, note: msg.localNote)
                 }
-                beforePress = { [unowned self] p in
+                let requiresFront = app != nil && planned.contains { $0.kind == .mouseDown }
+                let matches = { [unowned self] (p: CGPoint) in
                     guard let top = self.windowStack(p)?.first(where: { $0.contains(p.x, p.y) }), top.isTarget,
-                          self.capturedApp == app else { return false }
+                          self.capturedApp == app, !requiresFront || self.frontmostPID() == app?.pid else { return false }
                     return top == stack.first(where: { $0.contains(p.x, p.y) })
                 }
+                // A background window can consume the first mouse down just to become active.
+                if requiresFront, let app, frontmostPID() != app.pid {
+                    guard held.isEmpty, let hit, let top = stack.first(where: { $0.contains(hit.x, hit.y) }), !interrupted,
+                          requestFront?(app, top) == true, waitFrontmost(app.pid), matches(hit) else {
+                        return refuse("target_not_front: bring the shared window forward and try again")
+                    }
+                }
+                beforePress = matches
             }
             // A new action may follow an app switch. A chord or a single
             // text insertion must keep one recipient across all its chunks.

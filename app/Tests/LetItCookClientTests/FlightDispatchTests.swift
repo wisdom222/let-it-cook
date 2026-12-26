@@ -41,6 +41,175 @@ import Testing
         return s
     }
 
+    @MainActor @Test(arguments: ["front", "other", "left", "scroll", "noConsent", "simulation"])
+    func privateDriveNeverReportsAnUnfocusedPress(scenario: String) async throws {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = scenario != "noConsent"
+        cfg.captureMode = .app
+        cfg.targetApp = "Example"
+        cfg.captureEnabled = false
+        let poster = RecordingPoster(), s = verifiedSession(config: cfg, poster: poster)
+        let app = ProcessIdentity(pid: 502, startSec: 200, startUsec: 0)
+        s.executor.boundTarget = { app }
+        s.executor.targetAlive = { _ in true }
+        s.simulation.boundTarget = s.executor.boundTarget
+        s.simulation.targetAlive = s.executor.targetAlive
+        s.executor.windowStack = { _ in [StackedWindow(x: 0, y: 0, w: 1512, h: 982, isTarget: true, id: 18)] }
+        s.executor.frontmostPID = { scenario == "front" || scenario == "left" && poster.log.isEmpty ? app.pid : 503 }
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: s.clock.now(), changedRect: nil)
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.queue = [WireCommand(cmdID: "one", line: scenario == "scroll" ? "scroll 70 60 0 120" : "click 70 60",
+                               frameSeq: 1, mode: scenario == "simulation" ? "dry-run" : "drive")]
+        s.pump()
+        await waitUntil { result != nil }
+        let out = try #require(result)
+        #expect(out.ok == ["front", "scroll", "simulation"].contains(scenario))
+        switch scenario {
+        case "front": #expect(poster.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
+        case "scroll": #expect(poster.log.map(\.0.kind) == [.mouseMove, .scroll])
+        case "left": #expect(poster.log.map(\.0.kind) == [.mouseMove])
+        default: #expect(poster.log.isEmpty)
+        }
+    }
+
+    @MainActor @Test(arguments: ["text", "voice", "double", "heartbeat", "noRequest", "recording", "cancel", "waiting",
+                                 "denied", "timeout", "window", "moved", "covered", "after", "relaunch", "frontGone", "changed",
+                                 "awayBack", "missing", "unknownAge", "old", "unpaired", "once", "noFrame", "drag", "interrupted",
+                                 "superseded", "lateCancel", "revision", "untracked", "oldCapture", "newRequest",
+                                 "pixels", "latePixels", "unknownPixels", "otherCorner", "unknownLater"])
+    func privateFirstPressNeedsTheOriginalRequestAndDocument(scenario: String) async throws {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureMode = .app
+        cfg.targetApp = "Example"
+        cfg.captureEnabled = false
+        if scenario != "unpaired" { cfg.ownerToken = "fixture" }
+        let poster = RecordingPoster(), s = verifiedSession(config: cfg, poster: poster)
+        let target = ProcessIdentity(pid: 502, startSec: 200, startUsec: 0)
+        let origin = ProcessIdentity(pid: 503, startSec: 400, startUsec: 0)
+        var front = origin.pid, bound = target, calls = 0
+        let rect = Self.display.bounds
+        let doc = AppWindow(id: 18, pid: target.pid, frame: rect)
+        s.identity = { $0 == origin.pid ? origin : nil }
+        s.executor.boundTarget = { bound }
+        s.executor.frontmostPID = { front }
+        s.executor.targetAlive = { $0 != origin || scenario != "frontGone" }
+        s.executor.frontmostWait = 0
+        s.executor.windowStack = { _ in
+            let id = scenario == "window" || scenario == "after" && calls > 0 ? 19 : doc.id
+            return [StackedWindow(x: scenario == "moved" ? 1 : 0, y: 0, w: rect.width, h: rect.height,
+                                  isTarget: scenario != "covered", id: id)]
+        }
+        s.activateDocument = { from, to in
+            #expect(from == origin && to == target && poster.log.isEmpty)
+            calls += 1
+            if scenario == "denied" { return false }
+            if scenario != "timeout" { front = target.pid }
+            return true
+        }
+        let now = s.clock.now()
+        var f = CapturedFrame(jpeg: Data(), seq: 1, ts: now, width: 1512, height: 982, display: Self.display,
+                              changedRect: [], windows: 1, windowRevision: 1, captured: now, documents: [doc])
+        if scenario == "missing" { f.documents = [] }
+        if scenario == "untracked" { f.windowRevision = nil }
+        if scenario == "old" { f.captured = now - 2 }
+        if scenario == "unknownAge" { f.captured = nil }
+        s.rememberFrame(f)
+        switch scenario {
+        case "noRequest": break
+        case "voice", "cancel", "recording":
+            s.beginAudio()
+            if scenario == "voice" { s.endAudio() }
+            if scenario == "cancel" { s.cancelAudio() }
+        default: s.sendText("Choose the item")
+        }
+        if scenario == "heartbeat" {
+            f.seq = 2
+            s.rememberFrame(f)
+        }
+        if scenario == "pixels" || scenario == "otherCorner" {
+            f.seq = 2
+            f.changedRect = scenario == "pixels" ? [65, 55, 18, 12] : [711, 222, 18, 12]
+            s.rememberFrame(f)
+        }
+        if scenario == "oldCapture" {
+            s.noteFront(600)
+            s.noteFront(origin.pid)
+            f.seq = 2
+            s.rememberFrame(f)
+            s.sendText("Choose now")
+        }
+        if scenario == "relaunch" { bound.startSec += 1 }
+        if scenario == "changed" { front = 504 }
+        if scenario == "awayBack" { s.noteFront(504); s.noteFront(origin.pid) }
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        let line = ["double": "double 70 60", "drag": "drag 70 60 80 90"][scenario] ?? "click 70 60"
+        let cmd = WireCommand(cmdID: "first", line: line, frameSeq: scenario == "noFrame" ? nil : 1, mode: "drive")
+        s.work.suspend()
+        s.queue = [cmd]
+        s.pump()
+        if scenario == "waiting" { s.noteFront(504); s.noteFront(origin.pid) }
+        if scenario == "superseded" { s.sendText("Something else") }
+        if scenario == "newRequest" { s.beginAudio() }
+        if scenario == "lateCancel" { s.cancelAudio() }
+        if ["latePixels", "unknownPixels", "unknownLater"].contains(scenario) {
+            f.seq = 2
+            if scenario == "unknownLater" { f.captured = nil }
+            else { f.changedRect = scenario == "latePixels" ? [65, 55, 18, 12] : nil }
+            s.rememberFrame(f)
+        }
+        if scenario == "revision" {
+            f.seq = 2
+            f.windowRevision = 3  // the previous document returned at the original location
+            s.rememberFrame(f)
+        }
+        if scenario == "interrupted" {
+            f.seq = 2
+            f.documents = [AppWindow(id: 23, pid: target.pid, frame: rect)]
+            s.rememberFrame(f)
+        }
+        s.work.resume()
+        await waitUntil { result != nil }
+        let out = try #require(result)
+        let success = ["text", "voice", "double", "heartbeat", "once", "otherCorner"].contains(scenario)
+        #expect(out.ok == success)
+        #expect(calls == (success || ["denied", "timeout", "after"].contains(scenario) ? 1 : 0))
+        #expect(poster.log.count == (success ? scenario == "double" ? 5 : 3 : 0))
+        #expect(s.executor.requestFront == nil)
+        if scenario == "once" {
+            front = origin.pid
+            result = nil
+            poster.clear()
+            s.queue = [WireCommand(cmdID: "later", line: line, frameSeq: 1, mode: "drive")]
+            s.pump()
+            await waitUntil { result != nil }
+            #expect(result?.ok == false && calls == 1 && poster.log.isEmpty)
+        }
+    }
+
+    @Test func foregroundTransitionDoesNotHideASecondInvalidation() {
+        let focus = DriveFocus()
+        let app = ProcessIdentity(pid: 12, startSec: 1, startUsec: 2)
+        let doc = AppWindow(id: 930, pid: app.pid, frame: Self.display.bounds)
+        var f = CapturedFrame(jpeg: Data(), seq: 1, ts: 2, width: 1512, height: 982, display: Self.display,
+                              changedRect: [], windowRevision: 1, captured: 2, documents: [doc])
+        focus.observe(13, now: 1)
+        focus.record(f)
+        let expected = focus.revision + 1
+        focus.observe(app.pid, now: 3)
+        #expect(focus.revision == expected)
+        f.seq = 2
+        f.ts = 4
+        f.captured = nil
+        focus.record(f)
+        #expect(focus.revision > expected)
+    }
+
     @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release", "type", "hold"])
     func queuedInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
         let poster = RecordingPoster()
