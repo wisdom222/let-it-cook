@@ -13,11 +13,12 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, sends_keys
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command
+from ..commands import command_batch, describe_command, parse_line
 from ..elements import _clean_text
 from ..instant import TargetChanged
 from ..act.keys import normalize_key
-from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
 from ..tasks.routines import Recording
 
 
@@ -294,13 +295,7 @@ class WireSink(Executor):
         s.validate_mode(s.mode)
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
-        item = dict(
-            cmd_id=s.cmd_id,
-            line=cmd.raw,
-            seq=frame.seq,
-            frame_seq=frame.seq,
-            mode=s.mode,
-        )
+        item = dict(cmd_id=s.cmd_id, line=cmd.raw, seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
         if cmd.password_field:
             item["password_field"] = True
         if point := target(cmd, frame):
@@ -388,23 +383,16 @@ class WireSink(Executor):
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if not reply:
+        if not isinstance(reply, dict) or not isinstance(observed := reply.get("observed", {}), dict):
             return ExecResult(cmd, error="no acknowledgement")
-        observed = reply.get("observed", {})
-        if reply.get("ok") is not True or reply.get("error"):
-            error = reply.get("error")
-            if reply.get("ok") is not False or not isinstance(error, str) or not error:
+        ok, error = reply.get("ok"), reply.get("error")
+        if ok is not True or error not in (None, ""):
+            # A contradictory result or a partial post is never a safe refusal to retry.
+            if ok is not False or not isinstance(error, str) or not error or observed.get("via", "none") != "none":
                 return ExecResult(cmd, error="no acknowledgement")
-            # Only a refusal that posted nothing may lead to another attempt.
-            if (error in (AX_FOCUS_FAILED, "stale_target") or recoverable(error, s.mode)) and (
-                not isinstance(observed, dict) or observed.get("via", "none") != "none"
-            ):
-                error = "no acknowledgement"
             if keys and error == "stale_target":
                 return self._target_changed(cmd)
             return ExecResult(cmd, error=error)
-        if not isinstance(observed, dict):
-            observed = {}
         if self.instant and (effect := self.instant.shortcut_effect):
             via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
             self.shortcut_verified = observed.get(effect[0]) == effect[1] and observed.get("via") == (
@@ -729,18 +717,19 @@ class SessionBrain(Brain):
         return result
 
     async def raw(self, lines, *, scope=None):
+        lines = command_batch(lines)
         if not self.cfg.dry_run and not self.executor.instant:
             self.executor.key_scope = scope or self.executor.s.input_scope()
         frame = self.ring.newest()
-        if not frame or not lines:
-            raise ValueError("need a frame and at least one command")
+        if not frame:
+            raise ValueError("need a frame")
         # Resolve every #N against the original frame once. A later dialog may reuse N.
         table = None
         if self.elements and any("#" in line for line in lines):
             table = await self.elements.wait_for(frame, timeout=0.12)
         self.table = table
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
+        if not all(isinstance(c, Command) for c in commands):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         self._planned_held = set(self.gate.held)

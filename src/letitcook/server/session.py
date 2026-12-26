@@ -32,13 +32,13 @@ from ..audio.stt import (
 )
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import ALL_REFUSED, RETYPE
+from ..brain.loop import ALL_REFUSED, RETYPE, UNVERIFIED_INPUT
 from ..brain.prompt import BACKGROUND_HINT
 from ..config import key_vendor, split_spec
 from ..capture.gate import jpeg_sample, scroll_changed
 from ..capture.ring import META_GRACE_S, FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, PIXELS, quote, visible_reply
+from ..commands import MAX_TYPE_CHARS, PIXELS, command_batch, quote, visible_reply
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, private_text, redact, retainable
@@ -228,24 +228,6 @@ def failure_note(result, message: str) -> str:
         claim = " ".join(redact(result.summary).split())
         return f"Not verified: {claim}"[:300]
     return message
-
-
-def delivery_warning(brain):
-    # An AX timeout can follow a successful edit or press. Avoid encouraging
-    # a second submission or echoing the original text in the error.
-    uncertain = (
-        "input_unverified",
-        "replacement_unverified",
-        "action_unverified",
-        "open_timeout",
-        "search_press_failed",
-        "no acknowledgement",
-    )
-    if any(t.extra.get("error") in uncertain for t in getattr(brain, "timings", ())):
-        return "Check the app before trying again. The action may have gone through."
-    if any(t.extra.get("error") == "input_focus_changed" for t in getattr(brain, "timings", ())):
-        return "I couldn't verify the input field. Check the app before continuing."
-    return None
 
 
 def _accepted(timing):
@@ -1716,20 +1698,16 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            warning = getattr(b, "delivery_warning", None)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.remember(t, b.receipt(shown) or "(nothing)")
-            else:
-                said = " ".join(b.said[-2:])
-                outcome = result.summary or said or result.status
+            elif not routine_only:
+                outcome = warning or result.summary or " ".join(b.said[-2:]) or result.status
                 if result.status != "done":
-                    outcome = (
-                        f"not finished ({result.status}); {outcome}"
-                        if outcome != result.status
-                        else f"not finished ({result.status})"
-                    )
-                if not routine_only:
-                    self.remember(t, outcome)
+                    prefix = f"not finished ({result.status})"
+                    outcome = prefix if outcome == result.status else f"{prefix}. {outcome}"
+                self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
@@ -1739,9 +1717,9 @@ class Session:
                 elif getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
-                message = delivery_warning(b) or failure_message(result)
-                self.tasks.note(failure_note(result, message), t.id)
-                if result.status == "unverified":
+                message = warning or failure_message(result)
+                self.tasks.note(warning or failure_note(result, message), t.id)
+                if result.status == "unverified" or warning == UNVERIFIED_INPUT:
                     self.unverified.add(t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
@@ -1998,15 +1976,14 @@ class Session:
                     failed = b.timings[count].extra
                     why = failed.get("error") or ("guide_mode" if b.cfg.guide else "blocked by the safety gate")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], "check the app" if t.title == SEARCH_TITLE else why)
-                warning = delivery_warning(b)
+                warning = b.delivery_warning
                 if warning and intent.shortcut_effect:
                     raise instant.Unverified(f"The {control} may have changed. Check before trying again.")
-                if intent.opens_app and not b.cfg.dry_run:
+                if warning == UNVERIFIED_INPUT:
                     progress = f"Verified {count} of {len(lines)} apps. " if intent.also else ""
-                    if warning:
-                        raise instant.Unverified(progress + warning)
-                    if progress:
-                        raise instant.InstantError(progress + why.capitalize() + ".")
+                    raise instant.Unverified(progress + warning)
+                if intent.opens_app and intent.also and not b.cfg.dry_run:
+                    raise instant.InstantError(f"Verified {count} of {len(lines)} apps. {why.capitalize()}.")
                 title = "Typing" if typing else t.title[:80]
                 message = warning or f"“{title}” did not run: {b.receipt(why)}"[:300]
                 await self.emit("error", code="instant", message=message)
@@ -2248,6 +2225,8 @@ class Session:
             completed = False
             try:
                 result = await brain.raw(lines, scope=scope)
+                if brain.delivery_warning == UNVERIFIED_INPUT:
+                    return [f"unverified: {UNVERIFIED_INPUT} Do not retry. Wait for a new request."]
                 completed = not brain._stopping()
                 return result
             finally:
@@ -2295,7 +2274,7 @@ class Session:
                 if not (result and result[-1].endswith(" (ok)")):
                     # Denied, blocked, refused (Guide mode), stopped or failed:
                     # the app replaces its "Inserting" note.
-                    await self.emit("error", code="insert", message=delivery_warning(b) or "Insert did not run")
+                    await self.emit("error", code="insert", message=(b and b.delivery_warning) or "Insert did not run")
                 await self.label("Listening")
 
         self.break_continuity()
@@ -2438,12 +2417,13 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                lines = command_batch(args["lines"])
                 self.break_continuity()
                 scope = self.input_scope()
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"], scope=scope)
+                    return await self.brain().raw(lines, scope=scope)
 
                 self.job = asyncio.create_task(act())
                 try:

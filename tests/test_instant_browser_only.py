@@ -321,12 +321,32 @@ def test_browser_phrase_asks_the_mac_to_verify_the_recipient(monkeypatch, text, 
             observed = {"via": "pid-events", "find": "focused"} if c["line"] == "press cmd+f" else None
             if c["line"] == "press cmd+t":
                 observed = {"via": "pid-events", "tab": "new"}
-            await ack(ws, c, ok=registered, error=None if registered else "not_browser", observed=observed)
+            if registered:
+                await ack(ws, c, observed=observed)
+            else:
+                await ack(ws, c, ok=False, error="not_browser", observed={"via": "none"})
             if not registered:
                 assert "browser" in (await until(ws, "error", code="instant"))["message"]
             await until(ws, "task.updated", state="done" if registered else "stopped")
             await asyncio.wait_for(s.job, 1)
             assert len(s.acted) == registered and not s.pending
+
+    asyncio.run(run())
+    assert net.calls == []
+
+
+def test_browser_refusal_that_also_reports_a_post_is_unverified(monkeypatch):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await send(ws, "client.state", held=[], frontmost_app="Safari")
+            await send(ws, "input.text.append", text="new tab")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c, ok=False, error="not_browser", observed={"via": "pid-events", "tab": "new"})
+            assert "Check" in (await until(ws, "error", code="unverified"))["message"]
+            assert (await until(ws, "task.updated", state="stopped"))["outcome"] == "unverified"
+            assert not s.acted
 
     asyncio.run(run())
     assert net.calls == []

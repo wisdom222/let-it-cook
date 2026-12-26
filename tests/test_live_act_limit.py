@@ -13,6 +13,7 @@ from letitcook.clock import SessionClock
 from letitcook.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
 from letitcook.live.base import LiveEvent
 from letitcook.live.fake import FakeLiveBackend
+from test_task_note_ack import session
 
 
 def recording_agent():
@@ -119,3 +120,103 @@ def test_malformed_batch_never_starts_an_earlier_line(lines, name):
     assert not reply["ok"] and not turns
     act.assert_not_awaited()
     resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lines", [["press tab"] * 13, ["press tab", 2], {"press tab": True}, "press tab"])
+def test_direct_batch_is_validated_before_waiting_for_a_fresh_frame(lines):
+    async def run():
+        async with session() as s:
+            s.fresh = AsyncMock()
+            s.request = AsyncMock(return_value={"ok": True})
+            with pytest.raises(ValueError, match="invalid command batch"):
+                await s.call("act", lines=lines)
+            s.fresh.assert_not_awaited()
+            s.request.assert_not_awaited()
+            with pytest.raises(ValueError, match="invalid command batch"):
+                await s.brain().raw(lines)
+            s.request.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_direct_batch_does_not_grow_while_refreshing_or_looking_up_controls():
+    async def run():
+        async with session() as s:
+            s.request = AsyncMock(return_value={"ok": True})
+            lines = ["press tab"] * ACT_LINE_LIMIT
+            s.fresh = AsyncMock(side_effect=lambda: lines.append("press right"))
+            out = await s.call("act", lines=lines)
+            assert out == ["press tab (ok)"] * ACT_LINE_LIMIT
+            assert s.request.await_count == ACT_LINE_LIMIT
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        ["missing receipt"],
+        {"ok": 1},
+        {"ok": True, "error": "stale_target"},
+        {"ok": False, "error": "input_unverified"},
+        {"ok": False, "error": "post_failed", "observed": {"via": "pid-events"}},
+        {"ok": False, "error": "ax_focus_failed", "observed": {"via": "ax-press"}},
+    ],
+)
+def test_unknown_input_is_reported_without_echo_or_automatic_retry(reply):
+    async def run():
+        async with session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            s.confirm = AsyncMock(return_value=True)
+            s.request = AsyncMock(return_value=reply)
+            b = s.brain()
+            out = await b.raw(['type "sample draft"', "press tab"])
+            assert s.request.await_count == len(out) == 1
+            for line in [*out, *b.feedback]:
+                assert "may have gone through" in line and "Check the app" in line
+                assert "failed" not in line and "sample draft" not in line
+            assert b._stopping() and not s.acted and b.last_input is None
+
+    asyncio.run(run())
+
+
+def test_live_lost_receipt_stops_queued_and_new_calls_until_a_new_request():
+    async def run():
+        async with session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            s.confirm = AsyncMock(return_value=True)
+            backend = FakeLiveBackend()
+            a = s.live = LiveAgent(s, backend, SimpleNamespace(context=lambda: None), None)
+            sent, release = asyncio.Event(), asyncio.Event()
+            posted = []
+
+            async def request(key, kind, timeout, cmds):
+                posted.append(cmds[0]["line"])
+                sent.set()
+                await release.wait()
+                return None if len(posted) == 1 else {"ok": True}
+
+            async def act(key, line="press tab"):
+                await a._on_event(LiveEvent("tool_call", name="act", call_id=key, args={"lines": [line]}))
+
+            s.request = request
+            async with asyncio.timeout(2):
+                await act("a", 'type "sample draft"')
+                await sent.wait()
+                await act("b")
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.gather(*a.tasks)
+                await act("c")
+                await asyncio.gather(*a.tasks)
+                assert posted == ['type "sample draft"']
+                assert len(backend.results) == 3 and all(not r["ok"] for _, r in backend.results)
+                assert "may have gone through" in str(backend.results) and "sample draft" not in str(backend.results)
+                await a._on_event(LiveEvent("transcript_in", text="Press the right arrow", final=True))
+                await act("d", "press right")
+                await asyncio.gather(*a.tasks)
+                assert posted == ['type "sample draft"', "press right"]
+                assert backend.results[-1][1]["ok"]
+
+    asyncio.run(run())

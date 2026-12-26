@@ -459,6 +459,10 @@ def test_unconfirmed_write_warns_without_echoing_or_resending(tmp_path, monkeypa
             assert len(client.lines) == 1
             message = client.data("error")[-1]["message"]
             assert message.startswith("Check the app") and "Jev" not in message and "did not run" not in message
+            if source != "insert":
+                task = client.data("task.updated")[-1]
+                assert task["outcome"] == "unverified" and task["notes"][-1] == message
+                assert "routine" not in task
 
     asyncio.run(run())
 

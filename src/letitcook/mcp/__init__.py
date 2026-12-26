@@ -147,7 +147,7 @@ def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):
 
     @m.tool()
     async def letitcook_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run up to 12 command lines in order with safety checks. Coordinates are JPEG pixels."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()

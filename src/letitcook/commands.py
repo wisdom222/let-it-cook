@@ -96,6 +96,7 @@ POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # that lets go of a held button still runs) and the model goes on next turn.
 MAX_STROKES_PER_TURN = 6
 MAX_STROKE_POINTS = 40
+ACT_LINE_LIMIT = 12
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point), drawings and the answer card only draw on the client's overlay.
 SHOW_VERBS = {"point_at", "el_point"} | draw.ALL_DRAW_VERBS
@@ -691,6 +692,24 @@ class LineParser:
             return None
         self.count += 1
         return grid_to_frame(p, self.width, self.height) if grid and isinstance(p, Command) else p
+
+
+def command_batch(lines, *, tool: str | None = None) -> tuple[str, ...]:
+    """Freeze direct input before waiting for a screen or a control. Live also accepts multiline text."""
+    if tool and isinstance(lines, str):
+        lines = [line for line in lines.splitlines() if line.strip()]
+    if not lines:
+        error = "no lines"
+    elif not isinstance(lines, (list, tuple)):
+        error = "Expected command lines. No lines ran."
+    elif len(lines) > ACT_LINE_LIMIT:
+        error = f"{tool or 'act'} accepts at most {ACT_LINE_LIMIT} lines. No lines ran."
+    else:
+        batch = tuple(lines)
+        if all(isinstance(line, str) and line.strip() and "\n" not in line and "\r" not in line for line in batch):
+            return tuple(line.strip() for line in batch) if tool else batch
+        error = "Expected one command per item. No lines ran."
+    raise ValueError(error if tool else f"invalid command batch: {error}")
 
 
 def parse_all(

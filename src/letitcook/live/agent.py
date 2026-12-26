@@ -31,7 +31,7 @@ from ..audio.utterance import clean_transcript, is_stop
 from ..audio.vad import rms
 from ..capture.gate import change_box, encode_jpeg
 from ..capture.ring import META_GRACE_S
-from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
+from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, parse_line
 from ..decide.base import Question
 from ..decide.structured import screen_answer
 from ..instant import needs_restatement
@@ -60,7 +60,6 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
-ACT_LINE_LIMIT = 12
 LIVE_REPLY_BYTES = 64 * 1024
 LIVE_CLOSE_S = 2
 
@@ -96,7 +95,7 @@ TOOLS = [
         "draw",
         'Draw on the user\'s screen to show where (circle, arrow, step badge, label, answer card, clear). Never acts. Use @"description" for a place.',
         "lines",
-        _lines("One draw line per item."),
+        _lines(f"One draw line per item, at most {ACT_LINE_LIMIT} per call."),
     ),
     _spec(
         "task",
@@ -162,7 +161,7 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return rms(pcm[:4800], step=4) > threshold
 
 
-QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
+QUEUED_AFTER_DENY = "skipped: an earlier action was denied or unverified, so this one did not run"
 INTERRUPTED = {
     "ok": False,
     "interrupted": True,
@@ -205,7 +204,7 @@ def _trailing_group(text: str) -> str | None:
 def _outcome(status: str) -> str:
     """Read the dispatcher's outcome, ignoring the command and any quoted label."""
     text = (status or "").strip()
-    if text.startswith(("denied:", "error:", "busy:", "held:", "skipped:", "refused:", "not drawn:")):
+    if text.startswith(("denied:", "error:", "busy:", "held:", "skipped:", "refused:", "not drawn:", "unverified:")):
         return text
     return _trailing_group(text) or ""
 
@@ -220,18 +219,10 @@ def act_failed(status: str) -> bool:
 
 
 def _batch(name, lines):
-    """Validate and freeze the entire batch before starting its first action."""
-    if isinstance(lines, str):
-        lines = [line for line in lines.splitlines() if line.strip()]
-    if not lines:
-        return (), "no lines"
-    if not isinstance(lines, (list, tuple)):
-        return (), "Expected command lines. No lines ran."
-    if len(lines) > ACT_LINE_LIMIT:
-        return (), f"{name} accepts at most {ACT_LINE_LIMIT} lines. No lines ran."
-    if not all(isinstance(line, str) and line.strip() and "\n" not in line and "\r" not in line for line in lines):
-        return (), "Expected one command per item. No lines ran."
-    return tuple(line.strip() for line in lines), None
+    try:
+        return command_batch(lines, tool=name), None
+    except ValueError as exc:
+        return (), str(exc)
 
 
 def _check_cancelled():
@@ -631,7 +622,7 @@ class LiveAgent:
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent, turn=None) -> None:
         if turn is not None:
-            if turn is not self._turn_tools:
+            if turn is not self._turn_tools or self.restate:
                 return await self._reply(ev, INTERRUPTED)
             turn.add(asyncio.current_task())
         t0 = self.s.clock.now()
@@ -817,7 +808,11 @@ class LiveAgent:
                     status = out[-1] if out else "no result"
                     done.append(status)
                     if act_failed(status):
-                        if act_denied(status):
+                        if status.startswith("unverified:"):
+                            self.restate = True
+                            self.refs.clear()
+                            self.denials += 1
+                        elif act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}

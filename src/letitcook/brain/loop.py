@@ -86,6 +86,15 @@ RETURN_KEYCODES = frozenset({36, 76})
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
+UNVERIFIED_INPUT = "Check the app. The action may have gone through."
+UNCERTAIN_ERRORS = {
+    "input_unverified",
+    "replacement_unverified",
+    "action_unverified",
+    "open_timeout",
+    "search_press_failed",
+    "no acknowledgement",
+}
 # A keyboard line after a terminal confirmation whose target app could not be
 # brought back to the front (issue #236): refused, nothing typed.
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
@@ -358,6 +367,7 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self.delivery_warning: str | None = None
         self._typed: set[str] = set()
         self._sent = False
         self._pressed_send = False
@@ -1317,7 +1327,8 @@ class Brain:
                 return
             if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
                 break
-        if sending and (not res.error or posted or res.error == "no acknowledgement"):
+        uncertain = res.error in UNCERTAIN_ERRORS and (cmd.verb in MUTATING or cmd.verb in ("move", "release"))
+        if sending and (not res.error or posted or uncertain):
             self._sent = True
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if self._moves_focus(cmd):
@@ -1346,12 +1357,16 @@ class Brain:
             if res.error is None:
                 self._last_mutating_cmd = cmd
                 self.last_input = InputMark(*(res.before_send or before), timing.dispatched_t, res.posted_client_t)
-        status = "ok" if res.error is None else f"error: {res.error}"
-        if self.cfg.dry_run and res.events:
-            status = "ok, simulated"
-        if verdict.action == "confirm":
-            status += ", would ask user" if self.cfg.dry_run else ""
-        self.confirmed.append(f"{cmd.as_written} ({status})")
+        if uncertain:
+            self.delivery_warning = UNVERIFIED_INPUT
+            self.confirmed.append(f"{cmd.verb} (unverified: {UNVERIFIED_INPUT})")
+        else:
+            status = "ok" if res.error is None else f"error: {res.error}"
+            if self.cfg.dry_run and res.events and not res.error:
+                status += ", simulated"
+            if self.cfg.dry_run and verdict.action == "confirm":
+                status += ", would ask user"
+            self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, self.receipt(cmd.args["text"]))
@@ -1370,8 +1385,10 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
-            self.feedback.append(f"{cmd.as_written} failed: {res.error}")
-            self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+            if res.error == "input_focus_changed" and not self.delivery_warning:
+                self.delivery_warning = "I couldn't verify the input field. Check the app before continuing."
+            self.feedback.append(self.delivery_warning or f"{cmd.as_written} failed: {res.error}")
+            self._stop_on_refused(cmd, self.delivery_warning or f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
     async def _denied(self, cmd, timing, frame, verdict) -> None:
