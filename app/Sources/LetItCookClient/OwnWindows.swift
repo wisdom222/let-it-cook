@@ -35,11 +35,17 @@ struct AppWindow: Equatable {
                   owner > 0, pid == nil || pid == owner, row[kCGWindowIsOnscreen] as? Bool ?? !requireVisibleFlag,
                   panels || row[kCGWindowLayer] as? Int == 0, (row[kCGWindowAlpha] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber] as? CGWindowID, id != kCGNullWindowID,
-                  let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),
-                  r.size.width > 0, r.size.height > 0, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
+                  let r = rect(row)
             else { return nil }
             return AppWindow(id: id, pid: owner, frame: r)
         }
+    }
+
+    static func rect(_ row: NSDictionary) -> CGRect? {
+        guard let bounds = row[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds),
+              r.size.width > 0, r.size.height > 0, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite
+        else { return nil }
+        return r
     }
 
     /// Stay inside the pointed window. A panel above it can narrow the patch or block it.

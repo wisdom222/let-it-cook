@@ -43,7 +43,7 @@ extension ClientSession {
         guard brainVerified, config.ownerToken?.isEmpty == false, config.captureEnabled, !config.capture.includeOwnWindows,
               live == nil, liveRequest == nil, onDesktop,
               framesHeld == nil, !busy, !stopped, AXPermission.trusted, !IsSecureEventInputEnabled(),
-              ProcessIdentity.of(owner.pid) == owner else { return false }
+              ProcessIdentity.of(owner.pid) == owner, CredentialWindows.readable(owner.pid) else { return false }
         return config.captureMode == .screen && config.targetApp == nil
             || config.isPrivate && capturer?.bound == owner
     }

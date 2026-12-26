@@ -47,16 +47,51 @@ def _wait(fn, timeout: float = 5.0):
     return box["args"]
 
 
+_PRIVATE_APPS = frozenset(
+    """com.apple.passwords com.apple.securityagent com.apple.keychainaccess
+    com.1password.1password com.agilebits.onepassword7 com.agilebits.onepassword-osx
+    com.bitwarden.desktop org.keepassxc.keepassxc com.dashlane.dashlane com.dashlane.dashlanephonefinal
+    com.lastpass.lastpass me.proton.pass.electron ch.protonmail.pass""".split()
+)
+
+
+_PASSWORDS = ("passwords", "密码", "密碼")
+
+
+def _window_owners():
+    """The CLI has no AppKit run loop. Ask WindowServer before reusing a filter."""
+    import Quartz as q
+
+    rows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
+    if rows is None:
+        raise CaptureError("Cannot check which apps are on screen")
+    return frozenset((w[q.kCGWindowOwnerPID], (w.get(q.kCGWindowName) or "").lower() in _PASSWORDS) for w in rows)
+
+
+def _private_app(app, excluded, owners):
+    bundle = (app.bundleIdentifier() or "").lower()
+    if bundle in excluded or (bundle == "com.apple.systempreferences" and (app.processID(), True) in owners):
+        return True
+    name = "".join(c for c in (app.applicationName() or "").lower() if c.isalnum())
+    return (
+        name in _PASSWORDS
+        or name in ("钥匙串访问", "鑰匙圈存取")
+        or name.startswith(
+            ("1password", "bitwarden", "keepass", "dashlane", "lastpass", "protonpass", "keychainaccess")
+        )
+    )
+
+
 class SCKBackend:
     name = "screencapturekit"
 
     def __init__(self, exclude_bundle_ids: list[str] | None = None, shows_cursor: bool = True):
         import ScreenCaptureKit  # noqa: F401  (import check)
 
-        self.exclude = set(exclude_bundle_ids or [])
+        self.exclude = _PRIVATE_APPS.union(x.lower() for x in exclude_bundle_ids or [])
         self.shows_cursor = shows_cursor
         self._filter = None
-        self._filter_display: int | None = None
+        self._filter_display = self._owners = None
         self._filter_at = 0.0
 
     def _content(self):
@@ -77,17 +112,18 @@ class SCKBackend:
         import ScreenCaptureKit as SCK
 
         now = time.monotonic()
-        if self._filter is not None and self._filter_display == display.display_id and now - self._filter_at < 5.0:
+        owners = _window_owners()
+        if self._filter_display == display.display_id and self._owners == owners and now - self._filter_at < 5.0:
             return self._filter
         content = self._content()
         sc_display = next((d for d in content.displays() if int(d.displayID()) == display.display_id), None)
         if sc_display is None:
             raise CaptureError(f"display {display.display_id} not shareable")
-        apps = [a for a in content.applications() if a.bundleIdentifier() in self.exclude]
+        apps = [a for a in content.applications() if _private_app(a, self.exclude, owners)]
         self._filter = SCK.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
             sc_display, apps, []
         )
-        self._filter_display = display.display_id
+        self._filter_display, self._owners = display.display_id, owners
         self._filter_at = now
         return self._filter
 
@@ -95,21 +131,23 @@ class SCKBackend:
         import ScreenCaptureKit as SCK
 
         require_desktop()
-        filt = self._get_filter(display)
         w, h = fit_size(int(display.width_pt * display.scale), int(display.height_pt * display.scale), max_edge)
         cfg = SCK.SCStreamConfiguration.alloc().init()
         cfg.setWidth_(w)
         cfg.setHeight_(h)
         cfg.setShowsCursor_(self.shows_cursor)
         cfg.setScalesToFit_(True)
-        require_desktop()  # enumerating windows can take seconds
-        image, error = _wait(
-            lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
-        )
-        require_desktop()
-        if image is None:
-            raise CaptureError(f"capture failed: {error}")
-        return _cgimage_to_pil(image)
+        capture = SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_
+        for _ in range(2):
+            filt = self._get_filter(display)
+            require_desktop()  # enumerating windows can take seconds
+            image, error = _wait(lambda hnd, f=filt: capture(f, cfg, hnd))
+            require_desktop()
+            if image is None:
+                raise CaptureError(f"capture failed: {error}")
+            if _window_owners() <= self._owners:
+                return _cgimage_to_pil(image)
+        raise CaptureError("Apps changed during capture")
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):

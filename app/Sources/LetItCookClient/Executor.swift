@@ -946,7 +946,7 @@ public final class Executor {
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         guard let pid = appPID else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        guard expected.pid == pid, node.pid == pid, CredentialWindows.readable(pid) else { return fail("off_target_element") }
         guard let control = ElementReader.Control(node.read), let frame = control.frame else {
             return fail("stale_target", "element gone")
         }

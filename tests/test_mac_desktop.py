@@ -38,6 +38,91 @@ def test_session_must_be_active(monkeypatch, info, active):
             displays.pick_display()
 
 
+def test_window_owner_key_contains_only_pids_and_password_pane_flags(monkeypatch):
+    rows = [{"pid": 5, "title": "Private note"}, {"pid": 7, "title": "密碼"}, {"pid": 7}]
+    q = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGNullWindowID=0,
+        kCGWindowOwnerPID="pid",
+        kCGWindowName="title",
+        CGWindowListCopyWindowInfo=lambda *_: rows,
+    )
+    monkeypatch.setitem(sys.modules, "Quartz", q)
+    assert backends._window_owners() == {(5, False), (7, True), (7, False)}
+    rows = None
+    with pytest.raises(backends.CaptureError):
+        backends._window_owners()
+
+
+def test_screenshot_filter_always_excludes_password_managers(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def app(bundle, name):
+        return SimpleNamespace(bundleIdentifier=lambda: bundle, applicationName=lambda: name)
+
+    sck = MagicMock()
+    monkeypatch.setitem(sys.modules, "ScreenCaptureKit", sck)
+    monkeypatch.setattr(backends, "_window_owners", lambda: frozenset({(4, True)}))
+    capture = backends.SCKBackend(["com.example.Excluded"])
+    private = [
+        app("com.example.Excluded", "User choice"),
+        app("com.apple.Passwords", "Renamed"),
+        app("COM.AGILEBITS.ONEPASSWORD7", "Renamed"),
+        app("com.apple.SecurityAgent", "System"),
+        app("com.bitwarden.desktop", "Other"),
+        app(None, "Proton Pass"),
+        SimpleNamespace(bundleIdentifier=lambda: "com.apple.systempreferences", processID=lambda: 4),
+    ]
+    display = SimpleNamespace(displayID=lambda: 7)
+    capture._content = lambda: SimpleNamespace(
+        displays=lambda: [display], applications=lambda: [*private, app("com.apple.Safari", "Safari")]
+    )
+    capture._get_filter(SimpleNamespace(display_id=7))
+    make = sck.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_
+    make.assert_called_once_with(display, private, [])
+
+
+@pytest.mark.parametrize("churn", [False, True])
+def test_new_owner_during_capture_discards_the_image_and_refreshes_the_filter(monkeypatch, churn):
+    from unittest.mock import MagicMock
+
+    sck = MagicMock()
+    monkeypatch.setitem(sys.modules, "ScreenCaptureKit", sck)
+    monkeypatch.setattr(displays, "desktop_active", lambda: True)
+    owners = {(1, False)}
+    monkeypatch.setattr(backends, "_window_owners", lambda: frozenset(owners))
+    decoded, images = [], []
+
+    def grab(filt, cfg, callback):
+        if len(images) == 1:
+            owners.add((2, False))
+        if churn and len(images) > 1:
+            owners.add((3, False))
+        images.append(len(images))
+        callback(images[-1], None)
+
+    sck.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_.side_effect = grab
+    monkeypatch.setattr(backends, "_cgimage_to_pil", decoded.append)
+    capture = backends.SCKBackend()
+    display = SimpleNamespace(displayID=lambda: 7)
+    vault = SimpleNamespace(bundleIdentifier=lambda: "com.apple.Passwords")
+    capture._content = lambda: SimpleNamespace(
+        displays=lambda: [display], applications=lambda: [vault] if (2, False) in owners else []
+    )
+    screen = DisplayGeometry(7, 0, 0, 16, 16)
+    capture.grab(screen, 16)
+    if churn:
+        with pytest.raises(backends.CaptureError):
+            capture.grab(screen, 16)
+        assert decoded == [0] and len(images) == 3
+    else:
+        capture.grab(screen, 16)
+        capture.grab(screen, 16)
+        assert decoded == [0, 2, 3]
+    make = sck.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_
+    assert [args.args[1] for args in make.call_args_list] == [[], [vault]]
+
+
 @pytest.mark.parametrize("when", ["start", "filter", "image"])
 def test_screen_loss_discards_in_flight_images(monkeypatch, when):
     from unittest.mock import MagicMock

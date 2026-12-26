@@ -62,7 +62,7 @@ public enum AXSearch {
     /// Build either wire rows or actionable entries directly from the same AX read.
     static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, readFieldValues: Bool = true,
                              row: (AXNode, AXElementInfo, ElementReader.Control, CGRect, AXNode?) -> Row) -> (String?, [Row], Bool) {
-        guard let a, let m = mapping else { return (nil, [], false) }
+        guard let a, let m = mapping, !CredentialWindows.hidden(a) else { return (nil, [], false) }
         let pid = a.processIdentifier, root = AXNode.application(pid: pid)
         var out = [Row]()
         let windows = root.allWindows
@@ -173,7 +173,7 @@ public enum AXSearch {
     typealias Focus = (role: String, title: String, context: String)
 
     static func focus(of a: NSRunningApplication?, document: Bool) -> (info: Focus, window: AXNode?)? {
-        guard let a else { return nil }
+        guard let a, !CredentialWindows.hidden(a) else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         let labels = AXNode.labels + [kAXParentAttribute] + (document ? FindBar.visibility : [])
@@ -212,7 +212,7 @@ public enum AXSearch {
     /// rectangles the capture mask keeps), so the brain can check that a
     /// frame shows nothing outside them.
     public static func windowRects(of a: NSRunningApplication?, mapping: Mapping?) -> [[Int]] {
-        guard let a, let m = mapping else { return [] }
+        guard let a, let m = mapping, !CredentialWindows.hidden(a) else { return [] }
         return CaptureSource.maskRects(windows: ScreenCapturer.windowBounds(pid: a.processIdentifier), mapping: m)
     }
 }

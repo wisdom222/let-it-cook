@@ -231,7 +231,8 @@ public struct AXNode: CustomStringConvertible {
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
     public var summary: [String: String] {
-        guard let fields = read(Self.labels + [kAXIdentifierAttribute]), let kind = Self.kind(fields) else { return [:] }
+        guard CredentialWindows.readable(pid), let fields = read(Self.labels + [kAXIdentifierAttribute]),
+              let kind = Self.kind(fields) else { return [:] }
         var d = ["role": kind.role]
         d["title"] = Self.text(fields[kAXTitleAttribute])?.nilIfEmpty
         d["id"] = Self.text(fields[kAXIdentifierAttribute])?.nilIfEmpty

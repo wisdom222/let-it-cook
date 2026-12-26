@@ -823,7 +823,7 @@ final class AppState: ObservableObject {
     static func shareableApps() -> [String] {
         let own = ProcessInfo.processInfo.processIdentifier
         let names = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
+            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own && !CredentialWindows.hidden($0) }
             .compactMap(\.localizedName)
         return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }

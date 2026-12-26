@@ -46,6 +46,10 @@ The app and its bundled service authenticate each other using a session secret a
 
 If macOS cannot answer the system-wide Accessibility focus query, full-screen capture can ask the front app directly. That path requires a verified top window and a focused control owned by the same app. An ambiguous panel or Secure Input without an identified password field pauses capture. Private mode continues to query only its bound app. Custom controls and fields outside the focused app may escape masking.
 
+Let it Cook excludes known password managers from ScreenCaptureKit. The list covers Apple Passwords, Keychain Access, SecurityAgent, 1Password, Bitwarden, KeePass, Dashlane, LastPass and Proton Pass. The Mac app also masks the previous and current window bounds before JPEG encoding, including panels and the recognized Passwords pane in System Settings. Overlapping content can be hidden for an extra frame. If the Mac cannot check the bounds, sharing pauses. Private mode refuses these apps. Control lists, focus descriptions, control summaries and selection previews omit their contents.
+
+The CLI rechecks visible window owners when using a cached filter. A new owner during a screenshot discards that image and allows one fresh capture. Both clients rely on bundle identifiers, names and limited English and Chinese title matching. They can miss unfamiliar apps, browser extensions, other languages or changes entirely between observations. Close sensitive windows before sharing.
+
 Private mode checks the process ID and start time of the shared app. When capture stops or switches instances, the client drops its control table, pending input and old frame references. After a relaunch it waits for a fresh frame before resuming input. A stop cannot retract an operation already handed to macOS.
 
 Changing models, service addresses, input modes or sharing targets withdraws unsent requests from the connection queue. The last typed request can return to an empty command box for review. Replays and practice tasks are discarded.

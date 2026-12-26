@@ -331,7 +331,7 @@ struct SettingsView: View {
                 }
                 Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "The connected service receives the display you are using, including other apps. A task can share this context with the planner and safety checker."
+                     ? "The service receives the current display and can share it with the planner and safety checker. Let it Cook hides known password managers. Close other sensitive windows first."
                      : "Let it Cook shares only the selected app’s windows and limits actions to that app.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {

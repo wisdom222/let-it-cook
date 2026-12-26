@@ -128,6 +128,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let deadline = Date().addingTimeInterval(options.targetWait)
             while !stopped {
                 running = Self.targetProcess(target)
+                if let running, CredentialWindows.hidden(running) {
+                    throw NSError(domain: "Let it Cook", code: 2,
+                                  userInfo: [NSLocalizedDescriptionKey: "Password windows cannot be shared. Choose another app."])
+                }
                 if let pid = running?.processIdentifier { targetApp = Self.capturableApp(pid: pid, in: content) }
                 if targetApp != nil || !(Date() < deadline) { break }
                 try await Task.sleep(nanoseconds: 250_000_000)
@@ -340,11 +344,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
         switch choice {
         case .excludeApp(let except):
-            let own = content.applications.filter { $0.processID == me }
-            let keep = content.windows.filter { except.contains($0.windowID) }
-            return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+            let excluded = content.applications.filter {
+                $0.processID == me || CredentialWindows.protected($0.bundleIdentifier, $0.applicationName)
+            }
+            let keep = content.windows.filter { except.contains($0.windowID) && $0.owningApplication?.processID == me }
+            return SCContentFilter(display: d, excludingApplications: excluded, exceptingWindows: keep)
         case .excludeWindows(let ids):
-            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+            let hidden = content.windows.filter {
+                let app = $0.owningApplication
+                return ids.contains($0.windowID) || CredentialWindows.protected(app?.bundleIdentifier, app?.applicationName)
+            }
+            return SCContentFilter(display: d, excludingWindows: hidden)
         }
     }
 
@@ -412,8 +422,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// shared app's in Private mode, the whole screen's otherwise. A held
     /// verdict sends nothing. Replaceable in tests.
     private var movedAt: Double?
-    lazy var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { [weak self] in
-        SecureFieldMask.shared.verdict($0, afterMove: self?.movedAt)
+    private var credentials = CredentialWindows()
+    lazy var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { [weak self] scope in
+        guard let self else { return .hold(.captureStopped) }
+        return credentials.mask(scope, SecureFieldMask.shared.verdict(scope, afterMove: movedAt))
     }
     /// The last reason frames were held, so the log says it once per change.
     var lastHold: SecureFieldMask.Hold?
@@ -443,7 +455,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let now = clock.now()
             let since = holdSince ?? now
             holdSince = since
-            if why == .noAccess || now - since >= holdReportAfter, holdReported != why {
+            if why == .noAccess || why == .credentials || now - since >= holdReportAfter, holdReported != why {
                 holdReported = why
                 onHold?(why, since)
             }
