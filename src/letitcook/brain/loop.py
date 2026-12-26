@@ -57,6 +57,7 @@ from ..safety.gate import (
     is_focus_key,
     leaves_field_at,
     presses_focus,
+    uses_focus,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -757,7 +758,7 @@ class Brain:
         elif app and v in ("move", "scroll") and "x" in a and self.table:
             if overlaps := self.table.covering(a["x"], a["y"], any_hit=True):
                 hit = overlaps[0][1]
-        elif focus_key or (v == "type" and presses_focus(cmd)):
+        elif uses_focus(cmd):
             targets = self._focused()
         if v == "hold":
             self._planned_held.add(a["key"])
@@ -786,8 +787,11 @@ class Brain:
         if app is not None and not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
         plan = {"targets": targets, "held": held, "app": app}
-        if self.table is None and self.elements and self.elements.expected:
-            plan["stale_point"] = cmd.uses_button
+        if self.elements and self.elements.expected:
+            if self.table is None and cmd.uses_button:
+                plan["unverified"] = "target is unverified because its controls are out of date"
+            elif not targets and v != "el_type" and presses_focus(cmd):
+                plan["unverified"] = "the focused element is unknown"
         return plan
 
     async def _let_go_before_exit(self, why: str, *, keys: bool = False) -> None:

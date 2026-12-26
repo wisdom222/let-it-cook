@@ -216,8 +216,7 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
-    # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: never ask; deny rules still apply. Only the app
+    # Optional prompts for risky actions. Required reviews and denials always apply. Only the app
     # that started this brain can turn it off per session (session.create
     # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True

@@ -17,7 +17,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..instant import TargetChanged
 from ..act.keys import normalize_key
-from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside
+from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
 from ..tasks.routines import Recording
 
 
@@ -107,9 +107,7 @@ class WireGate(SafetyGate):
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
             # risk_check = "off" only applies to dry runs. In background and
-            # drive mode, sends, deletes, purchases, payments and credentials
-            # are always risk-checked, whatever the config file says; they ask
-            # first unless the user turned confirmations off in the app.
+            # drive mode, required local reviews always precede optional scoring.
             mode=cfg.risk_check if not live else "mutating",
             confirmations=getattr(session, "confirmations", True),
             fast_path=cfg.risk_fast_path,
@@ -142,12 +140,18 @@ class WireGate(SafetyGate):
     async def assess(self, cmd, frame=None, *args, **kwargs):
         if frame and cmd.verb != "release" and self.s.frame_hold(frame):
             return Verdict("deny", self.s.held_message())  # never send it to a risk model
-        v = await super().assess(cmd, frame, *args, **kwargs)
         # AX query results can only raise the local floor. Never send extra app text to a model.
-        if self.live_aim and cmd.activation and self.mode != "off" and v.action == "allow":
+        floor = ""
+        if self.live_aim and cmd.activation:
             for p in self.live_aim.points:
-                if reason := self.floor(cmd, p.label if p.via.startswith("grounder:") else "", p.hits(p.x, p.y)):
-                    return Verdict("confirm", reason, v.risk, v.decision_ms, v.backend)
+                under = p.label if p.via.startswith("grounder:") else ""
+                hits = p.hits(p.x, p.y)
+                if reason := required_target(cmd, hits, under):
+                    return Verdict("confirm", reason, required=True)
+                floor = floor or self.floor(cmd, under, hits)
+        v = await super().assess(cmd, frame, *args, **kwargs)
+        if floor and self.mode != "off" and v.action == "allow":
+            return Verdict("confirm", floor, v.risk, v.decision_ms, v.backend)
         return v
 
     async def ask(self, cmd, verdict):
@@ -163,11 +167,12 @@ class WireGate(SafetyGate):
             what += " (held: " + ", ".join(sorted(self.held)) + ")"
         if self.live_aim:
             self.live_aim.reviewed = True
-        return await self.s.confirm(what, self.s.cmd_id)
+        held = self.reported_held()
+        return await self.s.confirm(what, self.s.cmd_id) and self.reported_held() == held
 
-    async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+    async def _apply(self, cmd, v):
         s = self.s
+        held = self.reported_held()
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
@@ -175,7 +180,9 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        if cmd.verb != "release" and self.reported_held() != held:
+            return Verdict("deny", "held keys changed during review")
+        return await super()._apply(cmd, v)
 
 
 class DryRunOnly(ValueError):

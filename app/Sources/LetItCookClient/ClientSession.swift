@@ -16,7 +16,7 @@ public struct SessionConfig {
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
-    /// Ask before sending, deleting, paying or entering credentials. Quit and close still ask.
+    /// Ask before sending or deleting. Required safety reviews still apply.
     public var confirmations = true
     /// How long the confirmation pill waits before answering no. The brain's
     /// countdown is a backstop (it keeps the request open longer); Settings

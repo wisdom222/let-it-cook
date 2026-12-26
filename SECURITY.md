@@ -43,7 +43,7 @@ The Mac checks the server address before connecting. The WebSocket handshake, AP
 
 ## Boundaries
 
-The app and its bundled service authenticate each other using a session secret and one-time challenges. Guide rejects input operations at the client. Dry-run simulates them. Sensitive and risky actions can require confirmation. Controls may be stale, hidden, missing or mislabeled. The app rechecks targets before execution, and a reviewed workflow stops on a mismatch. Avoid entering credentials through the agent. Secure-field masking and text filters cannot identify every private value in an arbitrary app.
+The app and its bundled service authenticate each other using a session secret and one-time challenges. Guide rejects input operations at the client. Dry-run simulates them. The bundled service requires approval for recognized payment, signature and credential actions even when optional confirmations are off. It checks control names, focus and dialogs locally before requesting a risk score. A missed or mislabeled control can still evade detection. The app rechecks targets before execution, and a reviewed workflow stops on a mismatch. Avoid entering credentials through the agent. Secure-field masking and text filters cannot identify every private value in an arbitrary app.
 
 If macOS cannot answer the system-wide Accessibility focus query, full-screen capture can ask the front app directly. That path requires a verified top window and a focused control owned by the same app. An ambiguous panel or Secure Input without an identified password field pauses capture. Private mode continues to query only its bound app. Custom controls and fields outside the focused app may escape masking.
 

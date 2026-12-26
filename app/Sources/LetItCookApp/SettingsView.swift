@@ -192,8 +192,8 @@ struct SettingsView: View {
         Section(header: FormHeader("Safety")) {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Also check the words before a spoken command types a query and presses Search.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Ask before sending, deleting or submitting a spoken search")
+                    Text("The built-in service still asks about recognized payments, signatures and credentials, and before closing or quitting with a shortcut.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {

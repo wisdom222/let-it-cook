@@ -1246,7 +1246,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor in dry-run")
     r.add_argument(
-        "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
+        "--no-confirm", action="store_true", help="skip optional prompts. Sensitive actions still require approval"
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)

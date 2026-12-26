@@ -113,13 +113,14 @@ def test_duplicate_ax_labels_are_checked_once_and_never_hide_a_distinct_name(mon
         el(3, "AXButton", "Search"),
     ],
 )
-def test_anything_else_still_asks_the_decider(element):
+def test_other_controls_still_require_scoring_or_mandatory_review(element):
     for line in ("press #3", 'type #3 "x"'):
         out = element_verdict(element, line)
         if out is None:
             continue
         v, calls = out
-        assert not v.fast and calls == 1, (element, line)
+        assert not v.fast and calls == int(not v.required), (element, line)
+        assert not v.required or v.action == "confirm"
 
 
 # Every name code-keeper's review found taking the fast path, then the same
@@ -258,13 +259,14 @@ SENSITIVE_NAMES = REVIEW_NAMES + SECOND_REVIEW_NAMES + [n for names in LANGUAGE_
 
 
 @pytest.mark.parametrize("name", SENSITIVE_NAMES)
-def test_sensitive_names_in_every_language_take_the_normal_path(name):
+def test_sensitive_names_in_every_language_require_scoring_or_mandatory_review(name):
     assert not fast_name_ok(name)
     for key in ("title", "placeholder", "help", "id"):
         field = el(3, "AXTextField", "Notes" if key != "title" else name, **({key: name} if key != "title" else {}))
         for line in ("press #3", 'type #3 "x"'):
             v, calls = element_verdict(field, line)
-            assert not v.fast and calls == 1, (name, key, line)
+            assert not v.fast and calls == int(not v.required), (name, key, line)
+            assert not v.required or v.action == "confirm"
 
 
 @pytest.mark.parametrize(

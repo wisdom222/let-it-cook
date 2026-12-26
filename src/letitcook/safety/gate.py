@@ -38,9 +38,8 @@ word, a credential, payment, identity or recovery stem in any language of
 the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
-`confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts,
-which still ask; deny rules still apply.
+Disabling ordinary confirmations keeps hard denials, quit and close
+shortcuts and required local reviews in force.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
@@ -72,6 +71,7 @@ from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
 from ..elements import SINGLE_LINE_ROLES, TEXT_ROLES
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
+from .review import SIGNATURE, sensitive_name
 from .terminal import read_answer
 
 # Running a script straight from the network, however it is spelled:
@@ -493,6 +493,16 @@ def _tab_then_press(text: str) -> bool:
     return (i := leaves_field_at(text)) >= 0 and bool(_PRESS.search(text, i + 1))
 
 
+def uses_focus(cmd: Command) -> bool:
+    """Include plain typing, individual characters and paste, even without Return."""
+    if cmd.verb == "type" or is_focus_key(cmd):
+        return True
+    if cmd.verb == "press":
+        keys = cmd.args["keys"]
+        return "v" in keys or len(keys) == 1 and len(keys[0]) == 1
+    return cmd.verb == "hold" and len(cmd.args["key"]) == 1
+
+
 # The line typed since the last Return. A command typed in pieces (`type
 # "let-it-cook run "`, `type "--live --yes-live"`, `press return`) passes each
 # piece's check, so the Return that runs it checks the whole line again against
@@ -674,6 +684,28 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    required: bool = False  # independent of optional model-based confirmations
+
+
+def required_target(cmd: Command, targets: Sequence[dict], under: str = "") -> str:
+    """Local AX evidence only. A model score cannot approve these actions."""
+    if not (cmd.uses_button or cmd.verb in ("el_press", "el_type") or uses_focus(cmd)):
+        return ""
+    if under:
+        name = re.fullmatch(r'(?:button|link|menuitem) "([^"]+)"', under, re.I)
+        if sensitive_name(name[1] if name else under):
+            return f"target is {under}"
+    for el in targets:
+        secure = "secure" in f"{el.get('role')} {el.get('subrole')}".lower()
+        field = secure or el.get("role") in TEXT_INPUT_ROLES
+        if field and cmd.verb in ("click", "double", "el_press"):
+            continue  # focusing a field alone never fills it
+        if secure or any(sensitive_name(n, field) for n in element_names(el)):
+            return f"target is {element_describe(el)}"
+        dialog = element_dialog(el)
+        if dialog and not BACKS_OUT.fullmatch(element_name(el)) and sensitive_name(dialog):
+            return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
+    return ""
 
 
 def normalized_score(a: Answer | None, levels: int) -> float | None:
@@ -975,7 +1007,7 @@ class SafetyGate:
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
-        stale_point: bool = False,
+        unverified: str = "",
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -991,12 +1023,29 @@ class SafetyGate:
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
         lets Return in a text area run without asking."""
-        if rule := self.rule_check(cmd, held):
+        rule = self.rule_check(cmd, held)
+        if rule and rule.action == "deny":
+            return rule
+        els = self._elements(cmd, targets)
+        reason = required_target(cmd, els, under) or unverified
+        if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] == "mouse"):
+            if SIGNATURE.search(context.partition("\nRecent:")[0]):
+                reason = "target is a possible signature area"
+        if not reason and cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            if not plain_line(text) and els and all(editor_text_area(el, app) for el in els):
+                # Tab and line breaks indent or start a new line in a known document.
+                text = _BREAK.sub(" ", text.replace("\t", " "))
+            if 0 <= leaves_field_at(text) < len(text) - 1:
+                reason = "the focused element is unknown"
+            elif (m := _BREAK.search(text)) and m.end() < len(text):
+                reason = "multiline text presses Return and can change fields"
+        if reason:
+            return Verdict("confirm", reason, required=True)
+        if rule:
             return rule
         if not self.needs_risk_check(cmd, held):
             return Verdict("allow")
-        if stale_point:
-            return Verdict("confirm", "target is unverified because its controls are out of date")
         if allow_fast and (why := self.fast_allow(cmd, held)):
             return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
 
@@ -1032,8 +1081,7 @@ class SafetyGate:
         # assessed before earlier holds ran is checked again against the keys
         # held now, so `hold cmd` then `press delete` asks like `press
         # cmd+delete` even when both were assessed at once (public #332).
-        # Holding a key does not ask by itself. With confirmations off,
-        # nothing asks; deny rules still hold.
+        # A local required check cannot be switched off.
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
@@ -1048,7 +1096,7 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        if v.action == "confirm" and not self.confirmations:
+        if v.action == "confirm" and not self.confirmations and not v.required:
             closes = self.shortcut(cmd, close_only=True)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
@@ -1093,7 +1141,9 @@ class SafetyGate:
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
-        v = self.ordered_verdict(cmd, v)
+        return await self._apply(cmd, self.ordered_verdict(cmd, v))
+
+    async def _apply(self, cmd: Command, v: Verdict) -> Verdict:
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:

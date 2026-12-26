@@ -236,16 +236,24 @@ def parse_controls(els, w: int, h: int, *, numbered=False) -> dict[int, dict]:
         if role is None or None in box:
             raise ValueError("invalid element")
         x, y, ew, eh = box
+        secure = "secure" in f"{role} {e.get('subrole')}".lower()
         if not numbered and (
             type(e.get("enabled", True)) is not bool
             or type(e.get("inexact", False)) is not bool
-            or "secure" in role.lower()
+            or secure
             or not (0 <= x < x + ew <= w and 0 <= y < y + eh <= h)
         ):
             raise ValueError("incomplete Live controls")
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
+        if secure:
+            # Keep the protected hit region, never its value or other app text.
+            el["role"] = "AXSecureTextField"
+            if e.get("enabled") is False:
+                el["enabled"] = False
+            out[n] = el
+            continue
         # Clean text still informs safety checks, but cannot prove an exact match.
         if e.get("inexact") or e["role"] != el["role"]:
             el["inexact"] = True
