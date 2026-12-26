@@ -19,6 +19,28 @@ import Testing
         FileManager.default.temporaryDirectory.appendingPathComponent("letitcook-test-\(name)-\(UUID().uuidString).log")
     }
 
+    @Test(arguments: ["split", "short", "extra", "wrong", "long"])
+    func readinessNeedsOneCompleteLine(_ kind: String) throws {
+        let b = BrainProcess(), tool = scratchLog("readiness")
+        b.logURL = scratchLog("ready")
+        defer {
+            b.stop()
+            try? FileManager.default.removeItem(at: tool)
+            try? FileManager.default.removeItem(at: b.logURL)
+        }
+        let reply = ["split": "printf rea; /bin/sleep 0.03; echo 'dy 54321'",
+                     "short": "printf 'ready 54'; exec 1>&-", "wrong": "echo 'ready 12345'",
+                     "extra": "printf 'ready 54321\\nextra\\n'", "long": "echo 'ready 054321'"]
+        try ("#!/bin/sh\n" + reply[kind]! + "\nexec /bin/sleep 4\n").write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        b.install = BrainLaunch.Install(python: tool.path, root: nil)
+        b.startTimeout = 2
+        b.baseEnvironment = [:]
+        let started = b.start(host: "127.0.0.1", port: 54321, providerSpec: "fake:demo", keys: [:])
+        #expect((started == .started) == (kind == "split"))
+        #expect(b.running == (kind == "split"))
+    }
+
     func freePort(host: String = "127.0.0.1") -> Int {
         for _ in 0..<20 {
             let p = Int.random(in: 20000...40000)

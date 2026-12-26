@@ -13,7 +13,7 @@ final class SpeechModels: ObservableObject {
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
-    private var process: Process?
+    private var process: ToolOutput?
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -29,12 +29,15 @@ final class SpeechModels: ObservableObject {
     var working: String? { flow.working ?? removing }
 
     func refresh() {
-        needsRuntime = false
-        run(["status"]) { [weak self] line in
-            if line == "unavailable" { self?.available = false }
-            if line == "needs-runtime" { self?.needsRuntime = true }
-            if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
-        } end: { _ in }
+        var snapshot = SpeechInstall(), runtime = false
+        run(["status"]) { line in
+            if line == "needs-runtime" { runtime = true }
+            snapshot.status(line: line)
+        } end: { [weak self] ok in
+            self?.needsRuntime = ok && runtime
+            self?.available = ok && !snapshot.states.isEmpty
+            if ok { self?.flow = snapshot }
+        }
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
@@ -43,8 +46,8 @@ final class SpeechModels: ObservableObject {
         removalErrors[id] = nil
         run(["install", id]) { [weak self] line in
             self?.flow.install(line: line)
-        } end: { [weak self] _ in
-            if self?.flow.ended() == id { done() }
+        } end: { [weak self] ok in
+            if self?.flow.ended(succeeded: ok) == id { done() }
         }
     }
 
@@ -66,7 +69,7 @@ final class SpeechModels: ObservableObject {
     }
 
     func cancel() {
-        process?.terminate()
+        process?.cancel()
         process = nil
         removing = nil
         flow.cancel()
@@ -80,34 +83,16 @@ final class SpeechModels: ObservableObject {
             available = false
             return end(false)
         }
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: cmd.executable)
-        p.arguments = cmd.arguments
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
+        let p = ToolOutput(cmd.executable, cmd.arguments)
         process = p
         func onMain(_ f: @escaping () -> Void) {
             DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
         }
         DispatchQueue.global().async {
-            var ok = false
-            if (try? p.run()) != nil {
-                var buffer = Data()
-                while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
-                    buffer.append(d)
-                    while let nl = buffer.firstIndex(of: 10) {
-                        let text = String(decoding: buffer[..<nl], as: UTF8.self)
-                        buffer.removeSubrange(...nl)
-                        onMain { line(text) }
-                    }
-                }
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            }
+            let result = p.run(linesOnStdout: true) { text in onMain { line(text) } }
             onMain {
                 self.process = nil
-                end(ok)
+                end(result?.status == 0)
             }
         }
     }

@@ -164,4 +164,52 @@ import Testing
         let r = UpdateCheck.Runner(executable: "/bin/sleep", prefix: [], environment: [:])
         #expect(r.run(["5"], timeout: 0.3) == nil)
     }
+
+    @Test func aChildIgnoringTerminationCannotHoldTheUpdateOpen() {
+        let r = UpdateCheck.Runner(executable: "/bin/sh", prefix: ["-c"], environment: [:])
+        let start = ContinuousClock.now
+        #expect(r.run(["trap '' TERM; exec /bin/sleep 2"], timeout: 0.2) == nil)
+        #expect(start.duration(to: .now) < .seconds(1.6))
+    }
+
+    @Test func aFailedCommandCannotReportASuccessfulUpdate() {
+        let script = #"printf '{"status":"up_to_date"}\n'; exit 1"#
+        let r = UpdateCheck.Runner(executable: "/bin/sh", prefix: ["-c", script], environment: [:])
+        guard case .failed = r.check(current: "0.2.0") else { Issue.record("Failed command accepted"); return }
+    }
+
+    @Test func aNonzeroExitCanStillExplainAnUpdateFailure() {
+        let script = #"echo '{"status":"error","error":"Not enough space"}'; exit 1"#
+        let r = UpdateCheck.Runner(executable: "/bin/sh", prefix: ["-c", script], environment: [:])
+        #expect(r.check(current: "0.2.0") == .failed("Not enough space", releases: nil))
+    }
+
+    @Test func progressAndOutputDrainTogetherThroughAnUnterminatedLastLine() {
+        let script = #"""
+        i=0
+        while [ "$i" -lt 1200 ]; do
+            printf 'abcdefghijklmnopqrstuvwx\n'
+            printf '{"progress":%d,"total":1200}\n' "$i" >&2
+            i=$((i+1))
+        done
+        printf '{"progress":1200,"total":1200}' >&2
+        """#
+        let r = UpdateCheck.Runner(executable: "/bin/sh", prefix: ["-c", script], environment: [:])
+        var seen = [Int64]()
+        let out = r.run([], timeout: 5) { n, _ in seen.append(n) }
+        #expect(out == Data(String(repeating: "abcdefghijklmnopqrstuvwx\n", count: 1200).utf8))
+        #expect(seen == Array(0...Int64(1200)))
+    }
+
+    @Test func cancelledToolsCannotProduceAResultEvenIfTheyIgnoreTermination() {
+        let p = ToolOutput("/bin/sh", ["-c", "trap '' TERM; echo progress; exec /bin/sleep 2"])
+        let before = ContinuousClock.now
+        let result = p.run(timeout: 4, linesOnStdout: true) { _ in p.cancel() }
+        #expect(result == nil && before.duration(to: .now) < .seconds(1.6))
+    }
+
+    @Test func aLargeToolResponseIsRefused() {
+        let p = ToolOutput("/usr/bin/head", ["-c", "1048577", "/dev/zero"])
+        #expect(p.run(timeout: 4) == nil)
+    }
 }

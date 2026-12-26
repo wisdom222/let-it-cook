@@ -27,6 +27,7 @@ public struct SpeechInstall: Equatable, Sendable {
     public private(set) var states: [String: SpeechModelState] = [:]
     /// The model being downloaded, nil when idle.
     public private(set) var working: String?
+    private var receivedReady = false
 
     public init() {}
 
@@ -48,6 +49,7 @@ public struct SpeechInstall: Equatable, Sendable {
     public mutating func begin(_ id: String) -> Bool {
         guard working == nil, LocalSpeechModel.named(id) != nil, states[id] != .ready else { return false }
         working = id
+        receivedReady = false
         states[id] = .downloading(0)
         return true
     }
@@ -55,22 +57,22 @@ public struct SpeechInstall: Equatable, Sendable {
     /// One line of `speech-model install` output for the model being downloaded.
     public mutating func install(line: String) {
         guard let id = working, let s = SpeechModelState(line: line) else { return }
+        if case .failed = states[id] { return }
+        receivedReady = s == .ready
+        if receivedReady { return }
         if case .downloading(let p) = s, case .downloading(let before)? = states[id], p < before { return }
         states[id] = s
     }
 
     /// The install tool ended. Returns the model to use when it is ready.
     @discardableResult
-    public mutating func ended() -> String? {
+    public mutating func ended(succeeded: Bool = true) -> String? {
         guard let id = working else { return nil }
         working = nil
-        switch states[id] {
-        case .ready?: return id
-        case .failed?: return nil
-        default:
-            states[id] = .failed("The download stopped. Try again.")
-            return nil
-        }
+        if case .failed = states[id] { return nil }
+        let ok = succeeded && receivedReady
+        states[id] = ok ? .ready : .failed("The download stopped. Try again.")
+        return ok ? id : nil
     }
 
     /// The user cancelled: the partial download is dropped (the brain keeps

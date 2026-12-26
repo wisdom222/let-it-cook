@@ -180,10 +180,12 @@ public final class BrainProcess {
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
-        let handle = ready.fileHandleForReading
-        var event = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        if poll(&event, 1, Int32(clamping: Int(startTimeout * 1000))) > 0,
-           let message = String(data: handle.availableData, encoding: .utf8),
+        var reply = Data()
+        _ = ToolOutput.read([ready.fileHandleForReading], until: .now() + startTimeout) { _, chunk in
+            reply.append(chunk)
+            return reply.count < 12 && !reply.contains(10)
+        }
+        if let message = String(data: reply, encoding: .utf8),
            let bound = Int(message.dropFirst(6).dropLast()), message == "ready \(bound)\n",
            (1...65535).contains(bound), (port == 0 || port == bound), p.isRunning {
             tokenLock.withLock { owner = (token, host, bound, requested ?? port, p) }

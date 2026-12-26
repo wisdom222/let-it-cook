@@ -135,16 +135,7 @@ public enum UpdateInstall {
                 .filter { $0.hasPrefix("/dev/disk") }.min { $0.count < $1.count }
         }
         static func run(_ args: [String]) -> (Int32, Data) {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-            p.arguments = args
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
-            do { try p.run() } catch { return (-1, Data()) }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return (p.terminationStatus, data)
+            ToolOutput("/usr/bin/hdiutil", args).run(timeout: 300) ?? (-1, Data())
         }
     }
 

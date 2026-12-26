@@ -60,6 +60,20 @@ import Testing
         #expect(m.state("whisper:small") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
     }
 
+    @Test func aSplitUnicodeErrorIsKeptIntact() async throws {
+        let m = try models(#"printf 'error \347'; sleep 0.03; printf '\243\201盘空间不足\n'; exit 1"#)
+        m.install("whisper:small") { Issue.record("A failed model was selected") }
+        await wait(m) { m.working == nil }
+        #expect(m.state("whisper:small") == .failed("磁盘空间不足"))
+    }
+
+    @Test func failedStatusCannotReportReady() async throws {
+        let m = try models("echo 'whisper:small ready'; exit 1")
+        m.refresh()
+        await wait(m) { !m.available || m.state("whisper:small") == .ready }
+        #expect(!m.available && m.state("whisper:small") != .ready)
+    }
+
     @Test func cancelStopsTheToolAndTheModelIsMissing() async throws {
         let m = try models(#"echo "progress 0.1"; exec sleep 30"#)
         var picked = false
@@ -71,6 +85,27 @@ import Testing
         try? await Task.sleep(nanoseconds: 200_000_000)
         #expect(!picked)
         #expect(m.state("whisper:turbo") == .missing)
+    }
+
+    @Test(arguments: ["echo ready; exit 1", "echo 'error Disk full'; echo ready", "printf ready"])
+    func aFailedOrIncompleteDownloadCannotSelectAModel(_ script: String) async throws {
+        let m = try models(script)
+        var picked = false
+        m.install("whisper:small") { picked = true }
+        await wait(m) { m.working == nil }
+        #expect(!picked && m.state("whisper:small") != .ready)
+    }
+
+    @Test func progressArrivesWhileTheToolIsRunningAndReadyWaitsForExit() async throws {
+        let m = try models("printf pro; sleep 0.03; echo 'gress 0.5'; sleep 0.3; echo ready; sleep 0.3; exit 1")
+        var picked = false
+        m.install("whisper:small") { picked = true }
+        await wait(m) { m.state("whisper:small") == .downloading(0.5) || m.working == nil }
+        #expect(m.working != nil && !picked)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(m.state("whisper:small") != .ready)
+        await wait(m) { m.working == nil }
+        #expect(!picked)
     }
 }
 

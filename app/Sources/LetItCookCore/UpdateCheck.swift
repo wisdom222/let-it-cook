@@ -87,11 +87,13 @@ public enum UpdateCheck {
     /// Parse the one JSON object `update check|download --json` prints. Any
     /// surprise is a plain failure, and an offer that is not strictly newer
     /// than `current` is refused here too.
+    private static func reply(_ data: Data) -> Raw? {
+        guard let line = data.split(separator: 10).last(where: { $0.first == 123 }) else { return nil }
+        return try? JSONDecoder().decode(Raw.self, from: line)
+    }
+
     public static func parse(_ data: Data, current: String) -> Outcome {
-        let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("{") }
-        guard let line, let raw = try? JSONDecoder().decode(Raw.self, from: Data(line.utf8)) else {
-            return .failed(unreadable, releases: nil)
-        }
+        guard let raw = reply(data) else { return .failed(unreadable, releases: nil) }
         let releases = raw.releases_url.flatMap(URL.init(string:))
         switch raw.status {
         case "up_to_date": return .upToDate(raw.message ?? "Let it Cook is up to date.")
@@ -208,48 +210,13 @@ public enum UpdateCheck {
 
         public func run(_ arguments: [String], timeout: TimeInterval,
                         progress: @escaping (Int64, Int64) -> Void = { _, _ in }) -> Data? {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: executable)
-            p.arguments = prefix + arguments
             var env = environment
             env["PYTHONUNBUFFERED"] = "1"
-            p.environment = env
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
-            p.standardInput = FileHandle.nullDevice
-            var collected = Data()
-            let lock = NSLock()
-            out.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                lock.lock(); collected.append(d); lock.unlock()
+            let result = ToolOutput(executable, prefix + arguments, environment: env).run(timeout: timeout) {
+                if let pr = UpdateCheck.progress($0) { progress(pr.done, pr.total) }
             }
-            var pending = ""
-            func lines(_ d: Data, flush: Bool) {
-                lock.lock()
-                pending += String(decoding: d, as: UTF8.self)
-                if flush { pending += "\n" }
-                var found: [(Int64, Int64)] = []
-                while let nl = pending.firstIndex(of: "\n") {
-                    let line = String(pending[..<nl])
-                    pending = String(pending[pending.index(after: nl)...])
-                    if let pr = UpdateCheck.progress(line) { found.append((pr.done, pr.total)) }
-                }
-                lock.unlock()
-                for (d, t) in found { progress(d, t) }
-            }
-            err.fileHandleForReading.readabilityHandler = { h in lines(h.availableData, flush: false) }
-            do { try p.run() } catch { return nil }
-            let deadline = Date().addingTimeInterval(timeout)
-            while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { p.terminate(); p.waitUntilExit(); return nil }
-            p.waitUntilExit()
-            out.fileHandleForReading.readabilityHandler = nil
-            err.fileHandleForReading.readabilityHandler = nil
-            let rest = out.fileHandleForReading.readDataToEndOfFile()
-            lines(err.fileHandleForReading.readDataToEndOfFile(), flush: true)
-            lock.lock(); defer { lock.unlock() }
-            return collected + rest
+            guard let result, result.status == 0 || UpdateCheck.reply(result.data)?.status == "error" else { return nil }
+            return result.data
         }
 
         public func check(current: String, timeout: TimeInterval = 60) -> Outcome {
