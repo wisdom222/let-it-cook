@@ -58,5 +58,25 @@
     "voices": ["Sandy:zh_CN", "Reed:zh_TW"],
     "rates": [179, 222],
     "like": "phrases-zh"
-  }
+  },
+  "wait-en": {
+    "voices": ["Daniel", "Samantha"],
+    "rates": [155, 215],
+    "requests": ["Wait, stop", "Wait, please stop", "Hold on, cancel that", "Hang on, stop now", "Wait a second, stop", "Please wait, cancel this task"],
+    "distractors": [
+      "Wait, do not stop", "Wait, stop the timer", "Wait, type stop", "Click stop", "Please don’t stop", "Hold on, stop recording",
+      "Wait a second", "Wait for the stop", "Hang on, click cancel", "Wait, cancel my meeting", "Search for stop now", "Wait, start"
+    ]
+  },
+  "wait-zh": {
+    "voices": ["Tingting", "Meijia"],
+    "rates": [155, 215],
+    "requests": ["等等，停止", "等一下，停止操作", "等一等，请停止", "等等，取消当前任务", "等一下，马上停止", "等等，请停下"],
+    "distractors": [
+      "等一下，不要停止", "等等，停止计时器", "等等，输入停止", "点击停止", "请不要停止", "等等，停止录音",
+      "等一下", "不要取消", "等一等，点击取消", "等等，取消会议", "搜索停止", "等一下，停一下音乐"
+    ]
+  },
+  "wait-transfer-en": {"voices": ["Karen", "Rishi", "Tessa", "Moira"], "rates": [163, 228], "like": "wait-en"},
+  "wait-transfer-zh": {"voices": ["Sandy:zh_TW", "Reed:zh_CN", "Flo:zh_CN"], "rates": [163, 228], "like": "wait-zh"}
 }

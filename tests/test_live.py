@@ -2599,6 +2599,35 @@ def test_gemini_assembles_the_full_utterance_before_classifying_a_stop():
     assert asyncio.run(run()) == ["停止", "stop", "don't stop", "请停止"]
 
 
+@pytest.mark.parametrize(
+    ("first", "last", "stop"),
+    [("Wait, ", "stop", True), ("等等，停", "止", True), ("don't ", "stop", False), ("输入", "停止", False)],
+)
+def test_gemini_stop_uses_the_final_sentence_across_a_reply_boundary(first, last, stop):
+    async def run():
+        b = GeminiLiveBackend(api_key="k")
+        b.session = StubGeminiSession(
+            [
+                {"serverContent": {"inputTranscription": {"text": first}}},
+                {"serverContent": {"turnComplete": True}},
+                {"serverContent": {"inputTranscription": {"text": last}}},
+                {"serverContent": {"inputTranscription": {"finished": True}}},
+            ]
+        )
+        s, _ = local_session()
+        s.stop, s.emit = AsyncMock(), AsyncMock()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        async for event in b.events():
+            if event.kind == "transcript_in" and not event.final:
+                s.stop.assert_not_awaited()
+            await agent._on_event(event)
+        assert s.stop.await_count == int(stop)
+        assert s.emit.await_args.kwargs == dict(role="user", text=first + last, final=True)
+        await s.close()
+
+    asyncio.run(run())
+
+
 def test_gemini_events_respects_interaction_status_and_tool_cancel():
     b = GeminiLiveBackend(api_key="k")
     b.session = StubGeminiSession(

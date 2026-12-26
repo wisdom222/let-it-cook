@@ -375,6 +375,17 @@ class SenseVoice:
     def recognize(self, wave, *, sample_rate, language="auto"):
         import numpy as np
 
+        # decode adds its own context. Drop only digital silence at the edges
+        # before splitting, so a silent chunk can't veto the entire request.
+        if not len(wave):
+            return ""
+        if not wave[0] or not wave[-1]:
+            signal = wave != 0
+            first = int(signal.argmax())
+            if not signal[first]:
+                return ""
+            wave = wave[first : len(wave) - int(signal[::-1].argmax())]
+
         # Bound attention and output buffers on long dictation. Cut at a quiet
         # 20 ms interval near each boundary, keeping every sample exactly once.
         parts = []

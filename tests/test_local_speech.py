@@ -220,6 +220,27 @@ def test_sensevoice_discards_events_and_keeps_words_separated_by_ctc_blanks():
     assert local_speech._speech_text([0, 0], vocab) == ""
 
 
+def test_sensevoice_trims_only_digital_silence_before_splitting():
+    np = pytest.importorskip("numpy")
+    model = object.__new__(local_speech.SenseVoice)
+    model.meta = {"lang_auto": "auto"}
+    chunks = []
+    model.decode = lambda samples, lang: chunks.append(samples) or "heard"
+    rate = local_speech.RATE
+    wave = np.zeros(32 * rate, dtype=np.float32)
+    assert model.recognize(wave[:0], sample_rate=rate) == "" and not chunks
+    assert model.recognize(wave, sample_rate=rate) == "" and not chunks
+    wave[rate], wave[rate * 3], wave[rate * 4] = 1 / 65536, 0.5, -1 / 65536
+    assert model.recognize(wave, sample_rate=rate) == "heard"
+    assert len(chunks) == 1
+    np.testing.assert_array_equal(chunks[0], wave[rate : rate * 4 + 1])
+    # Already trimmed edges must survive a long dictation split too.
+    wave[0], wave[-1] = -1 / 65536, 1 / 65536
+    chunks.clear()
+    assert model.recognize(wave, sample_rate=rate) == "heard heard"
+    np.testing.assert_array_equal(np.concatenate(chunks), wave)
+
+
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("LET_IT_COOK_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"

@@ -11,6 +11,7 @@ import subprocess
 import time
 import unicodedata
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 from letitcook import instant
@@ -57,7 +58,8 @@ VOICES = {"zh": ["Tingting", "Meijia"], "en": ["Samantha", "Daniel"]}
 def direct(text, table):
     """Compare proposed intents only. Never connect to an app or execute a command."""
     intent = instant.match(text, app="Safari") or instant.named(text, table) or instant.label_request(text)
-    return (intent.kind, intent.text.casefold()) if intent and intent.kind == "open" else intent
+    # Match named_controls' comparison while retaining the resolved IDs, literal text and every app.
+    return replace(intent, control_label=intent.control_label.casefold()) if intent and intent.control_label else intent
 
 
 def synthesize(voice, rate, text):

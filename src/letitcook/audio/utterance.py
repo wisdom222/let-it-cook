@@ -85,7 +85,12 @@ _CHINESE = (
     r"(?:停(?:止操作|下|一停)?|[别別][动動]|(?:停止|取消)(?:当前任务|當前任務)?)"
 )
 _POLITE = r"hey|ok|okay|please|let it cook|letitcook|s'il te plait|por favor|bitte|من فضلك"
-_STOP = re.compile(rf"(?:(?:{_POLITE}) )*+(?P<stop>{_LITERAL}|{_CHINESE})(?: (?P=stop)){{0,2}}(?: (?:{_POLITE}))*+")
+# Match the whole instruction, never just the final "stop" in "don't stop".
+# “等一下取消” can mean cancel later. Accept “等一下取消当前任务” and standalone “取消”.
+_STOP = re.compile(
+    rf"(?:(?:{_POLITE}|wait(?: a (?:second|moment))?|hold on|hang on) )*+(?:等(?:等|一下|一等) ?(?!取消(?: |$)))?"
+    rf"(?P<stop>{_LITERAL}|{_CHINESE})(?: (?P=stop)){{0,2}}(?: (?:{_POLITE}))*+"
+)
 _HAN_GAP = re.compile(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])")
 
 
