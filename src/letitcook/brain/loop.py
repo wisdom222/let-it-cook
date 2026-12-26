@@ -58,6 +58,8 @@ from ..safety.gate import (
     is_focus_key,
     leaves_field_at,
     presses_focus,
+    presses_return,
+    search_or_address_field,
     uses_focus,
 )
 from ..safety.acting import acting
@@ -356,6 +358,8 @@ class Brain:
         self.user_idle = user_idle
         self.confirmed: list[str] = []
         self._typed: set[str] = set()
+        self._sent = False
+        self._pressed_send = False
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.public_hints: list[str] = []
@@ -801,6 +805,12 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
+        if (
+            self._focus
+            and (presses_return(cmd) or v in ("type", "el_type") and has_line_break(a["text"]))
+            and search_or_address_field(self._focus)
+        ):
+            self._focus = None  # selecting a result may leave the next Return in a chat
         if app is not None and not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
         plan = {"targets": targets, "held": held, "app": app}
@@ -1237,6 +1247,7 @@ class Brain:
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         held = set(self.gate.held)
         line = self.gate.typed_line, self.gate.typed_overflow
+        sending = False
         if mouse and cmd.verb == "hold" and cmd.activation is None:
             # A refused release must be able to move back to the press point.
             assessment.cancel()
@@ -1245,7 +1256,16 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            checked = await assessment
+            # Review the mouse-down first. Releasing it in place completes the same gesture.
+            same = cmd.verb == "release" and self._pressed_send and cmd.activation == self._held_at
+            if plan and not same and checked.action != "deny":
+                sending = self.gate.possible_send(cmd, plan, self.task, self.notes_app() or self._opened or "")
+                multiple = self._sent or cmd.verb == "double" or cmd.args.get("count", 1) > 1
+                if sending and multiple and (not checked.required or checked.reason == plan.get("unverified")):
+                    review = "Send again? " if self._sent else "This could send more than once. "
+                    checked = replace(checked, action="confirm", review=review, required=True, fast=False)
+            verdict = await self._finalize(cmd, checked)
 
         self._send_to = None
         for retry in (False, True):
@@ -1268,6 +1288,8 @@ class Brain:
                 timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             if verdict.action == "deny" and not self._stopping():
                 await self._denied(cmd, timing, frame, verdict)
+                if verdict.review:
+                    self.killswitch.trigger("stopped before sending again")
                 return
 
             error = await self._refocus(cmd)
@@ -1294,6 +1316,8 @@ class Brain:
                 return
             if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
                 break
+        if sending and (not res.error or posted or res.error == "no acknowledgement"):
+            self._sent = True
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if self._moves_focus(cmd):
             self._note_focus_moved()
@@ -1303,8 +1327,10 @@ class Brain:
                 self.draw_budget.applied(cmd)
         if mouse and res.error is None:
             self._held_at = cmd.activation if cmd.verb == "hold" else None
+            self._pressed_send = cmd.verb == "hold" and sending
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
+            self._pressed_send = False
         if cmd.verb in MUTATING and (res.error is None or posted):
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its

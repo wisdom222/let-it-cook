@@ -155,8 +155,14 @@ def test_return_after_any_key_press_asks_with_an_old_report(monkeypatch, key):
 
 
 def test_a_lone_modifier_does_not_move_focus(monkeypatch):
-    ran, asked = run(monkeypatch, [SEARCH], ['hold shift\nrelease shift\npress return\ndone "x"\n'], focus=FIELD)
-    assert asked == [] and "press return" in ran
+    ran, asked = run(
+        monkeypatch,
+        [SEARCH],
+        ['hold shift\nrelease shift\npress return\ndone "x"\n'],
+        focus=FIELD,
+        until_ran="press return",
+    )
+    assert not asked and ran == ["hold shift", "release shift", "press return"]
 
 
 # ------------------------------------------------ F4: typed text with unknown focus

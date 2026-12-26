@@ -95,7 +95,8 @@ def test_a_report_naming_a_command_never_sent_is_ignored(monkeypatch):
 def test_a_report_naming_no_command_yet_counts(monkeypatch):
     lag(monkeypatch)
     ran, asked = run(monkeypatch, [SEARCH], ['press return\ndone "x"\n'], focus=FIELD)
-    assert asked == [] and "press return" in ran
+    # The planner retries. The initial report proved the first search, never a second Return.
+    assert ran.count("press return") == 1 and asked == [f"press return {UNKNOWN}"]
 
 
 # ------------------------------------------------ Rust text fields

@@ -163,6 +163,7 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        what = verdict.review + what
         review = {}
         if target == "securetextfield" and not cmd.uses_button:
             # The Mac compares the exact line locally. Never show or announce it.

@@ -562,6 +562,15 @@ CHECK_VERBS = {"click", "double", "drag", "type", "el_press", "el_type", "open"}
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
+_SEND = re.compile(
+    r"(?i)\b(?:re)?send(?:button|message)?\b|\b(?:post|publish|paperplane)\b|发[送布]|發[送佈布]|[传傳]送|[寄送]出|送信"
+)
+_CHAT = re.compile(
+    r"(?i)\b(?:chat|messages?|imessage|sms|repl(?:y|ying)|whatsapp|wechat|slack|signal|telegram|discord|"
+    r"send|email|texting|composer|post|comment)\b|^(?:please )?(?:text|answer)\b|消息|信息|[讯訊]息|"
+    r"回[复復覆]|答[复覆]|[发發传傳]送|微信|聊天|留言"
+)
+_MAIL = re.compile(r"(?i)\b(?:[eg]?mail|outlook|thunderbird|message body)\b|[邮郵]件|信件正文")
 
 # Fast path (first tier). Pressing an ordinary text field by its element id
 # only moves focus, and one line typed into it by id cannot send, delete or
@@ -685,6 +694,7 @@ class Verdict:
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
     required: bool = False  # independent of optional model-based confirmations
+    review: str = ""  # shown before the command, without replacing its target or reason
 
 
 def required_target(cmd: Command, targets: Sequence[dict], under: str = "") -> str:
@@ -806,6 +816,45 @@ class SafetyGate:
             return set()
         keys |= self.held_keys(held)
         return {_unside(k) for k in keys}
+
+    def possible_send(self, cmd: Command, plan: dict, task: str, front: str) -> bool:
+        """Use local targets and the keys actually held at dispatch. Never infer delivery."""
+        v, a = cmd.verb, cmd.args
+        click = v == "el_press" or (cmd.uses_button and cmd.activation is not None)
+        keys = self.held_keys() if v in TEXT_VERBS else self.keys_down(cmd)
+        line = presses_return(cmd) or v in TEXT_VERBS and has_line_break(a["text"])
+        if (
+            {"cmd", "shift"} <= keys
+            and ("d" in keys or v in TEXT_VERBS and "d" in a["text"].lower())
+            and _MAIL.search(front)
+        ):
+            return True
+        if not (click or line or "space" in keys or v == "type" and " " in a["text"]):
+            return False
+        targets = self._elements(cmd, plan.get("targets", ()))
+        unnamed = not targets
+        for el in targets:
+            if el.get("role") in TEXT_INPUT_ROLES:
+                continue
+            names = element_names(el)
+            if any(_SEND.search(n.replace("_", " ")) for n in names):
+                return True
+            unnamed |= not names
+        if click:
+            return bool(unnamed and self.typed_line and (_CHAT.search(task) or _CHAT.search(front)))
+        if not line or targets and all(search_or_address_field(el) for el in targets):
+            return False
+        names = " ".join(n for el in targets for n in element_names(el))
+        if "cmd" not in keys:
+            if (
+                _MAIL.search(front)
+                or _MAIL.search(names)
+                or (targets and all(editor_text_area(e, plan.get("app")) for e in targets))
+            ):
+                return False
+        return bool(
+            _CHAT.search(names) or _CHAT.search(front) or _CHAT.search(task) or "cmd" in keys and _MAIL.search(front)
+        )
 
     def held_keys(self, held: Iterable[str] = ()) -> set[str]:
         """Keys held down: by earlier planned lines and by lines that ran."""
@@ -1170,7 +1219,7 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    prompt = f"\n[confirm] {verdict.review}{describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
     try:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed
