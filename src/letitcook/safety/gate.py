@@ -459,39 +459,38 @@ def return_may_send(el: object, app: str | None = None) -> bool:
 def is_focus_key(cmd: Command) -> bool:
     """`press` or `hold` of Space or Return: it presses whatever has focus."""
     if cmd.verb == "press":
-        return bool(set(cmd.args["keys"]) & FOCUS_KEYS)
+        return not FOCUS_KEYS.isdisjoint(cmd.args["keys"])
     return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
 
 
 MODIFIER_KEYS = {"cmd", "control", "option", "shift", "fn"}
-CHORD_MODIFIERS = {"cmd", "control", "option"}
+CHORD_MODIFIERS = {"cmd", "control", "option", "rightcmd", "rightcontrol", "rightoption"}
+_BREAK = re.compile(f"[{_BREAKS}]")
+_PRESS = re.compile(f"[ {_BREAKS}]")
+# Unicode Cc spans C0, DEL and C1. Return-like controls press the current focus.
+_FIELD_EXIT = re.compile(
+    "[" + "".join(c for c in map(chr, range(160)) if unicodedata.category(c) == "Cc" and c not in LINE_BREAKS) + "]"
+)
 
 
 def has_line_break(text: str) -> bool:
-    return not LINE_BREAKS.isdisjoint(text)
+    return bool(_BREAK.search(text))
 
 
 def presses_focus(cmd: Command) -> bool:
-    """Space or Return reaching whatever has focus: `press`/`hold` of the
-    key, or typed text with a space or a line break in it."""
-    if is_focus_key(cmd):
-        return True
-    return cmd.verb in TEXT_VERBS and (" " in cmd.args["text"] or has_line_break(cmd.args["text"]))
+    """Space or Return, including their typed equivalents."""
+    if cmd.verb in TEXT_VERBS:
+        return bool(_PRESS.search(cmd.args["text"]))
+    return is_focus_key(cmd)
 
 
 def leaves_field_at(text: str) -> int:
-    """Where typed text can first move focus out of the field, or -1: Tab,
-    backtab (U+0019), Escape and every other control character but a line
-    break (a line break presses the focused element; it is checked apart)."""
-    for i, ch in enumerate(text):
-        if ch not in LINE_BREAKS and unicodedata.category(ch) == "Cc":
-            return i
-    return -1
+    """First control that can leave a field, including Tab, backtab or Escape."""
+    return m.start() if (m := _FIELD_EXIT.search(text)) else -1
 
 
 def _tab_then_press(text: str) -> bool:
-    i = leaves_field_at(text)
-    return i >= 0 and (" " in text[i:] or has_line_break(text[i:]))
+    return (i := leaves_field_at(text)) >= 0 and bool(_PRESS.search(text, i + 1))
 
 
 # The line typed since the last Return. A command typed in pieces (`type
@@ -662,7 +661,9 @@ def fast_name_ok(text: str) -> bool:
 def plain_line(text: str) -> bool:
     """One line of plain text: no line break, no control character (Tab,
     Escape, backtab ...) and no format character (zero-width, bidi)."""
-    return not has_line_break(text) and not any(unicodedata.category(ch) in ("Cc", "Cf") for ch in text)
+    return text.isprintable() or (
+        not has_line_break(text) and not any(unicodedata.category(ch) in ("Cc", "Cf") for ch in text)
+    )
 
 
 @dataclass

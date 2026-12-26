@@ -11,7 +11,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, sends_keys
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -232,6 +232,7 @@ class WireSink(Executor):
         self.scripted = scripted
         self.clipboard_said = False
         self.instant_target = None  # app and capture layout that matched a direct request
+        self.key_scope = None  # recipient when this plan or raw batch started
         self.instant = None
         self.shortcut_verified = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
@@ -240,6 +241,26 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+
+    def _target_changed(self, cmd):
+        # Nothing was posted. Undo this line's gate state and never retry in the new app.
+        self.killswitch.trigger(str(TargetChanged()))
+        return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+
+    def _follow_open(self, before, result):
+        # The Mac reports the new recipient before acknowledging a verified app launch.
+        # Adopt at most one change. An unrelated switch or a round trip cancels the keys.
+        s = self.s
+        capture, old = before
+        current, front = after = s.input_scope()
+        if result.opened_app and result.opened_app != s.state.get("frontmost_app"):
+            result.error = "action_unverified"
+            return
+        if capture != current or not old or front[0] != old[0] + 1:
+            return
+        behind = s.mode == "background" and s.state.get("keys_front") is False and front[1] == old[1]
+        if result.opened_app or behind:
+            self.key_scope = after
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -328,15 +349,23 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
-        if self.instant_target and cmd.verb != "release" and not self.releasing():
+        direct = self.instant_target and cmd.verb != "release" and not self.releasing()
+        # AX references have their own process and element checks. Plain keys follow focus.
+        keys = self.key_scope is not None and sends_keys(cmd) and cmd.verb not in ELEMENT_REF_VERBS
+        if direct:
             # A direct request is independent. A new modifier could turn it into another action.
             if self.instant_target != s.instant_target() or s.state.get("held"):
                 return ExecResult(cmd, error="stale_target")
+        elif keys and not s.same_input(self.key_scope, s.input_scope()):
+            return self._target_changed(cmd)
+        if direct or keys:
             revision = s.state.get("front_revision")
-            if revision is not None and (s.mode == "drive" or (not s.target_app and cmd.verb in ("press", "type"))):
+            foreground = cmd.verb in ("press", "type") if direct else s.state.get("keys_front") is True
+            if revision is not None and (s.mode == "drive" or (not s.target_app and foreground)):
                 item["front_revision"] = revision
         if item.get("find_menu") and (s.state.get("find_menu") is not True or "front_revision" not in item):
             return ExecResult(cmd, error="stale_target")
+        opening = s.input_scope() if self.key_scope and cmd.verb == "open" else None
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
@@ -352,6 +381,8 @@ class WireSink(Executor):
                 not isinstance(observed, dict) or observed.get("via", "none") != "none"
             ):
                 error = "no acknowledgement"
+            if keys and error == "stale_target":
+                return self._target_changed(cmd)
             return ExecResult(cmd, error=error)
         if not isinstance(observed, dict):
             observed = {}
@@ -392,6 +423,8 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if s.mode == "drive" and isinstance(display, str) and len(display) <= 256 and display.isprintable():
                 result.opened_app = display
+            if opening and verified and s.same_input(self.key_scope, opening):
+                self._follow_open(opening, result)
         return result
 
 
@@ -653,6 +686,8 @@ class SessionBrain(Brain):
     async def _turn(self, turn):
         s = self.executor.s
         self._turn_scope = s.input_scope()
+        if turn > 1 and self.executor.key_scope is not None:
+            self.executor.key_scope = self._turn_scope
         try:
             if turn == 1 and self.pointed:
                 await s.wait_layout()
@@ -675,7 +710,9 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, scope=None):
+        if not self.cfg.dry_run and not self.executor.instant:
+            self.executor.key_scope = scope or self.executor.s.input_scope()
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")

@@ -626,7 +626,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var image: Picture?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
-    /// Foreground revision the service matched this direct action against.
+    /// Foreground revision the service used for a direct action or keyboard input.
     public var front_revision: UInt32?
     /// Require a registered web handler for a browser shortcut.
     public var browser_only: Bool?

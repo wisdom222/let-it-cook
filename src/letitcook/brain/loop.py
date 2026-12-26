@@ -51,11 +51,12 @@ from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
-    FOCUS_KEYS,
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    is_focus_key,
     leaves_field_at,
+    presses_focus,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -112,7 +113,7 @@ def keeps_app(
     In full-screen Drive even a click on known text can land on an overlapping app.
     """
     v, a = cmd.verb, cmd.args
-    if held & CHORD_MODIFIERS:
+    if not CHORD_MODIFIERS.isdisjoint(held):
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
@@ -122,7 +123,7 @@ def keeps_app(
         el = a.get("element") if v.startswith("el_") else hit
         return clicks_keep_app and isinstance(el, dict) and el.get("role") in TEXT_ROLES
     if v == "press":
-        return not set(a["keys"]) & CHORD_MODIFIERS and isinstance(focus, dict) and focus.get("role") in TEXT_ROLES
+        return CHORD_MODIFIERS.isdisjoint(a["keys"]) and isinstance(focus, dict) and focus.get("role") in TEXT_ROLES
     return False
 
 
@@ -728,7 +729,7 @@ class Brain:
         app, focus_before = self._plan_app, self._focus
         targets = []
         hit = None
-        focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
+        focus_key = is_focus_key(cmd)
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
         elif v == "drag":
@@ -742,7 +743,7 @@ class Brain:
         elif app and v in ("move", "scroll") and "x" in a and self.table:
             if overlaps := self.table.covering(a["x"], a["y"], any_hit=True):
                 hit = overlaps[0][1]
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+        elif focus_key or (v == "type" and presses_focus(cmd)):
             targets = self._focused()
         if v == "hold":
             self._planned_held.add(a["key"])

@@ -320,22 +320,24 @@ All four trials in each cell matched the expected words and the fixture's result
 
 Replaying all 12 search transcripts through the revised service stopped six with misplaced quotes. The other six displayed the recognized spelling. With the simulated user declining, none started a planner request, created a task or posted input. A person who approves a misheard term can still submit it. Synthetic latency tests approve confirmations immediately and exclude human review time.
 
-### More speakers and the newer upstream revision
+### Six Mac voices against Freefall 67d3757
 
-Another comparison used [Freefall 4ddb9ab](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee) with Whisper Small and [Let it Cook 30390bb](https://github.com/wisdom222/let-it-cook/commit/30390bb53b8115dfcefce4516fa22439679dfc3b) with SenseVoice Small. Both ran warm, automatic CPU recognition on CPython 3.13.18. Each of the five scenarios above used Samantha, Daniel, Karen and Rishi at 155 and 215 words per minute with two seeded noise variations. All 80 pairs of input buffers matched by SHA-256. Simulated delays, immediate confirmation and the push-to-talk endpoint were the same as in the previous spoken comparison. A success required both the expected words (ignoring capitalization, spacing and punctuation) and the expected simulated result (including the exact search spelling).
+[Freefall](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) and [Let it Cook](https://github.com/wisdom222/let-it-cook/commit/273543791162ee7d24c6d9808c2bdd9bd9b0538e) each received 120 identical PCM inputs, checked by SHA-256. The five scenarios above used Samantha, Daniel, Karen, Moira, Rishi and Tessa, two rates (155 and 215 words per minute) and two seeded noise variations. Recognition ran on a warm CPU with automatic language detection and CPython 3.13.18. The planner, safety delays, Mac and immediate approvals were simulated. No human review time is included.
 
-| Task | Successful pairs | Freefall p50 / p95 ms | Let it Cook p50 / p95 ms |
-|---|---:|---:|---:|
-| Read the label | 16/16 | 2,689 / 2,943 | 139 / 228 |
-| Scroll | 16/16 | 893 / 1,190 | 124 / 156 |
-| Click the button | 16/16 | 3,168 / 3,614 | 549 / 573 |
-| Find in the non-browser app | 16/16 | 4,111 / 4,289 | 3,292 / 3,419 |
-| Search for “Jev” | 0/16 | No matched trials | No matched trials |
+A match requires both the expected words (ignoring case, punctuation and spacing) and the expected result, including case for the search term. Times below are p50 / nearest-rank p95 milliseconds from the end of speech to completion for trials that matched in all three runs.
 
-Across the 64 mutually successful pairs, pooled end-of-speech to completion p50 was 2,952 versus 380 ms, with nearest-rank p95 of 4,167 versus 3,379 ms. Differences include the recognizer family. Median speed on this subset omits every spelling failure. Across all 80 trials the word-and-result score was 79 for Freefall and 64 for Let it Cook. The scripted planner supplied the exact capitalization for Freefall even though only one transcript had “Jev” with a capital J. The planners had prewritten answers, so these scores cannot predict real-world accuracy.
+| Task | Common matches | Freefall Whisper Small | Let it Cook Whisper Small | Let it Cook SenseVoice Small |
+|---|---:|---:|---:|---:|
+| Read a label | 24/24 | 2923 / 3532 | 1227.5 / 1942 | 133 / 228 |
+| Scroll | 24/24 | 1292 / 1599 | 1410 / 1890 | 286 / 309 |
+| Click Search | 24/24 | 3436.5 / 3935 | 1484 / 2143 | 558.5 / 628 |
+| Open Find | 20/24 | 2972 / 3468 | 2930.5 / 3498 | 1929 / 2060 |
+| Search for “Jev” | 0/24 | — | — | — |
+| Pooled | 92/120 | 2934.5 / 3884 | 1507 / 3317 | 308.5 / 2008 |
 
-SenseVoice returned “jv” 14 times. A further clip had just “j” and one lost the verb “type”. A later change stops a damaged two-step search prefix and lets users edit a recognized term before submission in Private mode. A Swift-to-Python loopback trial with Samantha at 155 words per minute reproduced “jv” and simulated proposing “Jev”, reviewing it again and approving. Only the corrected term went to the synthetic field. Human edits do not count as recognition successes.
+Both Whisper runs returned the same transcripts on all 120 inputs. On the 92 common matches Let it Cook used 20 planner turns and 84 model frames, down from 68 and 204. Median completion was 1.95× faster with Whisper and 9.51× with SenseVoice. The latter changes recognizer family. Both comparisons exclude every search trial.
 
+Across all 120 inputs the word-and-result scores were 116, 95 and 92 respectively. The Freefall script always typed “Jev”, even though Whisper returned “Jev” once, “jev” 20 times and “Jav” three times. Let it Cook preserved the spelling in well-formed requests. Its one exact write ended without confirmation of the result. SenseVoice returned “jv” 17 times. These scripted scores cannot establish real planner accuracy. A separate Swift and Python trial verified that a simulated user could edit “jv” to “Jev” and approve the corrected term before submission. Human edits do not count as recognition successes.
 ### Checking a submitted search
 
 On one Mac we replayed the same saved English search through each Python service with synthetic 480 × 320 frames, Accessibility tables and acknowledgements. Each build ran 48 repetitions of 12 cases in Private Background. The harness used a local test decider, no planner or tokens, and a 55 ms response limit. Only the new build consumes the simulated window check. A delayed result appeared after 14 ms.

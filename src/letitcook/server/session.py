@@ -1201,6 +1201,8 @@ class Session:
                 raise
             decision = None  # instant commands can still use the offline check
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        if planning and self.mode in ("background", "drive"):
+            sink.key_scope = self.input_scope()  # before scheduling the task or waiting for capture
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
@@ -2223,6 +2225,7 @@ class Session:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
             live = self.live
+            scope = self.input_scope()
             await self.fresh()
             await self.wait_layout()
             if live is not self.live:
@@ -2233,7 +2236,7 @@ class Session:
             brain.gate.live_aim = brain.executor.live_aim = aim
             completed = False
             try:
-                result = await brain.raw(lines)
+                result = await brain.raw(lines, scope=scope)
                 completed = not brain._stopping()
                 return result
             finally:
@@ -2263,13 +2266,15 @@ class Session:
             )
             return None
 
+        scope = self.input_scope()
+
         async def run():
             result = []
             b = None
             try:
                 await self.fresh()
                 b = self.brain()
-                result = await b.raw(["type " + quote(text)])
+                result = await b.raw(["type " + quote(text)], scope=scope)
                 return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
@@ -2423,10 +2428,11 @@ class Session:
                 self.idle()
                 self.validate_mode(self.mode)
                 self.break_continuity()
+                scope = self.input_scope()
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain().raw(args["lines"], scope=scope)
 
                 self.job = asyncio.create_task(act())
                 try:

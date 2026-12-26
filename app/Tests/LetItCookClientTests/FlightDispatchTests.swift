@@ -41,11 +41,12 @@ import Testing
         return s
     }
 
-    @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release"])
-    func directInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
+    @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release", "type", "hold"])
+    func queuedInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
         let poster = RecordingPoster()
         let s = foregroundSession(poster)
-        var cmd = WireCommand(cmdID: "once", line: change == "release" ? "release shift" : "press cmd+r", mode: "drive")
+        let lines = ["type": #"type "draft""#, "hold": "hold shift", "release": "release shift"]
+        var cmd = WireCommand(cmdID: "once", line: lines[change] ?? "press cmd+r", mode: "drive")
         cmd.front_revision = try #require(s.lastState?.front_revision)
         var result: ExecOutcome?
         s.events.commandDone = { _, out in result = out }
@@ -53,7 +54,7 @@ import Testing
         s.work.suspend()
         s.queue = [cmd]
         s.pump()
-        if change == "process" { s.executor.frontmostPID = { -1 } }
+        if ["process", "type", "hold"].contains(change) { s.executor.frontmostPID = { -1 } }
         if change == "replaced" { s.executor.targetAlive = { _ in false } }
         if change == "return" || change == "lost" || change == "release" {
             s.executor.frontmostPID = { nil }

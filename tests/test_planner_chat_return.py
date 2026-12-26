@@ -715,3 +715,25 @@ def test_the_cli_reads_the_bundle_id_only_when_one_app_takes_the_keys(front, ref
     brain._refocus_target = refocus
     brain.cfg = BrainConfig(app_client=app_client)
     assert asyncio.run(brain.front_bundle()) == expect
+
+
+@pytest.mark.parametrize("modifier", ["cmd", "control", "option", "rightcmd", "rightcontrol", "rightoption"])
+def test_an_app_shortcut_on_either_side_ends_the_editor_exception(monkeypatch, modifier):
+    script = f'click 20 78\npress {modifier}+k\nfocus #7\npress return\ndone "x"\n'
+    ran, asked = run(
+        monkeypatch, [NOTE], [script], task="List it", decider="fake", risk=0.1, states=[state("com.apple.Notes")]
+    )
+    assert asked == [(3, "press return (the focused element is textarea, where Return may send)")]
+    assert "press return" not in ran
+    assert not keeps_app(parse_line('type "a"'), NOTE, NOTE, frozenset({modifier}), True)
+
+
+def test_typed_line_breaks_reach_the_same_planned_focus_as_return():
+    from test_brain import make
+    from letitcook.commands import Command
+    from letitcook.safety.gate import LINE_BREAKS
+
+    brain, *_ = make("")
+    for brk in LINE_BREAKS | {" "}:
+        brain._focus = NOTE
+        assert brain._plan(Command("type", {"text": "a" + brk}, "type"))["targets"] == [NOTE]
