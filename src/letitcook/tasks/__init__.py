@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,9 @@ CREATE TABLE IF NOT EXISTS history (
   text TEXT NOT NULL,
   created REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS notes_by_task ON notes(task_id);
+CREATE INDEX IF NOT EXISTS active_task ON tasks(status) WHERE status='active';
+CREATE INDEX IF NOT EXISTS open_tasks ON tasks(id) WHERE status!='done';
 """
 
 
@@ -53,11 +57,6 @@ class TaskStore:
         self.session = session
         self.next_id = next_id
         self.on_change: Callable[[int, str | None], None] | None = None
-        if not self.persistent:
-            # Keep the current turn independent of the number of completed tasks.
-            self.db.execute("CREATE INDEX notes_by_task ON notes(task_id)")
-            self.db.execute("CREATE INDEX active_task ON tasks(status) WHERE status='active'")
-            self.db.execute("CREATE INDEX open_tasks ON tasks(id) WHERE status!='done'")
 
     def close(self) -> None:
         self.on_change = None
@@ -68,25 +67,36 @@ class TaskStore:
         if self.on_change:
             self.on_change(key, previous)
 
-    def add(self, title: str, activate: bool = False) -> Task:
-        now = time.time()
-        status = "active" if activate or self.active() is None else "queued"
-        if activate:
-            self._deactivate()
-        cur = self.db.execute(
-            "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
-            (self.next_id() if self.next_id else None, title, status, now, now),  # None: AUTOINCREMENT
-        )
-        self.log("task_add", title, cur.lastrowid)
-        self.changed(cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+    @contextmanager
+    def _edit(self):
+        """Read under the writer lock and publish only committed transitions."""
+        changes = []
+        with self.db:
+            if self.persistent:  # another CLI process may be choosing the active task
+                self.db.execute("BEGIN IMMEDIATE")
+            yield changes
+        for key, previous in changes:
+            self.changed(key, previous)
 
-    def _deactivate(self) -> None:
+    def add(self, title: str, activate: bool = False) -> Task:
+        with self._edit() as changes:
+            now = time.time()
+            status = "active" if activate or self.active() is None else "queued"
+            if activate:
+                self._deactivate(changes)
+            key = self.db.execute(
+                "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
+                (self.next_id() if self.next_id else None, title, status, now, now),
+            ).lastrowid
+            self._record("task_add", title, key)
+            changes.append((key, None))
+        return Task(key, title, status)
+
+    def _deactivate(self, changes) -> None:
         rows = self.db.execute(
             "UPDATE tasks SET status='queued', updated=? WHERE status='active' RETURNING id", (time.time(),)
         )
-        for (key,) in rows:
-            self.changed(key, "active")
+        changes.extend((key, "active") for (key,) in rows)
 
     def activate(self, task_id: int) -> Task | None:
         return self._set_status(task_id, "active", "task_activate")
@@ -95,16 +105,17 @@ class TaskStore:
         return self._set_status(task_id, "done", "task_done")
 
     def _set_status(self, task_id: int, status: str, kind: str) -> Task | None:
-        task = self.get(task_id)
-        if task is None:
-            return None
-        if task.status != status:
-            if status == "active":
-                self._deactivate()
-            self.db.execute("UPDATE tasks SET status=?, updated=? WHERE id=?", (status, time.time(), task_id))
-            self.changed(task_id, task.status)
-            task.status = status
-        self.log(kind, "", task_id)
+        with self._edit() as changes:
+            task = self.get(task_id)
+            if task is None:
+                return None
+            if task.status != status:
+                if status == "active":
+                    self._deactivate(changes)
+                self.db.execute("UPDATE tasks SET status=?, updated=? WHERE id=?", (status, time.time(), task_id))
+                changes.append((task_id, task.status))
+                task.status = status
+            self._record(kind, "", task_id)
         return task
 
     def _tasks(self, clause: str, *args):
@@ -132,8 +143,8 @@ class TaskStore:
 
     def note_for(self, task_id: int | None, text: str) -> None:
         """Save to the chosen task. An unassigned note stays unassigned."""
-        self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
-        self.db.commit()
+        with self.db:
+            self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
         if task_id is not None:
             self.changed(task_id)
 
@@ -144,14 +155,13 @@ class TaskStore:
             rows = self.db.execute("SELECT text FROM notes WHERE task_id=? ORDER BY id DESC LIMIT ?", (task_id, limit))
         return [r[0] for r in rows][::-1]
 
-    def log(self, kind: str, text: str, task_id: int | None = None) -> None:
+    def _record(self, kind: str, text: str, task_id: int) -> None:
         # Only the CLI keeps a separate history. Commit it together with the change.
         if self.persistent:
             self.db.execute(
                 "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
                 (task_id, self.session, kind, text, time.time()),
             )
-        self.db.commit()
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
