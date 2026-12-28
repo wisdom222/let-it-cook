@@ -398,6 +398,81 @@ def test_copy_grammar():
     assert "copy X Y W H" not in system_prompt()
 
 
+def drive_launches(monkeypatch, turns, front, kind="app", display=None, switch=False):
+    from letitcook.types import Frame
+
+    seen, sent = [], []
+    planner(monkeypatch, turns, seen)
+
+    async def run():
+        async with client("drive", drive_consent=True) as (_, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 0.01
+            s.state["frontmost_app"] = front
+
+            async def request(key, event, timeout, *, cmds):
+                line = cmds[0]["line"]
+                sent.append(line)
+                f = s.ring.newest()
+                s.ring.push(Frame(b"blink", f.width, f.height, s.clock.now()))
+                if line.startswith("open"):
+                    return dict(ok=True, observed=dict(open=kind, via="workspace", opened_app=display))
+                return {"ok": True}
+
+            monkeypatch.setattr(s, "request", request)
+            brain = s.brain(planning=True)
+            brain.cfg.early_done_threshold = None
+            brain.cfg.verify_done = False
+            if switch:
+                settle = brain._settle
+
+                async def round_trip():
+                    s._front_changes += 2
+                    return await settle()
+
+                brain._settle = round_trip
+            return await brain.run("open the app and select a row")
+
+    return asyncio.run(run()), seen, sent
+
+
+@pytest.mark.parametrize(
+    ("target", "repeat", "kind", "front", "opens"),
+    [
+        ("Notes", "Notes", "app", "Notes", 1),
+        ("Notes.app", "备忘录", "app", "Notes", 1),
+        ("Notes", "Notes", "app", "Mail", 1),
+        ("Notes", "Notes", "app", None, 1),
+        ("Notes", "TextEdit", "app", "Notes", 2),
+        ("Downloads", "Downloads", "folder", "Finder", 2),
+        ("https://example.org", "https://example.org", "url", "Safari", 2),
+    ],
+)
+def test_drive_does_not_relaunch_a_confirmed_front_app_on_a_redraw(monkeypatch, target, repeat, kind, front, opens):
+    turns = [[f'open "{target}"'], [f'open "{repeat}"', "click 1 1"], ['done "OK"']]
+    _, seen, sent = drive_launches(monkeypatch, turns, front, kind, "Notes" if kind == "app" else None)
+    assert sum(line.startswith("open") for line in sent) == opens
+    if kind == "app" and front != "Notes":
+        assert sent == ['open "Notes"']  # An inconsistent launch receipt already stops the task.
+        return
+    assert sent.count("click 1 1") == 1
+    assert ("already in front" in seen[1][1]) == (kind == "app" and front == "Notes")
+
+
+def test_switching_away_and_back_invalidates_the_launch_receipt(monkeypatch):
+    step = 'open "Notes"'
+    _, _, sent = drive_launches(monkeypatch, [[step], [step], ['done "ok"']], "Notes", display="Notes", switch=True)
+    assert sent[:2] == [step, step]
+
+
+@pytest.mark.parametrize(("front", "opens"), [("Notes", 1), (None, 2)])
+def test_unnamed_app_launch_cannot_loop_on_an_animated_screen(monkeypatch, front, opens):
+    result, seen, sent = drive_launches(monkeypatch, [['open "备忘录"']], front)
+    assert len(sent) == opens
+    assert result.status == "stuck" and len(seen) == 3
+    assert ("already in front" in seen[1][1]) == bool(front)
+
+
 def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
     seen = []
     planner(monkeypatch, [['open "Δ42"', 'done "OK"']], seen)

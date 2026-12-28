@@ -239,6 +239,7 @@ def scripted(spec: str | None) -> bool:
 
 class WireSink(Executor):
     live_aim = None
+    launch_scope = None
 
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
@@ -280,6 +281,8 @@ class WireSink(Executor):
 
     async def execute(self, cmd, frame):
         s = self.s
+        if cmd.verb in MUTATING:
+            self.launch_scope = None
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
@@ -431,6 +434,8 @@ class WireSink(Executor):
                 result.opened_app = display
             if opening and verified and s.same_input(self.key_scope, opening):
                 self._follow_open(opening, result)
+            if verified and s.mode == "drive" and not result.error:
+                self.launch_scope = s.input_scope()
         return result
 
 
@@ -484,6 +489,27 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    def _opened_here(self):
+        return (
+            self._opened is not None
+            and self.executor.launch_scope == self.executor.s.input_scope()
+            and bool(self.frontmost_app())
+            and not self._app_check()
+        )
+
+    def _repeats(self, cmd, frame):
+        repeated = super()._repeats(cmd, frame)
+        if cmd.verb == "open" and len(self._prev_actions) == 1 and self._turn_actions == self._prev_actions:
+            if self._opened_here():
+                return "the requested app is already in front"
+        return repeated
+
+    def _after_repeat(self, changes0, result, *, last=False):
+        # Even without a front app report, a redraw cannot justify endless launches.
+        if self.executor.launch_scope and self._turn_verbs & MUTATING == {"open"}:
+            changes0 = None
+        return super()._after_repeat(changes0, result, last=last)
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -656,6 +682,8 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if cmd.verb == "open" and self._opened_here():
+                self.feedback.append("The requested app is already in front. Continue the task or report done.")
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:

@@ -45,7 +45,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.structured import screen_answer
 from ..elements import TEXT_ROLES
-from ..mac_apps import same_app
+from ..mac_apps import MAC_APPS, same_app
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import MARK, error_text, task_label
@@ -127,6 +127,8 @@ class FieldAction(NamedTuple):
 
 def action_key(cmd: Command) -> str | FieldAction:
     """Compare the edit and its target independently of aliases and transient AX numbers."""
+    if cmd.verb == "open" and (name := MAC_APPS.get(cmd.args["text"].lower().removesuffix(".app"))):
+        return f'open "{name}"'
     if cmd.verb != "type" and "element" not in cmd.args:
         return cmd.as_written
     el = cmd.args.get("element")
