@@ -30,6 +30,7 @@ For app control, open **System Settings → Privacy & Security**. On macOS 26 an
 |---|---|
 | Hold ⌃Space | Speak, then release to submit. The default moves to ⌃⇧Space if macOS uses ⌃Space for input sources. |
 | ⇧⌘Space | Open the command box. With selection preview enabled, scroll through and edit selected text before asking about it. |
+| Return or ⌥Return | Return submits the request. Option-Return inserts a new line. The field expands to four lines and scrolls for longer drafts. |
 | Esc | Clear drawings. Press twice to stop the current task. |
 | Read latest | Open the latest complete Live reply. New replies leave your reading position alone. You can scroll and copy the text. |
 | `/search` followed by a query | Review the words and choose Wikipedia or paid OpenAI search. Follow numbered links in an OpenAI answer or expand a source to compare the wording. |

@@ -12,6 +12,23 @@ struct PopoverView: View {
     var maximumHeight: CGFloat?
     @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
+    private static let prompt = "Ask Let it Cook to do something"
+    private static let question = "Ask about this text"
+
+    /// Focus the request in the window being presented. Off-screen layout should never take the keyboard.
+    @MainActor static func focusRequest(in window: NSWindow) {
+        guard let root = window.contentView else { return }
+        root.layoutSubtreeIfNeeded()
+        func find(_ view: NSView) -> NSTextField? {
+            if view.isHidden { return nil }
+            if let field = view as? NSTextField, field.isEditable, field.isEnabled,
+               let hint = field.placeholderString ?? field.placeholderAttributedString?.string,
+               hint == prompt || hint == question { return field }
+            return view.subviews.lazy.compactMap { find($0) }.first
+        }
+        if let field = find(root), field.currentEditor() == nil { window.makeFirstResponder(field) }
+    }
+
     /// The controller for the popover or the floating window. AppKit places
     /// the popover from the view's size when the controller is attached, so
     /// the measured size is set first: a size that changed after placing
@@ -43,7 +60,13 @@ struct PopoverView: View {
                     Text(sharingHint).font(T.callout).foregroundStyle(P.ink2)
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.top, 6)
-                } else { talkHint.padding(.horizontal, 14).padding(.top, 6) }
+                } else if state.draft.isEmpty {
+                    talkHint.padding(.horizontal, 14).padding(.top, 6)
+                } else {
+                    Text("Return to submit · Option-Return for a new line")
+                        .font(T.caption).foregroundStyle(P.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 6)
+                }
                 if let note = state.talkMovedNote ?? state.shortcutNote {
                     shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
                 }
@@ -252,9 +275,8 @@ struct PopoverView: View {
                     .background(P.surfaceSunken, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
                     .accessibilityLabel("Edit selected text before sending").autocorrectionDisabled()
                 HStack {
-                    TextField("Ask about this text", text: $state.draft, axis: .vertical)
+                    TextField(Self.question, text: $state.draft, axis: .vertical)
                         .lineLimit(1...3).focused($askFocused).onSubmit { state.submitSelection() }
-                        .onAppear { askFocused = true }
                     Button("Ask") { state.submitSelection() }.buttonStyle(PrimaryButton())
                         .disabled(disabled).opacity(disabled ? 0.5 : 1)
                 }.controlSize(.large)
@@ -281,8 +303,9 @@ struct PopoverView: View {
             .disabled(state.sharingPaused)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Ask Let it Cook to do something", text: $state.draft)
+            TextField(Self.prompt, text: $state.draft, axis: .vertical)
                 .textFieldStyle(.plain)
+                .lineLimit(1...4)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
@@ -299,7 +322,8 @@ struct PopoverView: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
@@ -373,6 +397,7 @@ struct PopoverView: View {
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }
     }

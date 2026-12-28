@@ -18,7 +18,7 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
@@ -138,26 +138,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         showCommandPanel(near: NSEvent.mouseLocation)
     }
 
+    /// Reuse the visible box. If the status item is obscured, keep the floating panel on its own screen.
     func openCommandBox() {
-        NSApp.activate(ignoringOtherApps: true)
-        showCommandBox()
-    }
-
-    /// The menu-bar click and the open shortcut both come here. The popover
-    /// is sized for the screen of the icon before it is shown, and checked
-    /// once shown: if any of it is outside that screen's visible frame
-    /// (under the menu bar, behind the notch, past an edge), the floating
-    /// window opens on that screen instead (public #1007, #854).
-    func showCommandBox() {
-        guard !popover.isShown else { return }
-        if let p = commandPanel, p.isVisible {  // already open, maybe because the popover did not fit
-            p.makeKeyAndOrderFront(nil)
+        if commandPanel?.isVisible == true { return showCommandPanel() }
+        if popover.isShown {
+            if let w = popover.contentViewController?.view.window { PopoverView.focusRequest(in: w) }
             return
         }
         guard commandBoxPresentation == .popover, let b = statusItem?.button, let screen = b.window?.screen else {
             showCommandPanel()
             return
         }
+        NSApp.activate(ignoringOtherApps: true)
         commandPanel?.close()
         popover.contentViewController = commandView(on: screen).makeController()
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
@@ -176,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         guard let w = popover.contentViewController?.view.window else { return }
+        PopoverView.focusRequest(in: w)
         let check: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.keepPopoverOnScreen() }
         }
@@ -232,10 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func showCommandPanel(on screen: NSScreen? = nil, near anchor: CGPoint? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         popover.performClose(nil)
-        if let p = commandPanel, p.isVisible, screen == nil || p.screen == screen {
-            p.makeKeyAndOrderFront(nil)
-            return
+        func present(_ panel: NSPanel) {
+            panel.makeKeyAndOrderFront(nil)
+            PopoverView.focusRequest(in: panel)
         }
+        if let p = commandPanel, p.isVisible, screen == nil || p.screen == screen { return present(p) }
         commandPanel?.close()
         let screens = NSScreen.screens
         let pointer = CommandBox.visibleFrame(at: NSEvent.mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) })
@@ -279,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             },
         ]
         commandPanel = p
-        p.makeKeyAndOrderFront(nil)
+        present(p)
     }
 
     func stopPanelWatch() {
@@ -369,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else if let p = commandPanel, p.isVisible {
             p.close()
         } else {
-            showCommandBox()
+            openCommandBox()
         }
     }
 
@@ -536,7 +530,7 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
-    let delegate = AppDelegate()
+    let delegate = MainActor.assumeIsolated { AppDelegate() }
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     withExtendedLifetime(delegate) { app.run() }
