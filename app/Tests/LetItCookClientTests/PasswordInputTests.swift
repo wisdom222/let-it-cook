@@ -83,6 +83,7 @@ struct PasswordInputTests {
     @Test(arguments: [InputMode.drive, .background])
     func rechecksBeforeInput(_ mode: InputMode) {
         for action in [Command.type(text: "sample"), .press(keys: ["x"]), .press(keys: ["shift", "x"]),
+                       .press(keys: ["delete"]), .hold(key: "forwarddelete"),
                        .press(keys: ["cmd", "v"]), .press(keys: ["space"]), .press(keys: ["return"]), .hold(key: "q")] {
             let (backend, log) = fixture(mode)
             backend.inputFocus = { pid in
@@ -93,6 +94,47 @@ struct PasswordInputTests {
             #expect(result.error == "input_focus_changed")
             #expect(log.log.allSatisfy { $0.0.key.map(Keys.isModifier) == true })
             #expect(backend.held.isEmpty)
+        }
+    }
+
+    @MainActor @Test(arguments: ["delete", "forwarddelete"])
+    func aPendingTextEditCannotDeleteAListRow(_ key: String) async {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureMode = .screen
+        cfg.captureEnabled = false
+        let log = RecordingPoster(), s = verifiedSession(config: cfg, poster: log)
+        defer { s.close() }
+        s.readingFocus = true
+        s.executor.frontmostPID = { getpid() }
+        s.executor.inputFocus = { _ in .ordinary }
+        var results = [ExecOutcome]()
+        s.events.commandDone = { _, out in results.append(out) }
+        var edit = WireCommand(cmdID: "edit", line: "press \(key)", mode: "drive")
+        edit.edit_only = true
+        s.queue = [edit, WireCommand(cmdID: "confirmed", line: "press \(key)", mode: "drive")]
+        s.pump()
+        let end = Date().addingTimeInterval(2)
+        while results.count < 2 && Date() < end { try? await Task.sleep(nanoseconds: 1_000_000) }
+        #expect(results.map(\.ok) == [false, true])
+        #expect(results.first?.error == "input_focus_changed")
+        #expect(log.log.filter { $0.0.kind == .keyDown }.map { $0.0.key } == [key])
+    }
+
+    @Test(arguments: [InputMode.drive, .background])
+    func bothDeleteKeysStayInsideTextFields(_ mode: InputMode) {
+        for key in ["delete", "forwarddelete"] {
+            let (backend, log) = fixture(mode)
+            backend.editOnly = true
+            for focus: InputFocus? in [.ordinary, .password(field), nil] {
+                backend.inputFocus = { _ in focus }
+                #expect(backend.execute(.hold(key: key), mapping: nil).error == "input_focus_changed")
+                #expect(log.log.isEmpty && backend.held.isEmpty)
+            }
+            backend.inputFocus = { _ in .text }
+            #expect(backend.execute(.press(keys: [key]), mapping: nil).ok)
+            #expect(log.log.first?.0.key == key)
         }
     }
 

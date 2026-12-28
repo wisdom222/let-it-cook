@@ -662,6 +662,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var browser_only: Bool?
     /// Requires a one-use local approval for this password field.
     public var password_field: Bool?
+    public var edit_only: Bool?
     /// Require a verified Find menu item. Never synthesize the shortcut.
     public var find_menu: Bool?
     /// Only semantic tab requests ask for a selection check.

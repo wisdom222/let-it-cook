@@ -298,6 +298,8 @@ class WireSink(Executor):
         item = dict(cmd_id=s.cmd_id, line=cmd.raw, seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
         if cmd.password_field:
             item["password_field"] = True
+        if cmd.edit_only:
+            item["edit_only"] = True
         if point := target(cmd, frame):
             item["target"] = point
         if self.instant and cmd.verb == "press":
@@ -800,4 +802,5 @@ class SessionBrain(Brain):
         if s.local or frame is None:
             return
         item = dict(cmd_id=self._next_command(), line="release mouse", seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
+        s.sent_cmd_id = s.cmd_id
         await s.emit("computer.commands", cmds=[item])

@@ -1945,6 +1945,7 @@ public final class ClientSession {
             }
             backend.pointPID = pointPID
             backend.approvedPassword = password?.field
+            backend.editOnly = cmd.edit_only == true
             var proof: ShortcutCheck?
             if checking {
                 backend.beforeShortcut = { pid in
@@ -1959,6 +1960,7 @@ public final class ClientSession {
                 backend.requestFront = nil
                 backend.pointPID = nil
                 backend.approvedPassword = nil
+                backend.editOnly = false
                 backend.beforeShortcut = nil
             }
             let out: ExecOutcome

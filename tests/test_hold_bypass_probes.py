@@ -20,6 +20,8 @@ from letitcook.safety.gate import SafetyGate
 from letitcook.server.dispatch import WireGate
 from letitcook.server.session import Session
 
+FIELD = {"role": "AXTextField", "title": "Subject"}
+
 MAC_SPLITS = [
     # public #332's own cases
     ["hold cmd", "press delete"],
@@ -56,14 +58,15 @@ def gate(**kw):
 
 
 async def in_order(g, lines):
-    return [await g.check(parse_line(line)) for line in lines]
+    cmds = [parse_line(line) for line in lines]
+    return [await g.finalize(c, await g.assess(c, targets=[FIELD])) for c in cmds]
 
 
 async def streamed(g, lines):
     """Assess every line at once, before any has run, then finalize in
     order: what the brain does with a streamed turn."""
     cmds = [parse_line(line) for line in lines]
-    assessed = await asyncio.gather(*(g.assess(c) for c in cmds))
+    assessed = await asyncio.gather(*(g.assess(c, targets=[FIELD]) for c in cmds))
     return [await g.finalize(c, v) for c, v in zip(cmds, assessed)]
 
 
@@ -90,7 +93,8 @@ def test_holding_a_key_that_is_not_a_modifier_gets_a_risk_check():
         for line in ("hold cmd", "hold shift", "hold up", "release all"):
             assert (await g.check(parse_line(line))).action == "allow"
         assert decider.calls == []
-        held = await g.check(parse_line("hold delete"), None, "Task: clear the list")  # nothing else held
+        cmd = parse_line("hold delete")
+        held = await g.finalize(cmd, await g.assess(cmd, targets=[FIELD]))
         return decider.calls, held
 
     calls, held = asyncio.run(go())
@@ -141,9 +145,27 @@ def test_a_reported_mouse_button_makes_release_all_a_checked_release():
         s.tasks.close()
 
 
-def test_nothing_reported_and_nothing_held_leaves_a_plain_delete():
-    verdicts, asked = wire_check([], ["press delete"])
-    assert verdicts[0].action == "allow" and asked == []
+@pytest.mark.parametrize("line", ["press delete", "hold forwarddelete", "press shift+del"])
+def test_unknown_focus_cannot_authorize_a_delete(line):
+    verdicts, asked = wire_check([], [line])
+    assert verdicts[0].action == "deny" and "unknown" in asked[0][1]
+
+
+@pytest.mark.parametrize("line", ["press delete", "hold forwarddelete", "press option+del"])
+@pytest.mark.parametrize("role", ["AXRow", "AXList", "AXTable", "AXCell", "AXWebArea", "AXButton", "axtextfield"])
+def test_any_non_field_target_requires_review_without_sending_a_screen(line, role):
+    g = gate()
+    row = dict(role=role, title="Inbox")
+    v = asyncio.run(g.assess(parse_line(line), targets=[FIELD, row]))
+    assert v.action == "confirm" and "Inbox" in v.reason and not g.decider.calls
+
+
+@pytest.mark.parametrize("role", ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"])
+def test_text_editing_still_obeys_the_score_and_must_stay_in_a_field(role):
+    c = parse_line("press delete")
+    g = gate()
+    v = asyncio.run(g.assess(c, targets=[{"role": role}]))
+    assert v.action == "allow" and len(g.decider.calls) == 1 and c.edit_only
 
 
 def test_an_unreadable_held_report_fails_closed():
@@ -160,14 +182,9 @@ def test_letting_go_of_cmd_first_leaves_a_plain_delete(release):
 
 @pytest.mark.parametrize("key", ["delete", "forwarddelete"])
 def test_a_declined_hold_is_not_held(key):
-    async def go():
-        g = gate()
-        await g.check(parse_line(f"hold {key}"))
-        declined = await g.check(parse_line("hold cmd"))
-        return declined, g.held
-
-    declined, held = asyncio.run(go())
-    assert declined.action == "deny" and held == {key}
+    g = gate()
+    first, declined = asyncio.run(in_order(g, [f"hold {key}", "hold cmd"]))
+    assert first.action == "allow" and declined.action == "deny" and g.held == {key}
 
 
 @pytest.mark.parametrize("key", ["delete", "forwarddelete"])

@@ -955,6 +955,10 @@ class Session:
                     raise ValueError("invalid foreground revision")
                 if any(k in d and not isinstance(d[k], bool) for k in ("keys_front", "find_menu")):
                     raise ValueError("invalid key recipient")
+                # A preview reserves an ID before input. A later send cannot validate an earlier focus read.
+                focus = d.get("ax_focus")
+                if isinstance(focus, dict) and "after_cmd" in focus and focus["after_cmd"] != self.sent_cmd_id:
+                    d.pop("ax_focus")
                 if d.get("keys_front") is False and not self.target_app:
                     d.pop("frontmost_bundle", None)
                     d.pop("ax_focus", None)

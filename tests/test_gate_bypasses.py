@@ -45,7 +45,7 @@ DELETE = el(3, "AXButton", "Delete selected", 60, 70, w=40)
 SEND = el(4, "AXButton", "Send", 100, 2)
 
 
-async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mode="background"):
+async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mode="background", sent=None):
     """Run `task`; the fake planner writes `script`, every risk question
     scores 0.1, and the client reports `focus` as its ax_focus. Returns the
     lines the client ran and the confirmation summaries, refusing each one."""
@@ -65,6 +65,8 @@ async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mod
                 kind, data = event["type"], event["data"]
                 if kind == "computer.commands":
                     for c in data["cmds"]:
+                        if sent is not None:
+                            sent.append(c)
                         ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
                 elif kind == "confirm.request":
@@ -114,6 +116,22 @@ def test_space_is_risk_checked_like_return():
 
     v, calls = asyncio.run(go())
     assert v.action == "confirm" and calls  # scored, not skipped as a safe key
+
+
+@pytest.mark.parametrize("line", ["press delete", "press del", "hold delete"])
+def test_delete_on_a_selected_mail_row_asks_before_input(monkeypatch, line):
+    focus = dict(role="AXRow", title="Newsletter")
+    ran, asked = run(monkeypatch, [FIELD], f'{line}\ndone "done"\n', focus=focus)
+    assert len(asked) == 1 and "Newsletter" in asked[0] and line not in ran
+
+
+@pytest.mark.parametrize("focus", [None, {"role": "AXSearchField", "title": "Find"}])
+def test_a_planned_or_reported_text_edit_needs_a_last_mac_focus_check(monkeypatch, focus):
+    sent = []
+    script = ("" if focus else "focus #1\n") + 'press del\ndone "done"\n'
+    _, asked = run(monkeypatch, [FIELD], script, focus=focus, sent=sent)
+    assert not asked
+    assert [c["line"] for c in sent if c.get("edit_only")] == ["press del"]
 
 
 # ----------------------------------------- 2. Return on a focused button, send shortcuts

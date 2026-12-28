@@ -199,6 +199,7 @@ class Command:
     # Planned position, even if later streamed lines have already moved the pointer.
     activation: tuple[int, int] | None = field(default=None, compare=False, repr=False)
     password_field: bool = field(default=False, compare=False, repr=False)
+    edit_only: bool = field(default=False, compare=False, repr=False)
 
     @property
     def uses_button(self) -> bool:

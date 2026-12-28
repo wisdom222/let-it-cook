@@ -54,7 +54,7 @@ from ..commands import (
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
-from ..elements import SINGLE_LINE_ROLES, TEXT_ROLES
+from ..elements import AX_TEXT_ROLES, SINGLE_LINE_ROLES, TEXT_ROLES
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
 from .review import SIGNATURE, sensitive_name
@@ -300,11 +300,9 @@ def dangerous_text(normalized: str) -> bool:
     return bool(_LOCAL_DENY.search(normalized) or (_DOWNLOAD.search(normalized) and _REMOTE_SCRIPT.search(normalized)))
 
 
-# Keys that act on whatever has keyboard focus: Space and Return press a
-# focused button. They are risk-checked, and the name floor reads the focused
-# element (the table element of the last `focus #N` / `type #N`, and the
-# client's `ax_focus` report).
-FOCUS_KEYS = {"return", "space"}
+# Space and Return can press a button. Both Delete keys can remove a selected item.
+DELETE_KEYS = {"delete", "forwarddelete"}
+FOCUS_KEYS = {"return", "space"} | DELETE_KEYS
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 
 
@@ -442,11 +440,11 @@ def return_may_send(el: object, app: str | None = None) -> bool:
     return not editor_text_area(el, app)
 
 
-def is_focus_key(cmd: Command) -> bool:
-    """`press` or `hold` of Space or Return: it presses whatever has focus."""
+def is_focus_key(cmd: Command, keys: set[str] = FOCUS_KEYS) -> bool:
+    """A press or hold that can activate or delete the focused selection."""
     if cmd.verb == "press":
-        return not FOCUS_KEYS.isdisjoint(cmd.args["keys"])
-    return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
+        return not keys.isdisjoint(cmd.args["keys"])
+    return cmd.verb == "hold" and cmd.args.get("key") in keys
 
 
 MODIFIER_KEYS = {"cmd", "control", "option", "shift", "fn"}
@@ -464,7 +462,7 @@ def has_line_break(text: str) -> bool:
 
 
 def presses_focus(cmd: Command) -> bool:
-    """Space or Return, including their typed equivalents."""
+    """Focus keys, including typed spaces and line breaks."""
     if cmd.verb in TEXT_VERBS:
         return bool(_PRESS.search(cmd.args["text"]))
     return is_focus_key(cmd)
@@ -860,7 +858,7 @@ class SafetyGate:
         # The held keys stay fixed throughout the text. Check each character once.
         chords = (down | {typed_key(ch)} for ch in dict.fromkeys(cmd.args["text"])) if typed else (down,)
         for keys in chords:
-            if not close_only and keys & {"delete", "forwarddelete"}:
+            if not close_only and keys & DELETE_KEYS:
                 reason = "deletes"
             elif keys & CLOSE_KEYS:
                 reason = CLOSE_REASON
@@ -1082,6 +1080,14 @@ class SafetyGate:
             return Verdict("confirm", reason, required=True)
         if rule:
             return rule
+        if is_focus_key(cmd, DELETE_KEYS):
+            # The Mac rechecks focus just before editing, in case a row replaced the field.
+            other = next((el for el in els if el.get("role") not in AX_TEXT_ROLES or el.get("inexact")), None)
+            if els and other is None:
+                cmd.edit_only = True
+            elif self.mode != "off":
+                target = element_describe(other) if other else "unknown"
+                return Verdict("confirm", f"the focused element is {target}. Delete may remove the selected item")
         if not self.needs_risk_check(cmd, held):
             return Verdict("allow")
         if allow_fast and (why := self.fast_allow(cmd, held)):

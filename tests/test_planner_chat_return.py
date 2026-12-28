@@ -645,11 +645,31 @@ def test_only_an_issued_mac_command_can_establish_fresh_focus(tmp_path, monkeypa
         async with app(tmp_path, monkeypatch) as sim:
             s = sim.session
             s.serial = s.focus_moved_serial = serial
+            s.sent_cmd_id = f"c_{serial:012d}" if serial else None
             focus = FOCUS if after is None else dict(FOCUS, after_cmd=after)
             await sim.receive("client.state", **state("com.apple.Notes", focus))
             b = s.brain()
             assert bool(b.client_focus()) is expected
             assert bool(await b.front_bundle()) is expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_focus_report_cannot_anticipate_an_unsent_command(tmp_path, monkeypatch, preview):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as sim:
+            s = sim.session
+            s.serial = int(preview)
+            key = "c_000000000001"
+            snapshot = state("com.apple.Notes", dict(FOCUS, after_cmd=key))
+            await sim.receive("client.state", **snapshot)
+            s.serial, s.sent_cmd_id = 1, key
+            assert not s.brain().client_focus()
+            await sim.receive("client.state", **snapshot)
+            assert s.brain().client_focus()
 
     asyncio.run(run())
 

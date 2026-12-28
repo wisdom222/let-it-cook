@@ -4,7 +4,7 @@ import Foundation
 import LetItCookCore
 
 enum InputFocus {
-    case ordinary, password(AXNode)
+    case ordinary, text, password(AXNode)
 
     static func read(_ pid: pid_t) -> Self? {
         guard CredentialWindows.readable(pid) else { return nil }
@@ -20,10 +20,11 @@ enum InputFocus {
         return AXNode(field).inputKind?.focus
     }
 
-    func matches(_ approved: AXNode?) -> Bool {
+    func matches(_ approved: AXNode?, editOnly: Bool = false) -> Bool {
         switch self {
-        case .ordinary: return approved == nil
-        case .password(let field): return approved.map { CFEqual(field.element, $0.element) } == true
+        case .ordinary: return !editOnly && approved == nil
+        case .text: return approved == nil
+        case .password(let field): return !editOnly && approved.map { CFEqual(field.element, $0.element) } == true
         }
     }
 }
@@ -31,13 +32,11 @@ enum InputFocus {
 private extension AXNode {
     var inputKind: (role: String, focus: InputFocus)? {
         guard let attributes = read(Self.roleKeys), let (role, sub) = Self.kind(attributes), role != "AXUnknown" else { return nil }
-        return (role, AXSearch.isSecure(role: role, subrole: sub) ? .password(self) : .ordinary)
+        if AXSearch.isSecure(role: role, subrole: sub) { return (role, .password(self)) }
+        return (role, Self.textRoles.contains(role) ? .text : .ordinary)
     }
 
-    var editableText: Bool {
-        guard let (role, focus) = inputKind else { return false }
-        return Self.textRoles.contains(role) && focus.matches(nil)
-    }
+    var editableText: Bool { inputKind?.focus.matches(nil, editOnly: true) == true }
 }
 
 /// What happened when one command ran.
@@ -113,6 +112,7 @@ public final class Executor {
     var beforeShortcut: ((pid_t) -> Bool)?
     var inputFocus: (pid_t) -> InputFocus?
     var approvedPassword: AXNode?
+    var editOnly = false
     var interrupted: Bool { interruption() != nil }
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -267,9 +267,9 @@ public final class Executor {
     private var driveKeys: PostTarget?
     private func acceptsInput(_ target: PostTarget) -> Bool {
         switch target {
-        case .process(let pid): return inputFocus(pid)?.matches(approvedPassword) == true
+        case .process(let pid): return inputFocus(pid)?.matches(approvedPassword, editOnly: editOnly) == true
         case .system:
-            guard let keyPID, inputFocus(keyPID)?.matches(approvedPassword) == true else { return false }
+            guard let keyPID, inputFocus(keyPID)?.matches(approvedPassword, editOnly: editOnly) == true else { return false }
             // A system password panel can take input without becoming frontmost.
             return !(poster is CGEventPoster) || !SecureFieldMask.liveAX.secureInput()
         }
@@ -518,6 +518,7 @@ public final class Executor {
                 // A prompt or a previous chunk can have moved focus within the same app.
                 let key = e.key ?? ""
                 if e.kind == .unicode || e.kind == .keyDown && (key == "return" || key == "space" || key == "v"
+                    || key == "delete" || key == "forwarddelete"
                     || (key.count == 1 && e.flags & Self.shortcutFlags == 0)) {
                     guard acceptsInput(keysTo ?? target) else {
                         throw RefusedInput(message: sentInput ? "action_unverified" : "input_focus_changed")
