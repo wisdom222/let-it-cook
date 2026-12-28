@@ -15,17 +15,17 @@ from pydantic import BaseModel, Field
 
 from ..commands import quote
 from ..config import load_config
-from ..server import Session, socket_path
+from ..control import REPLY_LIMIT, check_peer, socket_path
+from ..server import Session, bearer_header
+
+QUERY_TIMEOUT = 12  # first frame and capture resumption may each take five seconds
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
 
 class LocalHTTP(FastMCP):
     def streamable_http_app(self):
-        token = os.environ.get("LET_IT_COOK_MCP_TOKEN", "")
-        if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
-            raise ValueError("Set LET_IT_COOK_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
-        expected = ("Bearer " + token).encode()
+        expected = bearer_header("LET_IT_COOK_MCP_TOKEN")
         app = super().streamable_http_app()
 
         def authenticate(next_app):
@@ -59,35 +59,40 @@ class Bridge:
 
     async def close(self):
         if self.local:
-            await self.local.close()
-            self.local = None
+            local, self.local = self.local, None
+            await local.close()
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("LET_IT_COOK_PORT", "8785")))
         try:
-            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+            reader, writer = await asyncio.open_unix_connection(path, limit=REPLY_LIMIT)
         except (FileNotFoundError, ConnectionRefusedError):
-            pass
-        else:
-            try:
+            if self.used_app:
+                raise ValueError("Reconnect the Mac app before continuing this MCP session.") from None
+            if not self.local:
+                self.local = Session(load_config())
+            return await self.local.call(op, **args)
+        # An offline app, rejected peer or broken reply cannot authorize display capture.
+        self.used_app = True
+        try:
+            await self.close()
+            check_peer(writer.get_extra_info("socket"))
+            async with asyncio.timeout(QUERY_TIMEOUT if op in ("observe", "tasks", "task_status") else None):
                 writer.write(json.dumps(dict(op=op, **args)).encode() + b"\n")
                 await writer.drain()
-                response = json.loads(await reader.readline())
-            finally:
-                writer.close()
-            if "value" in response or "error" in response:
-                self.used_app = True
-                await self.close()
-            if "error" in response:
-                raise ValueError(response["error"])
+                response = json.loads(await reader.readuntil(b"\n"))
+        except TimeoutError:
+            raise ValueError("Mac app query timed out.") from None
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, RecursionError):
+            raise ValueError("Invalid reply from the Mac app.") from None
+        finally:
+            writer.close()
+        if isinstance(response, dict) and len(response) == 1:
             if "value" in response:
                 return response["value"]
-        if self.used_app:
-            # Losing a private app connection must never expand capture to a full display.
-            raise ValueError("Reconnect the Mac app before continuing this MCP session.")
-        if not self.local:
-            self.local = Session(load_config())
-        return await self.local.call(op, **args)
+            if isinstance(response.get("error"), str):
+                raise ValueError(response["error"])
+        raise ValueError("Reconnect the Mac app before continuing this MCP session.")
 
 
 def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):

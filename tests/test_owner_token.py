@@ -5,6 +5,9 @@ connect, the Rust clients, a remote client) can only make them stricter."""
 
 import asyncio
 import json
+import os
+import socket
+import struct
 from pathlib import Path
 
 import pytest
@@ -41,16 +44,18 @@ async def _create(hub, **data):
 
 
 @pytest.mark.parametrize("fields", STRANGERS)
-def test_the_apps_brain_gives_another_local_client_no_session(fields):
+def test_the_apps_brain_gives_another_local_client_no_session(fields, monkeypatch):
     """A brain the app started serves that app only. Any other
     local process gets the socket closed before a session exists, so it
     cannot plan on the user's keys or read the per-app notes."""
 
     async def run():
+        opened = []
+        monkeypatch.setattr("letitcook.server.Session", lambda *args: opened.append(True))
         hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
         answer = await _create(hub, **fields)
         assert answer.code == 1008 and "only the app that started it" in answer.reason
-        assert not hub.sessions
+        assert not hub.sessions and not opened
 
     asyncio.run(run())
 
@@ -97,6 +102,64 @@ def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
                 assert len(hub.sessions) == 1
 
     asyncio.run(run())
+
+
+def test_control_requires_the_current_mac_account_and_a_known_credential_layout():
+    from letitcook.control import check_peer
+
+    class Peer:
+        family = socket.AF_UNIX
+
+        def __init__(self, data):
+            self.data = data
+
+        def getsockopt(self, level, option, size):
+            assert (level, option) == (0, socket.LOCAL_PEERCRED)
+            return self.data[:size]
+
+    user = os.geteuid()
+    valid = struct.pack("=II", 0, user)
+    check_peer(Peer(valid))
+    for data in (b"", valid[:-1], struct.pack("=II", 1, user), struct.pack("=II", 0, user + 1)):
+        with pytest.raises(PermissionError):
+            check_peer(Peer(data))
+
+
+@pytest.mark.parametrize("side", ["service", "bridge"])
+def test_control_refusal_never_reads_the_app_or_expands_capture(monkeypatch, side):
+    from letitcook import server, mcp
+
+    def refuse(sock):
+        raise PermissionError("unverified")
+
+    async def run(path):
+        hub, bridge = Hub(Config()), mcp.Bridge()
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("rejected connection started local capture"))
+        monkeypatch.setattr(server if side == "service" else mcp, "check_peer", refuse)
+
+        done, reads = asyncio.Event(), []
+
+        async def inspect(reader):
+            reads.append(await reader.readline())
+            return "{}"
+
+        async def accept(reader, writer):
+            await hub.control(reader, writer)
+            done.set()
+
+        hub._reply = inspect
+        async with asyncio.timeout(1), await asyncio.start_unix_server(accept, path):
+            with pytest.raises((ValueError, OSError)):
+                await bridge.call("tasks")
+            await done.wait()
+        assert reads == ([] if side == "service" else [b""])
+        with pytest.raises(ValueError, match="Reconnect"):
+            await bridge.call("observe")
+        assert bridge.local is None
+
+    with socket_dir() as tmp:
+        asyncio.run(run(f"{tmp}/control"))
 
 
 @pytest.mark.parametrize("token", [None])

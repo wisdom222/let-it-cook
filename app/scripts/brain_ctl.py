@@ -13,21 +13,22 @@ import socket
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from letitcook.control import REPLY_LIMIT, check_peer, socket_path  # noqa: E402
+
 
 def call(op, **args):
     port = int(os.getenv("LET_IT_COOK_PORT", "8785"))
-    path = Path.home() / ".letitcook" / f"control-{port}.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(float(os.getenv("LET_IT_COOK_CTL_TIMEOUT", "120")))
-        s.connect(str(path))
+        s.connect(str(socket_path(port)))
+        check_peer(s)
         s.sendall(json.dumps({"op": op, **args}).encode() + b"\n")
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-    return json.loads(buf or b"{}")
+        with s.makefile("rb") as stream:
+            buf = stream.readline(REPLY_LIMIT + 1)
+    if not buf.endswith(b"\n"):
+        raise ValueError("Incomplete control reply")
+    return json.loads(buf)
 
 
 def main(argv):

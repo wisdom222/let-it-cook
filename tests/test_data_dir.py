@@ -33,6 +33,16 @@ def test_brain_tightens_a_dir_others_could_only_read(home):
     assert mode(home / ".letitcook") == 0o700
 
 
+def test_control_channel_does_not_follow_or_chmod_a_redirected_directory(home):
+    other = home / "elsewhere"
+    other.mkdir()
+    other.chmod(0o755)
+    (home / ".letitcook").symlink_to(other)
+    with pytest.raises(PermissionError):
+        socket_path(8785)
+    assert mode(other) == 0o755
+
+
 @pytest.mark.parametrize("unsafe", [0o775, 0o777, 0o757])
 def test_brain_still_refuses_a_dir_others_could_write(home, unsafe):
     (home / ".letitcook").mkdir()

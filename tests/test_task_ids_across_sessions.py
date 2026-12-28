@@ -14,7 +14,7 @@ calls), tasks seeded directly. No capture, input or model.
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 from test_server import send, until
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
@@ -24,28 +24,16 @@ from letitcook.server import Hub
 from letitcook.tasks import TaskStore
 
 
-class _Writer:
-    def __init__(self):
-        self.out = b""
-
-    def write(self, data):
-        self.out += data
-
-    async def drain(self):
-        pass
-
-    def close(self):
-        pass
-
-
-async def control(hub, **req):
-    """One MCP control request, as the bridge sends it over the brain's socket."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(json.dumps(req).encode() + b"\n")
-    reader.feed_eof()
-    w = _Writer()
-    await hub.control(reader, w)
-    return json.loads(w.out)
+async def control(hub, *, complete=True, **req):
+    """Exercise macOS peer verification and framing as well as session selection."""
+    with socket_dir() as tmp:
+        path = f"{tmp}/control"
+        async with asyncio.timeout(2), await asyncio.start_unix_server(hub.control, path):
+            reader, writer = await asyncio.open_unix_connection(path)
+            with closing(writer):
+                writer.write(json.dumps(req).encode() + (b"\n" if complete else b""))
+                writer.write_eof()
+                return json.loads(await reader.readuntil(b"\n"))
 
 
 @asynccontextmanager
@@ -75,6 +63,7 @@ def test_an_id_from_before_a_reconnect_never_answers_for_a_newer_task():
             async with app_session(h, tmp, "a") as (_, a):
                 first = a.tasks.add("Open the report", activate=True)
                 a.stopped.add(first.id)
+                assert "error" in await control(h, op="task_status", id=first.id, complete=False)
                 status = await control(h, op="task_status", id=first.id)
                 assert status["value"]["state"] == "stopped"
                 assert status["value"]["task_id"] == first.id

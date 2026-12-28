@@ -1323,6 +1323,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="require LET_IT_COOK_WS_TOKEN and allow a network listener on a trusted connection",
+    )
     serve.add_argument("--port", type=int, default=8785)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
@@ -1600,7 +1605,7 @@ def _serve(args, pipe):
         if threading.current_thread() is threading.main_thread():
             task = asyncio.current_task()
             asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: task.cancelling() or task.cancel())
-        await serve(args.host, args.port, cfg, ready)
+        await serve(args.host, args.port, cfg, ready, allow_remote=args.allow_remote)
 
     try:
         asyncio.run(run())

@@ -227,10 +227,11 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
     fired = threading.Event()
     monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == signal.SIGTERM else None)
     r, w = os.pipe()
-    exit_with_app(os.fdopen(r, "rb"))
-    assert not fired.wait(0.2)  # the app is still there
-    os.close(w)  # the app went away
-    assert fired.wait(2)
+    with os.fdopen(r, "rb") as reader:
+        with os.fdopen(w, "wb"):
+            exit_with_app(reader)
+            assert not fired.wait(0.2)  # the app is still there
+        assert fired.wait(2)
 
 
 @pytest.mark.parametrize("stop", ["terminate", "pipe"])
@@ -267,7 +268,7 @@ def test_service_shutdown_releases_the_control_socket(stop):
             ready = await asyncio.wait_for(child.stdout.readline(), 10)
             assert ready.startswith(b"ready ")
             path = Path(home) / ".letitcook" / f"control-{int(ready.split()[1])}.sock"
-            assert path.is_socket()
+            assert path.is_socket() and path.stat().st_mode & 0o777 == 0o600
             if stop == "terminate":
                 child.terminate()
             else:
@@ -289,7 +290,8 @@ def test_serve_parser_accepts_provider_flags():
 
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
-    async def fake_serve(host, port, cfg, ready):
+    async def fake_serve(host, port, cfg, ready, *, allow_remote=False):
+        assert not allow_remote
         ready(port)
 
     monkeypatch.setattr("letitcook.server.serve", fake_serve)

@@ -370,6 +370,74 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
         asyncio.run(run())
 
 
+def test_manual_service_requires_explicit_authenticated_network_access(monkeypatch, capsys):
+    from letitcook import server
+    from letitcook.cli import main
+
+    monkeypatch.setattr(server, "listen", lambda *a, **kw: pytest.fail("opened an unprotected listener"))
+    monkeypatch.delenv("LET_IT_COOK_WS_TOKEN", raising=False)
+    monkeypatch.setenv("LET_IT_COOK_MCP_TOKEN", "m" * 48)
+    for host in ("0.0.0.0", "::", "192.0.2.1", "example.invalid", ""):
+        assert main(["serve", "--host", host, "--provider", "fake", "--stt", "off"]) == 2
+        assert "--allow-remote" in capsys.readouterr().err
+    for token in ("", "short", "ab " * 17, "x" * 32 + "汉"):
+        monkeypatch.setenv("LET_IT_COOK_WS_TOKEN", token)
+        assert main(["serve", "--host", "::", "--allow-remote", "--stt", "off"]) == 2
+        err = capsys.readouterr().err
+        assert "LET_IT_COOK_WS_TOKEN" in err and (not token or token not in err)
+
+
+def test_service_bearer_is_separate_from_mac_ownership(monkeypatch, caplog):
+    import logging
+    from pathlib import Path
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+    from letitcook import server
+
+    token = "session-" + "z" * 42
+    caplog.set_level(logging.DEBUG, logger="letitcook.server.ws")
+    monkeypatch.setenv("LET_IT_COOK_WS_TOKEN", token)
+    monkeypatch.setenv(server.OWNER_TOKEN_ENV, APP_OWNER_TOKEN)
+
+    async def run(directory):
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        ready = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), ready.set_result, allow_remote=True))
+        try:
+            uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 3)}/v1/session"
+            auth = ("Authorization", "Bearer " + token)
+            for headers in ([], [("Authorization", "Bearer wrong")], [auth, auth]):
+                with pytest.raises(InvalidStatus) as error:
+                    await connect(uri, additional_headers=headers, proxy=None)
+                assert error.value.response.status_code == 401
+                assert error.value.response.headers["WWW-Authenticate"] == "Bearer"
+            async with connect(uri, additional_headers=[auth], proxy=None) as ws:
+                await send(ws, "session.create", modes=["dry-run"])
+                await asyncio.wait_for(ws.wait_closed(), 2)
+                assert ws.close_code == 1008
+            async with connect(uri, additional_headers=[auth], proxy=None) as ws:
+                await send(ws, "session.create", modes=["dry-run"], **owner_fields())
+                assert (await until(ws, "session.created"))["owner_proof"]
+            assert token not in caplog.text
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with socket_dir() as directory:
+        asyncio.run(run(directory))
+
+
+def test_incomplete_owner_setup_cannot_start_a_public_session(monkeypatch):
+    import os
+    from letitcook import server
+    from letitcook.cli import main
+
+    monkeypatch.setenv(server.OWNER_TOKEN_ENV, "too-short")
+    monkeypatch.setattr(server, "listen", lambda *a, **kw: pytest.fail("opened a listener without its owner"))
+    assert main(["serve", "--stt", "off"]) == 2
+    assert server.OWNER_TOKEN_ENV not in os.environ
+
+
 def test_http_auth(monkeypatch):
     import httpx
     import secrets
@@ -488,6 +556,73 @@ def test_an_app_disconnect_does_not_expand_an_mcp_session_to_full_screen(monkeyp
                 await bridge.call("observe")
         with pytest.raises(ValueError, match="Reconnect"):
             await bridge.call("act", lines=["click 2 3"])
+
+    with socket_dir() as tmp:
+        asyncio.run(run(f"{tmp}/control"))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b'{"offline":true}',
+        b"{}",
+        b"null",
+        b'{"value":[],"error":"x"}',
+        b'{"value":1}',
+        b'{"value":[]',
+        b"\xff",
+        b'{"value":"' + b"x" * 64 + b'"}',
+    ],
+)
+def test_first_control_reply_cannot_switch_to_display_capture(monkeypatch, response):
+    from letitcook import mcp
+
+    async def run(path):
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("unexpected local session"))
+        monkeypatch.setattr(mcp, "REPLY_LIMIT", 48)
+
+        async def reply(reader, writer):
+            await reader.readline()
+            writer.write(response + (b"" if response == b'{"value":1}' else b"\n"))
+            await writer.drain()
+            writer.close()
+
+        bridge = mcp.Bridge()
+        async with await asyncio.start_unix_server(reply, path):
+            with pytest.raises(ValueError):
+                await bridge.call("tasks")
+        with pytest.raises(ValueError, match="Reconnect"):
+            await bridge.call("observe")
+        assert bridge.local is None
+
+    with socket_dir() as tmp:
+        asyncio.run(run(f"{tmp}/control"))
+
+
+def test_control_deadline_applies_only_to_queries(monkeypatch):
+    from letitcook import mcp
+
+    async def run(path):
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        monkeypatch.setattr(mcp, "QUERY_TIMEOUT", 0.03)
+
+        async def reply(reader, writer):
+            req = json.loads(await reader.readline())
+            if req["op"] == "act":
+                await asyncio.sleep(0.05)
+                writer.write(b'{"value":["simulated"]}\n')
+                await writer.drain()
+            else:
+                await reader.read()
+            writer.close()
+
+        bridge = mcp.Bridge()
+        async with asyncio.timeout(2), await asyncio.start_unix_server(reply, path):
+            for op in ("tasks", "task_status", "observe"):
+                with pytest.raises(ValueError, match="timed out"):
+                    await bridge.call(op)
+            assert await bridge.call("act", lines=[]) == ["simulated"]
 
     with socket_dir() as tmp:
         asyncio.run(run(f"{tmp}/control"))

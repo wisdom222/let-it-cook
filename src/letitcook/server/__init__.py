@@ -8,30 +8,16 @@ import logging
 import os
 import struct
 from contextlib import closing, suppress
-from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from ..config import _is_loopback
+from ..config import ConfigError, _is_loopback
+from ..control import check_peer, socket_path
 from ..instant import InstantError
 from ..providers import provider_lifetime
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
-
-
-def socket_path(port):
-    directory = Path.home() / ".letitcook"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    info = directory.stat()
-    if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
-        # Made earlier under the default umask: others could read it but never
-        # write to it, so nothing can have been planted and tightening is safe.
-        directory.chmod(0o700)
-        info = directory.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError("~/.letitcook must be private (0700)")
-    return directory / f"control-{port}.sock"
 
 
 # The app that starts this brain puts a fresh random token here (public
@@ -50,6 +36,13 @@ OWNER_BRAIN_ROLE = b"letitcook owner brain\n"
 def take_owner_token() -> str | None:
     token = os.environ.pop(OWNER_TOKEN_ENV, None)
     return token if token and len(token) >= 32 else None
+
+
+def bearer_header(name):
+    token = os.getenv(name, "")
+    if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
+        raise ConfigError(f"Set {name} to a random token (32+ printable ASCII characters, no spaces)")
+    return ("Bearer " + token).encode()
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
@@ -97,7 +90,7 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws)
+        s = None
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -114,6 +107,7 @@ class Hub:
                 # session, so no planning on the user's keys and no notes.
                 await ws.close(1008, "this brain serves only the app that started it")
                 return
+            s = Session(self.cfg, ws)
             s.owner = proof is not None
             s.owner_proof = proof
             await s.create(first["data"])
@@ -148,19 +142,20 @@ class Hub:
         except ConnectionClosed:
             pass
         finally:
-            self.sessions.discard(s)
-            await s.close()
+            if s is not None:
+                self.sessions.discard(s)
+                await s.close()
 
     async def control(self, reader, writer):
         with closing(writer), suppress(OSError):
+            check_peer(writer.get_extra_info("socket"))
             writer.write((await self._reply(reader)).encode() + b"\n")
             await writer.drain()
 
     async def _reply(self, reader):
         try:
             async with asyncio.timeout(5):
-                line = await reader.readline()
-            req = json.loads(line)
+                req = json.loads(await reader.readuntil(b"\n"))
             if not self.sessions:
                 return '{"offline":true}'
             if len(self.sessions) > 1:
@@ -179,6 +174,8 @@ class _ProbeFilter(logging.Filter):
     other handshake failure keeps its traceback."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.INFO:
+            return False  # raw WebSocket headers and frames include credentials and screen data
         if record.getMessage() != "opening handshake failed" or not record.exc_info:
             return True
         exc = record.exc_info[1]
@@ -196,26 +193,44 @@ def ws_logger() -> logging.Logger:
 
 
 @provider_lifetime()
-async def serve(host, port, cfg, ready=None):
+async def serve(host, port, cfg, ready=None, *, allow_remote=False):
+    local = _is_loopback(host)
+    if not local and not allow_remote:
+        raise ConfigError("Use a loopback host or pass --allow-remote with LET_IT_COOK_WS_TOKEN.")
+    expected = bearer_header("LET_IT_COOK_WS_TOKEN") if allow_remote else None
+    owned = OWNER_TOKEN_ENV in os.environ
     hub = Hub(cfg, owner_token=take_owner_token())
+    if owned and not hub.owner_only:
+        raise ConfigError("Invalid app session secret. Restart Let it Cook.")
+
+    def authenticate(connection, request):
+        values = request.headers.get_all("Authorization")
+        if len(values) == 1 and values[0].isascii() and hmac.compare_digest(values[0].encode(), expected):
+            return None
+        reply = connection.respond(401, "Authorization required\n")
+        reply.headers["WWW-Authenticate"] = "Bearer"
+        return reply
 
     def accept(reader, writer):
         clients.create_task(hub.control(reader, writer))
 
     # Leave time to close sessions and reap the provider child within the
     # Mac's three-second grace period, even with a half-open local socket.
-    handshake = 0.75 if _is_loopback(host) else 10
+    handshake = 0.75 if local else 10
     async with listen(
         hub.websocket,
         host,
         port,
         max_size=8 << 20,
         origins=[None],
+        process_request=authenticate if expected else None,
         logger=ws_logger(),
         start_serving=False,
         open_timeout=handshake,
         close_timeout=handshake,
     ) as ws:
+        if not expected and not all(_is_loopback(sock.getsockname()[0]) for sock in ws.sockets):
+            raise ConfigError("Local service resolved to a network address. Use 127.0.0.1.")
         bound = ws.sockets[0].getsockname()[1]
         path = socket_path(bound)
         # Cancel stalled reads and screen waits before the socket waits for clients to exit.
@@ -225,6 +240,7 @@ async def serve(host, port, cfg, ready=None):
         ):
             opened = os.lstat(path)
             try:
+                os.chmod(path, 0o600, follow_symlinks=False)
                 await control.start_serving()
                 await ws.start_serving()
                 if ready:
