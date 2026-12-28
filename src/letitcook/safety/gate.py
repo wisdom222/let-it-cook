@@ -58,129 +58,9 @@ from ..elements import AX_TEXT_ROLES, SINGLE_LINE_ROLES, TEXT_ROLES
 from ..types import Frame
 from .quoting import ESCAPED_REASON, LINE_BREAKS, ansi_c_spells_command, spellings
 from .review import SIGNATURE, sensitive_name
+from .shell import dangerous_text
 from .terminal import read_answer
 
-# Running a script straight from the network, however it is spelled:
-# - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
-#   `| tee f | sh`), also behind a wrapper (`| env -i sh`, `| xargs sh`,
-#   `| nohup bash`, `| (sh)`, `| $SHELL`) or through output process
-#   substitution (`curl x > >(sh)`, `curl -o >(bash) x`);
-# - handed to a shell, eval or source through $(...), `...`, <(...) or zsh's
-#   =(...), wherever the fetch sits inside it (`sh -c "$(curl x)"`,
-#   `sh -c "$(echo; curl x)"`, `bash <(exec curl x)`, `zsh =(curl x)`).
-# The shell name ends at a word boundary, so checking a download
-# (`curl x | shasum`) is not denied. The pipe scan stops at a line break, so
-# prose or a Markdown table that mentions curl and bash on different lines is
-# not denied (a trailing `\` continues the line: normalize_for_deny joins it),
-# and an empty pipe segment (`| curl | 8.4 | | bash |`, a one-line table) is
-# not a pipe into bash.
-# Cost: the pipe scan stops at the next curl/wget (whose own match covers the
-# rest), and the substitution scan stops at the next shell word and skips
-# whole $(...) groups, so text is not rescanned from many starts. The
-# whitespace after the pipe is possessive (`\s*+`, Python 3.11+): the target
-# never starts with whitespace, so giving some back cannot help, and without
-# it `curl x | ` plus 1,991 spaces tried every split between this `\s*` and
-# the target's own, about 0.7 s (now under 1 ms). The slowest input found
-# (`sh$(` repeated, every group left open) takes about 10-12 ms at the
-# 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
-_SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
-_FETCH = r"\b(?:curl|wget)\b"
-# Script interpreters. After a pipe they run the fetched text when they read
-# their program from stdin: no argument at all (`curl x | python3`, `|
-# perl`, `| osascript`), or a stdin marker after the options (`-`,
-# `/dev/stdin`, `/dev/fd/0`, also after `--`), whatever follows it: the
-# installers' `curl -sSL x | python3 - --version 1.8.0`, `| perl -
-# App::cpanminus`, `| pwsh -NoProfile -`. An inline program (-c, -e, -m,
-# -r, -Command, -File) or a script file makes the fetched text data
-# (`curl x | python3 -m json.tool`, `curl x | python3 parse.py`, `curl x |
-# perl -pe 's/a/b/'`). A bare interpreter counts only at the end of the
-# command (end of line, `;`, `&`, `&&`, `)`), never before `|` or `>`, so a
-# Markdown table (`| curl | python |`) or prose (`curl | python3 >= 3.11`)
-# is not a pipe into Python.
-_INTERP = r"(?:python[0-9.]*|perl[0-9.]*|ruby|node(?:js)?|php[0-9.]*|osascript)\b"
-_PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
-_STDIN = r"(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
-_END = r"(?=\s*+(?:[;&|)#\r\n]|[0-9]*+>(?!=)|$))"
-_STDIN_INTERP = (
-    rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+"
-    rf"(?:(?:\s++--)?\s++{_STDIN}|{_END})"
-    rf"|{_PS}(?:\s++-(?!(?:c|command|commandwithargs|cwa|e|ec|encodedcommand|f|file)\b)\w++"
-    r"(?:\s++(?!-)[^\s;&|()<>]++)?)*+"
-    rf"(?:\s++(?:-(?:c|command|f|file)\s++)?{_STDIN}|{_END})"
-)
-# Programs that run the command after them: `| env -i sh`, `| xargs -0 sh -c`,
-# `| arch -arm64 sh`, `| flock /tmp/l sh`.
-_WRAP = (
-    r"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time|stdbuf|timeout|sudo|doas|"
-    r"caffeinate|unbuffer|arch|ionice|chrt|flock)"
-)
-_PIPE = r"(?<!\|)(?<!\|\s)\|(?!\|)&?"
-# The path before a wrapper or shell: anything up to its last /, except
-# whitespace and shell operators (`~/sh`, `a@b/sh`, `$HOME/bin/bash`, a soft
-# hyphen inside a directory name).
-_PATH = r"[^\s|;&()<>`]*/"
-# What runs the fetched text, after any number of opening brackets (`|
-# ((sh))`): a shell, "$SHELL", an interpreter reading stdin, `source
-# /dev/stdin`, a quoted path with spaces ("/my dir/sh"), or a substitution
-# that names a shell (`` `which sh` ``, `$(command -v bash)`); and a
-# command name that is a glob (`/bin/s?`, `/bin/[b]ash`), right after the
-# pipe or after a wrapper and its options, numbers and paths (`| nohup
-# /bin/s?`, `| flock /l /bin/s?`), not after another word (`| xargs ls
-# *.txt`).
-_TARGET = (
-    r"(?:[({]\s*+)*+"
-    rf"(?:(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?"
-    rf"(?:(?:{_PATH})?{_SHELL}|[\"']?\$\{{?SHELL\b"
-    r"|(?:source|\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"
-    rf"|\"[^\"\r\n]*/{_SHELL}\"|'[^'\r\n]*/{_SHELL}'"
-    rf"|(?:`|\$\()[^`)|;&\r\n]*?\b{_SHELL})"
-    rf"|(?:(?:{_PATH})?{_WRAP}\b(?:\s++(?:-[^\s]++|[0-9.]++|(?!-)[^\s/|;&()]*+/[^\s]*+))*\s++)?"
-    rf"(?:{_PATH})?[\w.-]*+(?:[?*]|\[[^\]\s/]++\])[\w.?*\[\]-]*+(?=\s|$|[;&|)]))"
-)
-# An interpreter reading stdin after a pipe from a fetch that has an
-# argument of its own (`curl x | ruby`, not the prose `curl or wget | ruby`).
-_INTERP_TARGET = (
-    r"(?:[({]\s*+)*+"
-    rf"(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?(?:{_PATH})?(?:{_STDIN_INTERP})"
-)
-_OPEN = r"(?:\$\(|<\(|(?<![\w\]])=\(|`)"
-_STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
-# An interpreter whose program is the fetch: a substitution as its first
-# argument after options, or as the program of -c, -e, -r, -Command
-# (`python3 <(curl x)`, `python3 -c "$(curl x)"`, `node -e "$(curl x)"`).
-# `python3 -m json.tool <(curl x)` and `python3 parse.py <(curl x)` read the
-# fetch as data.
-# Not right after "-": an option token (`-python3`) is never a start, so
-# one start's options never run over the next (`python3 -` repeated grew
-# with the square of the length).
-_INTERP_RUNS = (
-    rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+"
-    rf"(?:\s++-(?=\s|<))?(?:\s++|\s*+<(?:<<)?\s*+)[\"']?{_OPEN}[^)`]*?{_FETCH}"
-)
-# Between the shell word and the substitution: no ; & | or line break outside
-# a $(...) group, and no second shell word (its own match starts there).
-_BETWEEN = (
-    rf"(?:(?!{_OPEN}|{_STARTER})[^;&|\r\n]"
-    r"|(?:\$\(|<\(|(?<![\w\]])=\()[^)]*+\)|`[^`]*+`)*?"
-)
-_DOWNLOAD = re.compile(_FETCH, re.I)
-_REMOTE_SCRIPT = re.compile(
-    rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
-    rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
-    rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
-    rf"|{_INTERP_RUNS}",
-    re.I | re.M,
-)
-_LOCAL_DENY = re.compile(
-    r"rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    r"\bdiskutil\s+erase|csrutil\s+disable",
-    re.I | re.M,
-)
-# Characters that type as Return: line feed and carriage return, Enter
-# (U+0003), the other line breaks Python splits lines on (vertical tab, form
-# feed, file/group/record separators, next line) and the Unicode line and
-# paragraph separators.
-# The same set inside a regex character class.
 _BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
 
 # Typing a command that starts another Let it Cook agent (public #63: under
@@ -293,11 +173,6 @@ def normalize_for_deny(text: str) -> str:
     if "$'" not in out and '$"' not in out:
         return _bare_words(out)
     return "\n;\n".join(dict.fromkeys(map(_bare_words, spellings(out))))
-
-
-def dangerous_text(normalized: str) -> bool:
-    """Each remote rule requires the same download word, even after quote removal."""
-    return bool(_LOCAL_DENY.search(normalized) or (_DOWNLOAD.search(normalized) and _REMOTE_SCRIPT.search(normalized)))
 
 
 # Space and Return can press a button. Both Delete keys can remove a selected item.

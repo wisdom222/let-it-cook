@@ -149,5 +149,12 @@ def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     assert not slow, "\n".join(slow)
 
 
+def test_file_checks_scale_to_a_full_accumulated_line():
+    for prefix, unit in [("rm -", "r"), ("rm -", "f"), ("chown -", "r"), ("chmod ", "-R "), ("find / ", "item ")]:
+        short, full = (_whole(prefix, unit, n) + "5" for n in (g.TYPED_LINE_CAP // 2, g.TYPED_LINE_CAP))
+        assert not _grows(g.dangerous_text, short, full), (prefix, unit)
+        assert _ms(g.dangerous_text, full) < CAP_MS, (prefix, unit)
+
+
 if __name__ == "__main__":
     _sweep(lambda line: print(line, flush=True))

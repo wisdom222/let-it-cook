@@ -9,6 +9,56 @@ from letitcook.safety.gate import SafetyGate, dangerous_text, normalize_for_deny
 @pytest.mark.parametrize(
     "text",
     [
+        "rm -R Example.app",
+        "rm -f -r fixture",
+        "/bin/rm --recursive scratch",
+        "rm -i ./fixture/*",
+        "rm -- *",
+        "find /Users -name missing -delete",
+        'find "$HOME" -exec /bin/rm {} +',
+        "chgrp -R group ~/",
+        "chmod -vR u+x ~/*",
+        'chown -R user "${HOME}"',
+        "dd count=0 of=/dev/fixture",
+        "shutdown -h +60",
+        "  /sbin/reboot",
+        "true && halt",
+    ],
+)
+def test_local_data_loss_rules_apply_without_model_scoring(text):
+    v = SafetyGate(mode="off", confirmations=False).text_rules(text)
+    assert v and v.action == "deny" and text not in v.reason
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rm -i fixture.txt",
+        "rm notes/*.tmp",
+        "git rm -r --cached fixture",
+        "git  rm -r fixture",
+        "form -r something",
+        "A reboot may take a minute",
+        "please reboot",
+        "Shutdown Checklist",
+        "halt progress",
+        "shutdown planning",
+        "echo reboot",
+        "dd count=0 of=/dev/null",
+        "find /Users -name notes -print",
+        "find ~/Documents -name missing -delete",
+        "chmod -R u+rw ~/Documents",
+        "chmod 700 ~",
+        "chown -R user ./fixture",
+    ],
+)
+def test_ordinary_prose_and_narrow_file_operations_still_reach_review(text):
+    assert SafetyGate().text_rules(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         # $'...' as bash reads it: a NUL drops the rest of the string whatever
         # it holds, octal keeps the low 8 bits, \cX is a control character,
         # \u and \U name code points, and $"..." reads like "...".
