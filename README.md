@@ -41,6 +41,8 @@ In **Settings → General → Idle position**, choose **Follow cursor** or **Top
 
 Try “Scroll down half a page”, “Click the Search button”, “往下翻一页”, “向上滚动一点” or “点一下这里”. If speech recognition confuses “半页” and “半夜”, try “向下滚动半个屏幕” or “往上翻半個頁面”. A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
 
+In **Private** mode, try “Press Save”, “Click Preview”, “点击保存” or “點按儲存” when the shared app shows that exact button. Short requests need one unambiguous, enabled button. If a search field and a button both say Search, say “Click the Search button”. With confirmations on, push-to-talk asks you to check the direction when Next and Previous or 下一步 and 上一步 appear together. A successful press confirms delivery. Check the app for the result.
+
 For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。”
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.

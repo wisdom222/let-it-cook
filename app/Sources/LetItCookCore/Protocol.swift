@@ -342,7 +342,7 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
-    /// The frame clips this control, or a string was shortened for transport.
+    /// Clipped, shortened, or a button name also used outside the captured area.
     public var inexact: Bool?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
@@ -669,9 +669,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// The push-to-talk event whose window the Mac must still see at this point.
     public var point_id: String?
     public var element: ElementRef?
-    /// The line took the brain's fast safety path: act through AX only, and
-    /// refuse with `ax_focus_failed` rather than click or type at the
-    /// element's centre when AX focus fails.
+    /// Direct button presses and fast-path fields require a native AX action.
+    /// Refuse with `ax_focus_failed` if it would require a coordinate click.
     public var ax_only: Bool?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {

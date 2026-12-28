@@ -78,6 +78,40 @@ import Testing
         #expect(!requested.contains(kAXValueAttribute) && !requested.contains(kAXHelpAttribute))
     }
 
+    @Test func hiddenControlsDisqualifyOnlyMatchingButtonsWithoutPublishingTheirNames() throws {
+        let snap = ElementSnapshot(role: "AXButton", name: "", frame: [0, 0, 10, 10], enabled: true, pid: 42)
+        let names = ["Save Draft", "Save", "儲存", "Preview"]
+        var rows = names.enumerated().map { i, name in
+            ElementEntry(info: AXElementInfo(role: "AXButton", title: i < 2 ? name : nil, label: i < 2 ? nil : name,
+                                             x: i * 10, y: 0, w: 10, h: 10), actionable: true, snapshot: snap, ref: i)
+        }
+        let before = rows
+        var hidden = ElementReader.HiddenNames()
+        hidden.add("  SA\u{200b}VE   draft ")
+        hidden.add("儲存")
+        hidden.add("Offscreen only")
+        hidden.mark(&rows)
+        #expect(rows.map { $0.info.inexact } == [true, nil, true, nil])
+        #expect(!ElementOrdering.sameTable(before, rows))
+        let wire = try JSONEncoder().encode(rows.map(\.info))
+        #expect(!String(decoding: wire, as: UTF8.self).contains("Offscreen only"))
+    }
+
+    @Test func aDirectButtonRechecksItsWindowInTheExistingNameRead() {
+        let original = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
+        for other: AnyObject? in [original.element, AXUIElementCreateSystemWide(), nil, "wrong type" as NSString] {
+            var reads = 0
+            let control = ElementReader.Control({ keys in
+                reads += 1
+                var info = layout("AXButton")
+                if keys.contains(kAXWindowAttribute) { info[kAXWindowAttribute] = other }
+                return info
+            }, window: original)
+            #expect((control != nil) == (other === original.element))
+            #expect(reads == 2)
+        }
+    }
+
     @Test func malformedAndNonfiniteBoundsDoNotProduceAFrame() {
         let info = layout("AXButton")
         #expect(AXNode.rect(info[kAXSizeAttribute], info[kAXPositionAttribute]) == nil)

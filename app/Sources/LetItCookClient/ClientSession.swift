@@ -1839,7 +1839,7 @@ public final class ClientSession {
             }
         }
         if let n = command.element {
-            guard let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n) else {
+            guard let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true) else {
                 return finish(cmd, .staleTarget)
             }
             let field = ref.search == nil ? nil : tables.searchField(ref, button: entry) { CFEqual($0.element, $1.element) }
@@ -1968,7 +1968,7 @@ public final class ClientSession {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true, searchField: field)
+                                             axOnly: cmd.ax_only == true, searchField: field, window: entry.window)
             } else {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
                                       findWindow: document)

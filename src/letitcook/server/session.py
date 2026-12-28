@@ -752,9 +752,10 @@ class Session:
                 frame = self.ring.visible()
                 if frame and frame.meta.get("meta_received") and self.clock.now() - frame.t <= 1.5:
                     point.update(frame=frame, table=self.current_table() if self.private_capture else None)
-        return self._listen(pcm, early, point, request_id, scope)
+        table = self.current_table(pending=True) if self.target_app else None
+        return self._listen(pcm, early, point, request_id, scope, layout, table)
 
-    async def _listen(self, pcm, early, point, request_id, scope):
+    async def _listen(self, pcm, early, point, request_id, scope, layout, table):
         try:
             failure = None
             text = clean_transcript(await self.transcribe(pcm, early, request_id))
@@ -785,6 +786,9 @@ class Session:
                     self.validate_mode(self.mode)
                     self.start_instant(text, intent, user=True, point=point)
                     return
+            if self.target_app and self.mode != "guide" and instant.direct_button(text):
+                if table is not self.current_table(pending=True) or layout != self.instant_target()[1]:
+                    raise instant.TargetChanged()
             await self.start(text, user=True, point=point, spoken_id=request_id or "")
         except instant.InstantError as exc:
             self.break_continuity()
@@ -1486,11 +1490,17 @@ class Session:
             if intent and intent.browser and not self.keys_on_target(mode):
                 await self.emit("error", code="instant", message="Keys are elsewhere. Share the browser and try again.")
                 return
+            table = None
             if intent is None and user and self.target_app and not self.local:
                 intent = instant.label_request(text)
                 if not intent and mode != "guide":
                     # Match a candidate without blocking the socket that delivers its AX update.
-                    intent = instant.named(text, self.current_table(pending=True), short=self.query_templates)
+                    table = self.current_table(pending=True)
+                    intent = instant.named(text, table, short=self.query_templates)
+                    if intent and intent.bare_button and not self.private_capture:
+                        raise instant.InstantError("Share the app in Private mode first.")
+                    if not intent and instant.direct_button(text):
+                        raise instant.InstantError("Check the button name and shared app.")
             if intent is not None:
                 target = None
                 if spoken_id is not None and intent.gesture and "point.window" in self.capabilities:
@@ -1498,10 +1508,12 @@ class Session:
                         raise instant.InstantError("Point again and repeat the request.")
                     intent = replace(intent, point_id=spoken_id)
                 review = spoken_id is not None and self.confirmations and mode in ("background", "drive")
-                if review and (name := intent.review_key):
+                if review and (prompt := intent.press_review(table)):
                     with self.input_review("target") as target:
-                        if not await self.confirm(f"Press the {name.upper()} key?"):
-                            raise instant.InstantError("Key press canceled.")
+                        if not await self.confirm(prompt):
+                            raise instant.InstantError("Press canceled.")
+                        if table is not None and table is not self.current_table(pending=True):
+                            raise instant.TargetChanged()
                     self.validate_mode(mode)
                 return self.start_instant(text, intent, mode, decider, user=user, point=point, target=target)
         if not routine and user and mode in ("background", "drive") and is_repeat(text):
@@ -1752,11 +1764,13 @@ class Session:
             return None
         return self.elements.for_frame(frame, pending=pending)
 
-    async def synced_table(self, timeout=0.12):
+    async def synced_table(self, timeout=0.12, *, bound=False):
         """Only task workers can wait for AX. Always recheck the newest frame after yielding."""
         frame = self.ring.newest()
         if frame and self.frame_ready(frame):
             await self.elements.wait_for(frame, timeout)
+            if bound:
+                await self.wait_layout()  # an unchanged table cannot certify the window
         return self.current_table()
 
     def table_layout(self, table):
@@ -1872,7 +1886,7 @@ class Session:
             point
             or intent.gesture
             or intent.shortcut_effect
-            or len(intent.controls) == 2
+            or intent.controls
             or (self.mode == "drive" and intent.kind not in ("open", "switch", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
@@ -1910,7 +1924,7 @@ class Session:
                 if point:
                     await self.wait_layout()
                 if reading or intent.table:
-                    table = await self.synced_table()
+                    table = await self.synced_table(bound=bool(intent.table))
                 frame = self.ring.newest() or frame
                 if target:
                     b.executor.instant_target = self.check_target(target)  # recheck after any safety decision

@@ -101,6 +101,11 @@ import Testing
         #expect(s.matching(rows, truncated: true, sameRef: ==) == id)
         #expect(s.matching(rows, truncated: false, sameRef: ==) == nil)
         var changed = rows
+        changed[0].window = 51
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+        changed[0].window = nil
+        #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+        changed = rows
         changed[0].ref = 2
         #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
         changed = rows
@@ -112,6 +117,24 @@ import Testing
         changed = rows
         changed[0].info.inexact = true
         #expect(s.matching(changed, truncated: true, sameRef: ==) == nil)
+    }
+
+    @Test func nativeButtonPressRequiresTheLatestCompleteTable() {
+        var s = ElementTableStore<Int>()
+        var (rows, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 1)])
+        let id = s.add(rows)
+        #expect(s.lookup(table: id, n: 1, axOnly: true)?.ref == 1)
+        rows[0].info.inexact = true
+        let ambiguous = s.add(rows)
+        #expect(s.lookup(table: id, n: 1, axOnly: true) == nil)
+        #expect(s.lookup(table: ambiguous, n: 1, axOnly: true) == nil)
+        #expect(s.lookup(table: id, n: 1)?.ref == 1)
+        rows[0].info.inexact = nil
+        let cut = s.add(rows, truncated: true)
+        #expect(s.lookup(table: cut, n: 1, axOnly: true) == nil)
+        rows[0].window = nil
+        let orphan = s.add(rows)
+        #expect(s.lookup(table: orphan, n: 1, axOnly: true) == nil)
     }
 
     @Test func searchFollowsTheTwoHandlesAcrossRenumberingOnly() {

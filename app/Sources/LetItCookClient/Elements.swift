@@ -24,7 +24,7 @@ public enum ElementReader {
         let box: (x: Int, y: Int, w: Int, h: Int)?
         let children: [AXNode]
 
-        init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil,
+        init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil, window: AXNode? = nil,
               readFieldValues: Bool = true, incomplete: () -> Void = {}) {
             guard let layout = read(Self.layout), let kind = AXNode.kind(layout),
                   layout[kAXEnabledAttribute] == nil || layout[kAXEnabledAttribute] is Bool else {
@@ -48,8 +48,12 @@ public enum ElementReader {
             let readValue = box != nil && (readFieldValues || !field)
             var keys = mapping == nil ? Self.names : AXNode.labels
             if box != nil { keys = readValue ? Self.content : Self.details }
+            if window != nil { keys.append(kAXWindowAttribute) }
             if mapping != nil && !field { keys.append(kAXChildrenAttribute) }
             guard let fields = read(keys), let current = AXNode.kind(fields), current == kind else { incomplete(); return nil }
+            if let window {
+                guard let now = fields[kAXWindowAttribute], CFEqual(now, window.element) else { return nil }
+            }
             func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
             title = text(kAXTitleAttribute)
             label = text(kAXDescriptionAttribute)
@@ -93,15 +97,42 @@ public enum ElementReader {
         return control.snapshot(f, pid: n.pid)
     }
 
+    /// A named button can have a twin outside the capture. Use labels from
+    /// the existing walk locally. Only the visible row gets an inexact flag.
+    struct HiddenNames {
+        private var names = Set<String>()
+
+        private func key(_ name: String) -> String {
+            let visible = name.unicodeScalars.filter { $0.properties.generalCategory != .format }
+            return String(visible).split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
+        }
+
+        mutating func add(_ name: String) {
+            if !name.isEmpty { names.insert(key(name)) }
+        }
+
+        func mark<Ref>(_ rows: inout [ElementEntry<Ref>]) {
+            guard !names.isEmpty else { return }
+            for i in rows.indices where rows[i].info.role == "AXButton" {
+                if let name = rows[i].info.title ?? rows[i].info.label, names.contains(key(name)) {
+                    rows[i].info.inexact = true
+                }
+            }
+        }
+    }
+
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, entries, incomplete) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000) { node, info, control, f, window in
+        var hidden = HiddenNames()
+        let (_, entries, incomplete) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000,
+                                                       offscreen: { hidden.add($0) }) { node, info, control, f, window in
             let snap = control.snapshot(f, pid: node.pid)
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node, window: window)
         }
-        let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
+        var (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
+        hidden.mark(&numbered)
         return (numbered, cut || incomplete)
     }
 }

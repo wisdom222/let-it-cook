@@ -1052,12 +1052,10 @@ public final class Executor {
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
     /// the element (the same path, and checks, as pixel commands).
-    /// `axOnly` (the brain's fast safety path): never fall back to a click or
-    /// typed keys at the element's centre when AX focus or press fails;
-    /// refuse with `ax_focus_failed` instead, so the brain checks the line
-    /// the normal way before it is sent again.
+    /// With `axOnly`, refuse with `ax_focus_failed` if the action requires
+    /// a click or keys at the element's centre. Direct buttons never retry.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false, searchField: ElementEntry<AXNode>? = nil) -> ExecOutcome {
+                               axOnly: Bool = false, searchField: ElementEntry<AXNode>? = nil, window: AXNode? = nil) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -1065,7 +1063,9 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return .refused(Self.guideRefusal) }
         guard let pid = appPID else { return .refused("no_target_app") }
         guard expected.pid == pid, node.pid == pid, CredentialWindows.readable(pid) else { return .refused("off_target_element") }
-        guard let control = ElementReader.Control(node.read), let frame = control.frame else {
+        let direct = axOnly && expected.role == "AXButton"
+        guard !direct || window != nil, let control = ElementReader.Control(node.read, window: direct ? window : nil),
+              let frame = control.frame else {
             return .refused("stale_target", detail: "element gone")
         }
         let now = control.snapshot(frame, pid: pid)

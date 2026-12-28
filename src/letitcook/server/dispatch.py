@@ -321,6 +321,7 @@ class WireSink(Executor):
             if image is None:
                 return ExecResult(cmd, error="bad_command: nothing to copy in that region")
             item["image"] = image
+        button = cmd.verb == "el_press" and self.instant and not self.instant.text
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
                 return ExecResult(cmd, error="no element table")
@@ -328,9 +329,8 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if self.search and cmd.verb == "el_press":
                 item["element"]["search"] = self.search
-            if cmd.args.get("ax_only"):
-                # The line took the gate's fast path: no click or keys at the
-                # element's centre if AX focus fails (ax_focus_failed).
+            if cmd.args.get("ax_only") or button:
+                # A named press must never turn into a click at the element's centre.
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
@@ -342,9 +342,9 @@ class WireSink(Executor):
         point = cmd.activation if not self.releasing() and s.elements.expected else None
         if bound or point:
             checked = self.bound_table if bound else self.checked_table
-            table = s.current_table()
+            table = None if bound else s.current_table()
             if table is None and checked is not None and not self.stopping():
-                table = await s.synced_table()
+                table = await s.synced_table(bound=bound)
         if self.stopping():
             # The label or the AX check could have yielded to a stop.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
@@ -362,7 +362,7 @@ class WireSink(Executor):
                 bound or table is None or checked is None or table.at(*point) != checked.at(*point)
             ):
                 return ExecResult(cmd, error="stale_target")
-            if bound and self.search and not table.observed_after(self.edit_mark, latest, s.ring):
+            if bound and (table.truncated or self.search and not table.observed_after(self.edit_mark, latest, s.ring)):
                 return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
@@ -423,6 +423,8 @@ class WireSink(Executor):
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
+        if button and s.mode != "dry-run" and observed.get("via") != "ax-press":
+            result.error = "action_unverified"
         if cmd.verb == "open":
             app = observed.get("open") == "app"
             verified = app and observed.get("via") == "workspace"

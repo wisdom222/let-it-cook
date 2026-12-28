@@ -205,11 +205,14 @@ def parse_table(data: dict) -> ElementTable:
         raise ValueError("invalid element table id")
     if _int(seq) is None or seq < 0:
         raise ValueError("invalid element table frame_seq")
+    if type(data.get("truncated", False)) is not bool or data.get("unchanged", False) is not False:
+        raise ValueError("invalid element table flags")
     if not (isinstance(frame, list) and len(frame) == 2 and all(_int(v) is not None and v > 0 for v in frame)):
         raise ValueError("invalid element table frame size")
     w, h = frame
     out = parse_controls(els, w, h, numbered=True)
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
+    # An unknown overlay or discarded row can hide another matching control.
+    capped = len(out) != len(els) or any("layer" in e and e["layer"] not in LAYERS for e in els)
     source = data.get("after_search")
     if source is not None and (not isinstance(source, str) or not 1 <= len(source) <= 128):
         raise ValueError("invalid search command id")
@@ -237,11 +240,10 @@ def parse_controls(els, w: int, h: int, *, numbered=False) -> dict[int, dict]:
             raise ValueError("invalid element")
         x, y, ew, eh = box
         secure = "secure" in f"{role} {e.get('subrole')}".lower()
+        if type(e.get("enabled", True)) is not bool or type(e.get("inexact", False)) is not bool:
+            raise ValueError("invalid control flags")
         if not numbered and (
-            type(e.get("enabled", True)) is not bool
-            or type(e.get("inexact", False)) is not bool
-            or secure
-            or not (0 <= x < x + ew <= w and 0 <= y < y + eh <= h)
+            secure or ("layer" in e and e["layer"] not in LAYERS) or not (0 <= x < x + ew <= w and 0 <= y < y + eh <= h)
         ):
             raise ValueError("incomplete Live controls")
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
@@ -306,7 +308,7 @@ class ElementStore:
                 if t.read_seq is None:
                     t.read_seq = t.frame_seq
                 t.frame_seq = seq
-                if "after_search" in data or "elements" in data or data.get("truncated"):
+                if "after_search" in data or "elements" in data or data.get("truncated", False) is not False:
                     # Contradictory updates cannot attest or authorize a submission.
                     t.truncated = True
                     t.after_search = None

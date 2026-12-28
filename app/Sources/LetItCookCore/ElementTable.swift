@@ -89,8 +89,10 @@ public enum ElementOrdering {
 
     public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>],
                                       sameRef: (Ref, Ref) -> Bool = { _, _ in true }) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy {
-            $0.info == $1.info && $0.snapshot == $1.snapshot && sameRef($0.ref, $1.ref)
+        a.count == b.count && zip(a, b).allSatisfy { old, new in
+            guard old.info == new.info, old.snapshot == new.snapshot, sameRef(old.ref, new.ref) else { return false }
+            if let first = old.window, let second = new.window { return sameRef(first, second) }
+            return old.window == nil && new.window == nil
         }
     }
 }
@@ -119,10 +121,14 @@ public struct ElementTableStore<Ref> {
         return id
     }
 
-    public func lookup(table: String, n: Int) -> ElementEntry<Ref>? {
-        guard n > 0, let rows = tables.last(where: { $0.id == table })?.entries else { return nil }
-        if n <= rows.count, rows[n - 1].info.n == n { return rows[n - 1] }
-        return rows.last { $0.info.n == n }
+    public func lookup(table: String, n: Int, axOnly: Bool = false) -> ElementEntry<Ref>? {
+        guard n > 0, let t = tables.last(where: { $0.id == table }) else { return nil }
+        let rows = t.entries
+        let row = n <= rows.count && rows[n - 1].info.n == n ? rows[n - 1] : rows.last { $0.info.n == n }
+        if axOnly, let row, row.info.role == "AXButton" {
+            guard latest == table, !t.truncated, row.info.inexact != true, row.window != nil else { return nil }
+        }
+        return row
     }
 
     /// A row may move when typing changes the list. Both original handles must survive.

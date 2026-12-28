@@ -61,6 +61,7 @@ public enum AXSearch {
 
     /// Build either wire rows or actionable entries directly from the same AX read.
     static func collect<Row>(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, readFieldValues: Bool = true,
+                             offscreen: (String) -> Void = { _ in },
                              row: (AXNode, AXElementInfo, ElementReader.Control, CGRect, AXNode?) -> Row) -> (String?, [Row], Bool) {
         guard let a, let m = mapping, !CredentialWindows.hidden(a) else { return (nil, [], false) }
         let pid = a.processIdentifier, root = AXNode.application(pid: pid)
@@ -104,6 +105,9 @@ public enum AXSearch {
                        return sharingIndicator(f, panel: panel.frame, modal: panel.attr(kAXModalAttribute) as? Bool, over: frame)
                    }) { continue }
                 out.append(row(n, info, control, f, window))
+            } else if control.box == nil, ElementReader.actionable.contains(role) {
+                offscreen(title)
+                offscreen(label)
             }
             if !control.children.isEmpty {
                 let own = title.isEmpty ? label : title

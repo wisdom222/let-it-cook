@@ -132,13 +132,17 @@ def test_line_parser_threads_the_table_in_grid_space():
 def test_table_privacy_and_validation():
     off = dict(n=5, role="AXMenuBarItem", title="File", x=0, y=-30, w=30, h=20)  # outside the frame
     t = table(FIELD, off, RESULT)
-    assert sorted(t.elements) == [1, 4]
+    assert sorted(t.elements) == [1, 4] and t.truncated
+    assert table(SEARCH, dict(FIELD, layer="unknown")).truncated
     assert t.get(1)["placeholder"] == "Search" and "x" in t.get(1)
     noisy = dict(FIELD, title="a\nb\x00c" + "z" * 500)
     assert "\n" not in table(noisy).get(1)["title"] and len(table(noisy).get(1)["title"]) == 200
     for bad in [
         dict(payload(FIELD), table=""),
         dict(payload(FIELD), frame=[0, 10]),
+        dict(payload(SEARCH), truncated=0),
+        payload(dict(SEARCH, enabled=0)),
+        payload(dict(SEARCH, inexact=None)),
         dict(payload(FIELD), elements=[dict(FIELD, n="1")]),
         dict(payload(FIELD), elements=[FIELD, FIELD]),
         payload(dict(FIELD, x=-100), FIELD),
@@ -531,7 +535,7 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
         async with client(decider="fake") as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD, SEARCH))
             await asyncio.sleep(0.05)
-            await send(ws, "input.text.append", text="press search")
+            await send(ws, "input.text.append", text="press search and check the results")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await ws.send(frame(18, "red"))
             await send(

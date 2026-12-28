@@ -13,6 +13,7 @@
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   except undo, require a browser or the Mac's Find menu
     press <key chord>          -> press <chord>
+    press Save | 点击保存       -> press #N on a unique button in the shared app
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
@@ -166,6 +167,7 @@ class Intent:
     table: str = ""  # element ids only have meaning in this exact table
     control_label: str = ""
     controls: tuple[int, ...] = ()  # one control, or field then submit button
+    bare_button: bool = False  # "Press Save" omits the role, so other roles can collide
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
@@ -177,7 +179,7 @@ class Intent:
     def resolve(self, table, *, typed=""):
         """Recheck the same named controls, without parsing speech again."""
         wanted = ("field", "button") if len(self.controls) == 2 else ("field",) if self.text else ("button",)
-        return table and named_controls(table, self.control_label, wanted, typed)
+        return table and named_controls(table, self.control_label, wanted, typed, bare=self.bare_button)
 
     @property
     def gesture(self) -> bool:
@@ -200,6 +202,15 @@ class Intent:
             key = self.keys[0]
             if key == "end" or (len(key) == 1 and key.isalnum()):
                 return key
+        return None
+
+    def press_review(self, table) -> str | None:
+        """Speech can also reverse 上一步 and 下一步 in a complete sentence."""
+        if key := self.review_key:
+            return f"Press the {key.upper()} key?"
+        if table and not self.text and (other := _OPPOSITE.get(self.control_label.casefold())):
+            if any(el["role"] == "AXButton" and element_name(el).casefold() == other for el in table.elements.values()):
+                return f"Press “{self.control_label}”?"
         return None
 
 
@@ -455,6 +466,7 @@ def _action_phrase(s: str) -> bool:
         or re.fullmatch(rf"[\u3400-\u9fff]{{1,3}}[击擊]{_HERE}|[去翻][上下]一{_PAGE}", s)
         or _SHORTCUT.fullmatch(s)
         or _BUTTON.fullmatch(s)
+        or _BARE_BUTTON.fullmatch(s)
         or _FIELD.fullmatch(s)
         or re.fullmatch(r"type \w+", s, re.I)
         or (re.fullmatch(r"open(?:\s+\w+){1,4}", s, re.I) and not _TASKY.search(s))
@@ -562,7 +574,23 @@ def spoken_search(text: str, *, correction: str | None = None, short=False) -> t
 
 
 _BUTTON = re.compile(r"(?:click|press) (?:the )?([\w -]{2,50}) button|" + ZH_CLICK + r"(.{2,50}?)按[钮鈕]", re.I)
+# Without an explicit role, accept only common standalone Mac labels. No
+# inferred keys, relative positions, confirmations or translations.
+_COMMON_BUTTON = (
+    r"save|save draft|save as|preview|search|refresh|next|previous|show more|show details|"
+    r"保存|存储|儲存|保存草稿|另存[为為]|预览|預覽|搜索|搜尋|刷新|上一步|下一步|显示更多|顯示更多|显示详情|顯示詳細資訊"
+)
+_BARE_BUTTON = re.compile(rf"(?:click |press |{ZH_CLICK} *)({_COMMON_BUTTON})", re.I | re.ASCII)
+_OPPOSITE = {"上一步": "下一步", "下一步": "上一步", "next": "previous", "previous": "next"}
 _CONTROL = {"AXButton": "button", **dict.fromkeys(FAST_INPUT_ROLES, "field")}
+
+
+def direct_button(text):
+    """A missing or ambiguous common button is never a request to guess a click."""
+    s = _request(text).rstrip(".!。！")
+    if button := _BUTTON.fullmatch(s):
+        return re.fullmatch(_COMMON_BUTTON, (button[1] or button[2]).strip(), re.I | re.ASCII)
+    return _BARE_BUTTON.fullmatch(s)
 
 
 def named(text, table, *, typed="", short=False) -> Intent | None:
@@ -577,6 +605,7 @@ def named(text, table, *, typed="", short=False) -> Intent | None:
         raise InstantError("Check the search term, field and button.")
     if not table or table.truncated or len(text) > 300 or not text.isprintable():
         return None
+    bare = False
     if field := _FIELD.fullmatch(s):
         label = field[3] or "Search"
         wanted = ("field", "button") if field[2] or field[5] else ("field",)
@@ -588,16 +617,20 @@ def named(text, table, *, typed="", short=False) -> Intent | None:
     elif button := _BUTTON.fullmatch(s):
         label = (button[1] or button[2]).strip()
         wanted, value = ("button",), ""
+    elif button := _BARE_BUTTON.fullmatch(s):
+        label, wanted, value, bare = button[1], ("button",), "", True
     else:
         return None
     if not fast_name_ok(label) or _TASKY.search(label) or _ZH_TASK.search(label):
         return None
-    if controls := named_controls(table, label, wanted, typed):
-        return Intent("element", text=value, table=table.table, controls=controls, control_label=label)
+    if controls := named_controls(table, label, wanted, typed, bare=bare):
+        return Intent(
+            "element", text=value, table=table.table, controls=controls, control_label=label, bare_button=bare
+        )
     return None
 
 
-def named_controls(table, label, wanted, typed):
+def named_controls(table, label, wanted, typed, *, bare=False):
     """Recheck uniqueness before and after submission, independent of row numbering."""
     if table.truncated:
         return None
@@ -607,8 +640,14 @@ def named_controls(table, label, wanted, typed):
         if el.get("layer") or el.get("dialog"):
             return None
         kind = _CONTROL.get(el["role"])
-        if kind not in wanted or element_name(el).casefold() != label:
+        if not bare and kind not in wanted:
             continue
+        if element_name(el).casefold() != label:
+            if bare and el.get("label", "").casefold() == label:
+                return None  # a second name on a different control
+            continue
+        if bare and (kind != "button" or not (el.get("title") or el.get("label"))):
+            return None
         if kind in hits or not visible_control(el, table):
             return None
         if not (el.get("title") or el.get("label") or el.get("placeholder")):

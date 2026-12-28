@@ -580,6 +580,8 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                             else:
                                 result = dict(cmd_id=c["cmd_id"], ok=True, at=time.monotonic() - t0)
                                 changed = verb == "scroll" or fx.apply(c["line"])
+                                if c["line"] == "press #2" and ref.get("n") == 2:
+                                    result["observed"] = {"via": "ax-press"}
                             await event("computer.command.results", results=[result])
                             if verb in ACTS and result["ok"]:
                                 mark("action")

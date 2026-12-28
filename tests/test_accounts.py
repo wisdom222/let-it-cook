@@ -16,7 +16,8 @@ from letitcook import accounts
 
 
 @pytest.fixture
-def home(tmp_path: Path) -> Path:
+def home(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     (tmp_path / ".local/bin").mkdir(parents=True)
     return tmp_path
 
@@ -48,14 +49,17 @@ def test_signed_in_signed_out_and_missing(home):
     assert found == {"codex": accounts.SIGNED_IN, "claude": accounts.SIGNED_OUT}
 
 
-def test_missing_cli(home, monkeypatch):
-    # Nothing under this home, and the usual system folders hidden: not found.
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+def test_missing_cli(home):
     assert detect(home) == {c.id: accounts.MISSING for c in accounts.CLIS}
 
 
-def test_every_status_command(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+def prepare(home):
+    # Keep macOS's first launch check of a new file outside the measured interval.
+    for name in ("codex", "claude", "agy"):
+        subprocess.run([home / ".local/bin" / name, "--prepare-test"], env={}, cwd=home, check=True, timeout=30)
+
+
+def test_every_status_command(home):
     fake(home, "codex", 'echo "Logged in using an API key - sk-***"')
     fake(
         home,
@@ -63,6 +67,7 @@ def test_every_status_command(home, monkeypatch):
         '[ "$1 $2" = "auth status" ] || exit 9; echo \'note\'; echo \'{"loggedIn": true, "subscriptionType": "max"}\'',
     )
     fake(home, "agy", '[ "$1 $2" = "login --status" ] && exit 0; exit 1')
+    prepare(home)
     found = detect(home)
     assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
     lines = accounts.summary({name: accounts.Status(state) for name, state in found.items()})
@@ -70,14 +75,11 @@ def test_every_status_command(home, monkeypatch):
     assert "Anthropic API key" in lines[1]
 
 
-def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+def test_a_hanging_cli_times_out_without_holding_up_the_others(home):
     fake(home, "codex", "exec sleep 30")
     fake(home, "claude", "sleep 30 &\nwait")  # leaves a child holding the pipe
     fake(home, "agy", "exit 0")
-    # Keep macOS's first launch check of a new file outside the measured interval.
-    for name in ("codex", "claude", "agy"):
-        subprocess.run([home / ".local/bin" / name, "--prepare-test"], env={}, cwd=home, check=True, timeout=30)
+    prepare(home)
     timeout = 4
     start = time.monotonic()
     found = detect(home, timeout=timeout)
@@ -102,7 +104,6 @@ def test_only_the_matching_cli_sees_its_config(home):
 
 
 def test_an_untrusted_cli_is_never_run(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     marker = home / "ran"
     fake(home, "agy", f"touch {marker}; exit 0")
     folder = home / ".local/bin"

@@ -205,6 +205,7 @@ def test_stop_while_waiting_for_a_result_never_retries_or_completes(tmp_path, mo
 def test_press_alone_only_promises_delivery(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as c:
+            c.reply = dict(ok=True, observed={"via": "ax-press"})
             result = await c.ask("Click the Search button.")
             assert c.lines == ["press #2"] and result["outcome"] == "completed"
             assert "press #2 (ok)" in result["notes"][-1]
