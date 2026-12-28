@@ -239,6 +239,12 @@ We also paused a synthetic sink while another thread stopped speech. At [62b3633
 
 Reading PCM16 directly into the float buffer removed a temporary sample array. Converting 960 samples took 178 ns before and 43 ns after. At 2,400 samples the times were 315 and 114 ns. These are medians from 25 alternating pairs of optimized Swift batches of 2,500 and 1,000 conversions respectively, after two warm-up pairs. They measure conversion into a preallocated buffer with the level meter off. The [offline tests](../app/Tests/LetItCookClientTests/SpokenReplyTests.swift) check the optional meter and unaligned input.
 
+### Live playback
+
+An offline AVAudioEngine and a loopback WebSocket replayed 140 sessions. At 6136069 the client returned all 280 attenuated playback packets. With the echo check it silenced 274 of 280 during concurrent Swift tests, then 280 of 280 on each of three isolated repeats. The fixture waited 18 ms for playback callbacks. All runs preserved the other 1,120 packets byte for byte, including unplayed audio, overlapping voices, short tails, interruptions and push-to-talk. The [tests](../app/Tests/LetItCookClientTests/LiveEchoTests.swift) use manual rendering with no hardware input or output.
+
+On a separate set of 1,296 synthetic Mandarin and English samples, the [matcher](../app/Sources/LetItCookClient/LiveEcho.swift) silenced all pure copies at gains of 0.04 to 0.97 in either polarity and lags up to 400 ms. It preserved all 1,296 mixtures with a second speaker 24 dB below the reply. A reflection at 12% gain delayed by six samples reduced suppression to 4 of 1,296. This check is for near-exact feedback. It does not establish speakerphone performance. Optimized Swift took about 24 µs per 40 ms packet at the median with a full reference.
+
 ### Live text and reading
 
 An offline probe sent 40 answers each at 48, 360 and 800 fragments. English, simplified and traditional Chinese, emoji and combining marks were split every 2, 4 or 6 Unicode scalars. Freefall 67d3757 and Let it Cook 2966450 retained only the last 400 scalars of all 80 long answers. With [byte offsets](../protocol/README.md), all 120 matched. At 800 fragments the serialized events occupied 7.97 MB, down from 65.83 MB in both earlier versions.

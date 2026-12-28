@@ -441,7 +441,7 @@ public final class ClientSession {
         connection.onMedia = { [weak self] m in
             guard let self, self.brainVerified, self.live != nil, m.kind == .voice, self.playVoice, !self.stopped,
                   self.onDesktop else { return }
-            self.liveCaption().play(m.payload, on: self.voice)
+            self.voice.playLive(m.payload, caption: self.liveCaption())
         }
         connection.onClose = { [weak self] why in
             guard let self, self.onDesktop else { return }
@@ -853,7 +853,8 @@ public final class ClientSession {
                 retryAudio = nil  // never recognize a truncated instruction
             } else { take.pcm.append(chunk) }
         }
-        connection.send(media: MediaFrame(kind: microphoneKind, ts: clock.now(), seq: seq, payload: chunk))
+        let payload = live != nil && speakLive ? voice.microphone(chunk) : chunk
+        connection.send(media: MediaFrame(kind: microphoneKind, ts: clock.now(), seq: seq, payload: payload))
     }
 
     final class AudioRetry {

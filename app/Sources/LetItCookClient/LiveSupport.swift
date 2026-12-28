@@ -237,9 +237,26 @@ public final class VoicePlayer {
         return graph
     }()
     private var lastPacket: UUID?
+    private var echo: LiveEcho?
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
+
+    func playLive(_ pcm: Data, caption: AudioCaption) {
+        if echo == nil || !engine.isRunning { echo = LiveEcho() }
+        // Give the caption and echo check a playback clock even for large network packets.
+        // Normally 20 ms per buffer. Never schedule more than 64 for one packet.
+        let size = max(960, 2 * ((pcm.count + 127) / 128))
+        for i in stride(from: pcm.startIndex, to: pcm.endIndex, by: size) {
+            caption.play(pcm[i...].prefix(size), on: self)
+            if !engine.isRunning { break }  // do not retry a failed device on every slice
+        }
+    }
+
+    func microphone(_ pcm: Data) -> Data {
+        guard let echo, engine.isRunning else { return pcm }
+        return echo.filter(pcm)
+    }
 
     public func play(_ pcm: Data, played: @escaping () -> Void = {}) {
         let n = pcm.count / 2
@@ -259,7 +276,13 @@ public final class VoicePlayer {
         lastPacket = id
         // An offline graph has no output device to acknowledge playback.
         let completion: AVAudioPlayerNodeCompletionCallbackType = engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
-        node.scheduleBuffer(buf, completionCallbackType: completion) { [weak self] _ in
+        node.scheduleBuffer(buf, completionCallbackType: completion) { [weak self, weak echo] _ in
+            if let echo {
+                let when = ContinuousClock.now
+                DispatchQueue.main.async {
+                    echo.played(UnsafeBufferPointer(start: buf.floatChannelData![0], count: n), at: when)
+                }
+            }
             played()
             // Let the next chunk arrive. Never stop a node on its audio callback.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -278,6 +301,7 @@ public final class VoicePlayer {
     public func flush() { stop() }
 
     public func stop() {
+        echo = nil  // stop() can itself trigger callbacks for unplayed buffers
         guard lastPacket != nil else { return }
         lastPacket = nil
         node.stop()
