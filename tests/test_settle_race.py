@@ -178,6 +178,19 @@ def test_changed_since_ignores_late_pre_input_frames_and_remembers_evicted_chang
     assert ring.changed_since(mark)
 
 
+def test_still_local_screen_requires_a_fresh_sample_in_the_same_capture():
+    mark = InputMark(3, 1, 2.0, None)
+    screen = Frame(b"latest", 2, 2, 1.0, seq=3, meta={"backend": "mac"})
+    assert not mark.observed(screen, timed=False)
+    screen.meta["verified_t"] = 2.1
+    assert mark.observed(screen, timed=False)
+    screen.generation += 1
+    assert not mark.observed(screen, timed=False)
+    screen.seq, screen.meta = 4, {"captured": 2.2}
+    posted = InputMark(3, 1, 2.0, 2.1)
+    assert not posted.observed(screen, timed=True) and not posted.precedes(screen)
+
+
 def test_completion_tracks_the_recipient_even_before_the_next_frame():
     async def run(target):
         async with client("background", target_app=target) as (_, s):
@@ -196,6 +209,108 @@ def test_completion_tracks_the_recipient_even_before_the_next_frame():
 
     assert asyncio.run(run(None)) is None
     assert asyncio.run(run("Fixture")) == 0.95  # an unrelated app can come forward over a private target
+
+
+@pytest.mark.parametrize("claim", [True, False])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unchanged",
+        "changed",
+        "none",
+        "late",
+        "missing time",
+        "evicted",
+        "tie",
+        "no clock",
+        "copy",
+        "pending",
+        "stale pending",
+        "during score",
+        "during heartbeat",
+        "gap",
+        "gone back",
+    ],
+)
+def test_a_timed_mac_requires_the_newest_picture_to_follow_the_last_edit(case, claim):
+    from test_brain import _live
+
+    commands = 'type "maple"\n' + ("copy 1 2 60 70\n" if case == "copy" else "")
+    brain, planner, _, decider = _live(
+        [commands + ('done "typed"\n' if claim else ""), 'type "duplicate"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.99}),
+    )
+    first = brain.ring.push(Frame(b"old", 200, 100, 0, meta={"captured": 1.0}))
+    post = brain.executor.execute
+    decide = decider.decide
+
+    async def score(questions, **kwargs):
+        if questions[0].name == "step_done" and case in ("during score", "during heartbeat", "gap", "gone back"):
+            await asyncio.sleep(0.002)  # the next plan is ready but cannot dispatch
+            t = 1.9 if case == "gone back" else 2.2
+            meta = {} if case == "during score" else {"captured": t}
+            seq = brain.ring.seq + (2 if case == "gap" else 1)
+            brain.ring.push(Frame(b"edited", 200, 100, 2, changed=False, meta=meta), seq=seq)
+        return await decide(questions, **kwargs)
+
+    decider.decide = score
+
+    async def execute(cmd, frame):
+        result = await post(cmd, frame)
+        if cmd.verb != "type":
+            return result
+        result.posted_client_t = None if case == "no clock" else 2.0
+        if case in ("none", "copy"):
+            return result
+        beat = case == "unchanged"
+        brain.ring.push(Frame(first.jpeg if beat else b"edited", 200, 100, 1, changed=not beat, meta={"captured": 2.1}))
+        if case.endswith("pending"):
+            newest = brain.ring.push(Frame(b"edited", 200, 100, 2, changed=False, meta={"client_ts": 3.0}))
+
+            def describe():
+                newest.meta.update(captured=2.2 if case == "pending" else 1.9, meta_received=True)
+                brain.ring.notify()
+
+            asyncio.get_running_loop().call_later(0.008, describe)
+        if case in ("late", "missing time", "evicted", "tie"):
+            meta = {"late": {"captured": 1.9}, "tie": {"captured": 2.0}}.get(case, {})
+            for _ in range(10 if case == "evicted" else 1):
+                brain.ring.push(Frame(b"edited", 200, 100, 2, changed=False, meta=dict(meta, meta_received=True)))
+        return result
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("enter the search term"))
+    ok = case in ("unchanged", "changed", "pending", "during heartbeat")
+    assert result.status == ("done" if ok else "unverified"), result
+    checking = case in ("during score", "gap", "gone back")
+    assert ("step_done" in [q for c in decider.calls for q in c["questions"]]) == (ok or checking)
+    assert sum(t.command.startswith("type ") for t in result.timings) == 1
+    if not ok:
+        assert len(planner.calls) == 1 + (checking and not claim) and result.verified_p is None
+    assert not brain.ring._waiters
+
+
+@pytest.mark.parametrize("late", ["capture", "unspecified", "speech"])
+def test_completion_is_bound_to_the_request_and_capture_time_during_a_verdict(late):
+    from test_brain import _live
+
+    brain, *_ = _live('done "ready"\n')
+    frame = brain.ring.push(Frame(b"edited", 200, 100, 1, meta={"captured": 2.1}))
+    brain.last_input = InputMark(frame.seq - 1, 0, 1, 2.0)
+    brain.task_from_partial = True
+    answer = FakeDecider({"step_done": 0.99})
+
+    async def decide(*args, **kwargs):
+        if late == "speech":
+            brain.add_utterance("check both rows")
+        else:
+            meta = {"captured": 1.9} if late == "capture" else {}
+            brain.ring.push(Frame(frame.jpeg, 200, 100, 2, changed=False, meta=meta))
+        return await answer.decide(*args, **kwargs)
+
+    brain.decider.decide = decide
+    result = asyncio.run(brain.run("check the first row"))
+    assert result.status == "unverified" and result.verified_p is None
 
 
 def test_ring_waits_by_capture_time():
@@ -303,7 +418,8 @@ def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
 
             session.emit, session.request = emit, request
             result = await brain.run("read both results")
-            assert result.status == "done" and len(clicks) == 2, (
+            # A fresh capture session cannot verify the previous session's clicks.
+            assert result.status == ("unverified" if restart else "done") and len(clicks) == 2, (
                 result.summary,
                 result.error,
                 brain.confirmed,

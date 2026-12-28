@@ -24,9 +24,27 @@ class InputMark:
     changes: int
     sent: float
     posted: float | None
+    generation: int = 0
 
     def precedes(self, frame: Frame, *, require_capture=False) -> bool:
-        return frame.seq > self.seq and shows_after(frame, self.sent, self.posted, require_capture=require_capture)
+        return (
+            frame.generation == self.generation
+            and frame.seq > self.seq
+            and shows_after(frame, self.sent, self.posted, require_capture=require_capture)
+        )
+
+    def observed(self, frame: Frame, timed: bool) -> bool:
+        if frame.generation != self.generation:
+            return False
+        if timed:
+            captured = _stamp(frame, "captured")
+            if self.posted is None or captured is None or frame.seq <= self.seq:
+                return False
+            # Only changed pixels can disambiguate a coarse clock tie.
+            return captured > self.posted or (captured == self.posted and frame.changed)
+        if "backend" in frame.meta:  # local capture rechecks a still screen without encoding it
+            return frame.meta.get("verified_t", frame.t) > self.sent
+        return not self.too_early(frame)
 
     def too_early(self, frame: Frame) -> bool:
         """The JPEG send time bounds capture even before its metadata arrives."""
@@ -47,6 +65,7 @@ class FrameRing:
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._seq = 0
         self.generation = 0
+        self.timed = False  # a Mac capture clock stays required even after ring eviction
         self.held = False
         self.last_changed_t: float | None = None
         # Counts frames marked changed. Unlike last_changed_t it never ties
@@ -56,6 +75,8 @@ class FrameRing:
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:
             self._seq = self._seq + 1 if seq is None else seq
+            if not self.timed and _stamp(frame, "captured") is not None:
+                self.timed = True
             frame.seq = self._seq
             frame.generation = -1 if self.held else self.generation
             if self._frames and self._frames[-1].generation != frame.generation:
@@ -256,6 +277,16 @@ class FrameRing:
     async def wait_first(self, timeout: float = 5.0) -> Frame | None:
         return await self.wait_for(lambda f: True, timeout)
 
+    async def wait_metadata(self) -> bool:
+        """A Mac sends the JPEG before its crop and time. Only the newest frame can satisfy this wait."""
+        f = self.newest()
+        if not f or f.meta.get("meta_received") or "captured" in f.meta:
+            return True
+        return (
+            await self.wait_for(lambda f: f.seq == self.seq and f.meta.get("meta_received"), META_GRACE_S, newest=True)
+            is not None
+        )
+
     async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None:
         """First frame marked changed that shows the screen after an action.
 
@@ -272,7 +303,9 @@ class FrameRing:
         late frame captured before the input is not taken in that gap. A client
         that sends no metadata at all only costs that wait."""
         return await self.wait_for(
-            lambda f: f.changed and shows_after(f, t, client_t), timeout, metadata=client_t is not None
+            lambda f: f.changed and shows_after(f, t, client_t, require_capture=self.timed and client_t is not None),
+            timeout,
+            metadata=client_t is not None,
         )
 
 

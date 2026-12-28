@@ -533,7 +533,10 @@ class SessionBrain(Brain):
         session = self.executor.s
         scope = session.input_scope()
         result = await super()._completion(frame, summary)
-        return result if scope == session.input_scope() else None
+        if scope != session.input_scope():
+            self._verify_error = "The target app changed during verification. Check it before retrying."
+            return None
+        return result
 
     def _stopping(self):
         s = self.executor.s

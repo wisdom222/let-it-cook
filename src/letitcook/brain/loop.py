@@ -88,6 +88,7 @@ RETURN_KEYCODES = frozenset({36, 76})
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
 UNVERIFIED_INPUT = "Check the app. The action may have gone through."
+UNSEEN = "No verified screen after the last action. Check the app before retrying."
 UNCERTAIN_ERRORS = {
     "input_unverified",
     "replacement_unverified",
@@ -312,7 +313,7 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self.frame_ready = frame_ready
-        self._verify_held: str | None = None  # why the last done check was not judged
+        self._verify_error: str | None = None  # why the screen cannot support another action or a verdict
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -1345,7 +1346,7 @@ class Brain:
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
             self._pressed_send = False
-        if cmd.verb in MUTATING and (res.error is None or posted):
+        if cmd.verb in MUTATING and cmd.verb != "copy" and (res.error is None or posted):
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
             # post time, seq and change count always describe that one line.
@@ -1358,7 +1359,9 @@ class Brain:
                 self._response.add_done_callback(self._watchers.discard)
             if res.error is None:
                 self._last_mutating_cmd = cmd
-                self.last_input = InputMark(*(res.before_send or before), timing.dispatched_t, res.posted_client_t)
+                self.last_input = InputMark(
+                    *(res.before_send or before), timing.dispatched_t, res.posted_client_t, frame.generation
+                )
         if uncertain:
             self.delivery_warning = UNVERIFIED_INPUT
             self.confirmed.append(f"{cmd.verb} (unverified: {UNVERIFIED_INPUT})")
@@ -1677,6 +1680,8 @@ class Brain:
             return 0  # an accessibility read or target decision can outlast the request
         # A newer screenshot may have arrived during either read.
         frame, images = self._turn_images()
+        if not self._observed(frame):
+            return 0  # a late pre-input frame arrived during the Accessibility read
         layout = frame.layout  # The Mac can add display and window metadata after the JPEG.
         self.table = table = self.elements.for_frame(frame) if self.elements else None
         request_t = self.clock.now()
@@ -2131,6 +2136,8 @@ class Brain:
         """Element names and values for a step_done question, so a decider
         can read the result label instead of only squinting at pixels."""
         table = self.elements.for_frame(frame) if self.elements else None
+        if table and self._timed_input and not table.observed_after(self.last_input, frame, self.ring):
+            return ""
         state = table.state_text() if table else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
@@ -2177,8 +2184,17 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    @property
+    def _timed_input(self) -> InputMark | None:
+        return self.last_input if self.ring.timed and not self.cfg.dry_run else None
+
+    def _observed(self, frame: Frame) -> bool:
+        """Never let a stale picture authorize a verdict or another plan."""
+        return self.cfg.dry_run or not self.last_input or self.last_input.observed(frame, self.ring.timed)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
+        self._verify_error = None
         if self._stopping() or self._frames_held_now():
             return None  # the newest frame may be stale; the turn waits for a fresh one
         frame = self.ring.newest()
@@ -2190,16 +2206,30 @@ class Brain:
             return await self._completion(frame, "everything the task asks for is complete.")
 
     async def _completion(self, frame: Frame, summary: str) -> float | None:
-        text = f"Task: {self.task}\nExpected effect: {summary}" + self._app_state(frame)
+        if not self._observed(frame):
+            self._verify_error = UNSEEN
+            return None
+        task, state = self.task, self._app_state(frame)
+        text = f"Task: {task}\nExpected effect: {summary}" + state
         answer = await self._decide(dq.step_done(), frame, text)
-        return answer.probability if answer and self.ring.still_shows(frame) else None
+        latest = self.ring.visible()
+        if (
+            latest
+            and task == self.task
+            and self._observed(frame)
+            and (latest is frame or self.ring.still_shows(frame, after=self._timed_input))
+            and state == self._app_state(latest)
+        ):
+            return answer.probability if answer else None
+        self._verify_error = "The request or screen changed during verification. Check the app before retrying."
+        return None
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
-        self._verify_held = None
+        self._verify_error = None
         if self._frames_held_now() and (why := await self._wait_frames()) is not None:
             self.print(f"done not judged: the app is holding screen frames ({why})")
-            self._verify_held = why
+            self._verify_error = f"the app held the screen until the deadline ({why}), so it was not checked"
             return None
         if why := self._app_check():
             self.print(f"done refused: {why}")
@@ -2313,12 +2343,15 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if self._stopping() or (p is not None and p >= self.cfg.early_done_threshold):
+                if self._stopping() or self._verify_error or (p is not None and p >= self.cfg.early_done_threshold):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
                     turn -= 1  # that planner turn was abandoned before it acted
                     if self._stopping():
+                        break
+                    if self._verify_error:
+                        result.status, result.error = "unverified", self._verify_error
                         break
                     self._log("early_done", turn=turn + 1, p=p)
                     result.status, result.verified_p = "done", p
@@ -2366,11 +2399,11 @@ class Brain:
             last = turn == self.cfg.max_turns
             async with self._reading_plan():
                 unchanged = self._response is not None and await self._settle()
+                if self._timed_input:
+                    await self.ring.wait_metadata()
                 view = self.ring.visible()
-                mark = self.last_input if self._response else None
-                if mark and view and mark.too_early(view) and not self._stopping():
-                    result.status = "unverified"
-                    result.error = "the screen was captured before the last action. Check the app before retrying."
+                if view and not self._observed(view) and not self._stopping():
+                    result.status, result.error = "unverified", UNSEEN
                     break
                 if not self._stopping() and self._after_repeat(changes0, result, last=last):
                     break
@@ -2394,11 +2427,7 @@ class Brain:
             elif self.cfg.verify_done and not self.cfg.dry_run and p is None:
                 # A missing verdict is no reason to repeat a possibly successful action.
                 result.status, result.summary = "unverified", self._done_summary
-                result.error = (
-                    f"the app held the screen until the deadline ({self._verify_held}), so it was not checked"
-                    if self._verify_held
-                    else "check the app before repeating the action"
-                )
+                result.error = self._verify_error or "check the app before repeating the action"
                 break
             elif p is not None and p < self.cfg.done_threshold:
                 reason = f"step_done p={p:.2f} < {self.cfg.done_threshold}"

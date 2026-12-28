@@ -36,7 +36,7 @@ from ..brain.loop import ALL_REFUSED, RETYPE, UNVERIFIED_INPUT
 from ..brain.prompt import BACKGROUND_HINT
 from ..config import key_vendor, split_spec
 from ..capture.gate import jpeg_sample, scroll_changed
-from ..capture.ring import META_GRACE_S, FrameRing
+from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, PIXELS, command_batch, quote, visible_reply
 from ..decide import Question, get_decider
@@ -863,6 +863,7 @@ class Session:
                         and cap <= ts
                     ):
                         f.meta["captured"] = float(cap)
+                        self.ring.timed = True
                     # The JPEG comes first: until this arrives, _settle
                     # cannot tell whether the frame says when it was captured.
                     f.meta["meta_received"] = self._has_frame_meta = True
@@ -1817,13 +1818,8 @@ class Session:
         return self.input_scope(), frame.layout if frame and self.frame_ready(frame) else None
 
     async def wait_layout(self):
-        """A Mac sends the JPEG just before its crop. Never substitute an older complete frame."""
-        f = self.ring.newest()
-        if self._has_frame_meta and f and not f.meta.get("meta_received"):
-            if not await self.ring.wait_for(
-                lambda f: f.seq == self.ring.seq and f.meta.get("meta_received"), META_GRACE_S, newest=True
-            ):
-                raise instant.TargetChanged()
+        if self._has_frame_meta and not await self.ring.wait_metadata():
+            raise instant.TargetChanged()
 
     def check_target(self, target):
         original, layout = target

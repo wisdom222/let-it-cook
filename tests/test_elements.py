@@ -57,6 +57,38 @@ def test_only_full_reads_can_attest_searches():
             store.receive(dict(payload(FIELD, SEARCH), after_search=invalid))
 
 
+@pytest.mark.parametrize("case", ["old", "partial", "changed", "same"])
+def test_completion_cannot_use_a_stale_result_label(case):
+    from test_brain import _live
+    from letitcook.capture.ring import InputMark
+    from letitcook.decide.fake import FakeDecider
+
+    brain, *_ = _live('done "ready"\n')
+    brain.elements = ElementStore()
+    brain.elements.receive(payload(RESULT))
+    brain.ring.push(Frame(b"old", W, H, 1, meta={"captured": 1}), seq=17)
+    brain.last_input = InputMark(17, 1, 1.1, 1.1)
+    view = brain.ring.push(Frame(b"new", W, H, 2, meta={"captured": 2}), seq=18)
+    if case == "old":
+        brain.elements.receive(dict(table="t1", frame_seq=18, frame=[W, H], unchanged=True))
+    else:
+        brain.elements.receive(dict(payload(RESULT, seq=18, table="t2"), truncated=case == "partial"))
+    if case in ("old", "partial"):
+        assert not brain._app_state(view)
+        return
+    answer = FakeDecider({"step_done": 0.99})
+
+    async def decide(*args, **kwargs):
+        assert RESULT["value"] in kwargs["text"]
+        label = dict(RESULT, value="Search failed") if case == "changed" else RESULT
+        brain.elements.receive(payload(label, seq=18, table="t3"))
+        return await answer.decide(*args, **kwargs)
+
+    brain.decider.decide = decide
+    result = asyncio.run(brain.run("check the result"))
+    assert result.status == ("done" if case == "same" else "unverified")
+
+
 def test_overlapping_controls_use_half_open_edges_and_stable_numbers():
     rows = [dict(SEARCH, n=7), SEARCH, dict(SEARCH, n=9, w=18), dict(SEARCH, n=1, role="AXStaticText", w=5)]
     for ordered in (rows, rows[::-1]):
