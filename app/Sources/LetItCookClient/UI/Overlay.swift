@@ -96,6 +96,7 @@ struct CompanionLayout {
     let center: CGPoint
     let safe: CGRect
     let target: CGPoint
+    var clearance: CGRect?
     private var focus: CGRect { CGRect(origin: target, size: .zero).insetBy(dx: -16, dy: -16) }
     private var both: CGRect { focus.union(CGRect(origin: center, size: .zero).insetBy(dx: -18, dy: -18)) }
     var left: Bool { both.midX > safe.midX }
@@ -107,14 +108,35 @@ struct CompanionLayout {
 
     func frame(for size: CGSize) -> CGRect {
         let origin = CGPoint(x: left ? both.minX - size.width : both.maxX, y: center.y - size.height / 2)
-        let box = OverlayGeometry.place(CGRect(origin: origin, size: size), clearOf: both, in: safe)
-        return box.intersection(focus).isEmpty ? box : OverlayGeometry.place(box, clearOf: focus, in: safe)
+        var box = OverlayGeometry.place(CGRect(origin: origin, size: size), clearOf: both, in: safe)
+        if !box.intersection(focus).isEmpty { box = OverlayGeometry.place(box, clearOf: focus, in: safe) }
+        // Leave room for the whole control. A short vertical shift keeps Stop near the companion.
+        guard let control = clearance, !box.intersection(control).isEmpty else { return box }
+        let row = CGRect(x: safe.minX, y: control.minY, width: safe.width, height: control.height)
+        let shifted = OverlayGeometry.place(box, clearOf: row, in: safe)
+        return shifted.intersection(control).isEmpty ? shifted : OverlayGeometry.place(box, clearOf: control, in: safe)
+    }
+
+    func pair(_ text: CGSize, _ pill: CGSize) -> (CGPoint, CGPoint) {
+        let box = frame(for: CGSize(width: max(text.width, pill.width), height: text.height + 5 + pill.height))
+        func x(_ size: CGSize) -> CGFloat { left ? box.maxX - size.width : box.minX }
+        var caption = CGPoint(x: x(text), y: box.minY)
+        var stop = CGPoint(x: x(pill), y: box.maxY - pill.height)
+        // On a short screen, use the two gaps instead of covering the next click.
+        if let control = clearance, !box.intersection(control).isEmpty {
+            let above = control.minY - safe.minY, below = safe.maxY - control.maxY
+            let reverse = below < pill.height || (above >= pill.height && above < text.height && below > above)
+            caption.y = reverse ? safe.maxY - text.height : safe.minY
+            stop.y = reverse ? safe.minY : safe.maxY - pill.height
+        }
+        return (caption, stop)
     }
 }
 
 /// Measure once with the same width we will actually propose at placement.
 struct OverlayColumn: Layout {
     let widthLimit: CGFloat
+    var pair: ((CGSize, CGSize) -> (CGPoint, CGPoint))?
     let frame: (CGSize) -> CGRect
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -124,8 +146,12 @@ struct OverlayColumn: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let column = subviews.first else { return }
         let limit = ProposedViewSize(width: widthLimit, height: nil)
-        let box = frame(column.sizeThatFits(limit))
-        column.place(at: box.origin, anchor: .topLeading, proposal: limit)
+        let size = column.sizeThatFits(limit)
+        if let pair, subviews.count == 2 {
+            let (caption, stop) = pair(size, subviews[1].sizeThatFits(limit))
+            column.place(at: caption, anchor: .topLeading, proposal: limit)
+            subviews[1].place(at: stop, anchor: .topLeading, proposal: limit)
+        } else { column.place(at: frame(size).origin, anchor: .topLeading, proposal: limit) }
     }
 }
 
@@ -144,7 +170,8 @@ struct OverlayRootView: View {
         let tip = local(pose.tip)
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).contains(tip)
-        let layout = CompanionLayout(center: center, safe: safe, target: pose.focus.map(local) ?? tip)
+        let clear = model.confirm == nil ? model.clearance?.offsetBy(dx: -origin.x, dy: -origin.y) : nil
+        let layout = CompanionLayout(center: center, safe: safe, target: pose.focus.map(local) ?? tip, clearance: clear)
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
@@ -182,19 +209,19 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
             }
             if onThisScreen && (model.showsPill || (model.visible && model.bubble != nil)) {
-                OverlayColumn(widthLimit: layout.widthLimit, frame: layout.frame) {
-                    VStack(alignment: layout.left ? .trailing : .leading, spacing: 5) {
-                        if let b = model.bubble, model.confirm == nil {
-                            SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !layout.left)
-                                .frame(width: min(272, safe.width))
-                                .allowsHitTesting(false)
-                        }
+                OverlayColumn(widthLimit: layout.widthLimit, pair: layout.pair, frame: layout.frame) {
+                    if let b = model.bubble, model.confirm == nil {
+                        SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !layout.left)
+                            .frame(width: min(272, safe.width))
+                            .allowsHitTesting(false)
+                    }
+                    if model.showsPill {
                         PillContent(model: model, time: pose.time)
+                            .fixedSize(horizontal: false, vertical: true)
                             .background(GeometryReader { g in
                                 Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                             })
                     }
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -344,6 +371,34 @@ public final class OverlayController {
     private var screens, changes: AnyCancellable?
     private var resting = false
     private var lastPill: CGRect?
+    private var waiting: (points: [CGPoint], until: Double, ready: (Bool) -> Void)?
+    var pointer: () -> CGPoint = { Displays.pointer }
+    private var pill: CGRect? { model.showsPill ? model.pillRect?.insetBy(dx: -2, dy: -2) ?? lastPill : nil }
+
+    /// Move the visible status, never disable Stop or pass through a confirmation.
+    func makeRoom(at point: CGPoint, drop: CGPoint? = nil, ready: @escaping (Bool) -> Void) {
+        guard model.confirm == nil, model.state != .waiting, waiting == nil else { ready(false); return }
+        lazy var current = pointer()
+        if pill != lastPill { routePill(pointer: current, now: BuddyModel.now) }
+        guard let pill else { ready(true); return }
+        guard !pill.contains(current) else { ready(false); return }
+        let points = [point, drop].compactMap { $0 }
+        let hit = points.first(where: pill.contains)
+        var area = CGRect(origin: hit ?? point, size: .zero).insetBy(dx: -44, dy: -24)
+        // A short drag can land exactly where the label would otherwise move.
+        let nearby = area.insetBy(dx: -pill.width, dy: -pill.height)
+        for p in points + [current] where nearby.contains(p) {
+            area = area.union(CGRect(origin: p, size: .zero).insetBy(dx: -16, dy: -16))
+        }
+        if area != model.clearance { model.clearance = area }
+        if hit != nil { waiting = (points, BuddyModel.now + 0.15, ready) }
+        else { ready(true) }
+    }
+
+    func endPress() {
+        waiting = nil
+        if model.clearance != nil { model.clearance = nil }
+    }
 
     deinit { timer?.invalidate() }
 
@@ -388,6 +443,9 @@ public final class OverlayController {
     }
 
     private func retire() {
+        let ready = waiting?.ready
+        endPress()
+        ready?(false)
         // A hover can pause the deadline. Never transfer the old approval to a new window.
         model.answerConfirm(false)
         panels.forEach { $0.retire() }
@@ -429,14 +487,19 @@ public final class OverlayController {
     }
 
     func step() {
-        let pointer = Displays.pointer, now = BuddyModel.now
+        let pointer = pointer(), now = BuddyModel.now
         let focus = model.anchor ?? model.parkedTip ?? pointer
         let area = panels.first { $0.surface.display.bounds.contains(focus) }
         model.advance(pointer: pointer, now: now, area: area?.surface.safe)
         drawing.step(pointer: pointer, now: now)
-        // Clicks pass through except over a pill.
-        let pill = model.showsPill ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
-        guard pill != nil || lastPill != nil else { return }
+        routePill(pointer: pointer, now: now)
+    }
+
+    func routePill(pointer: CGPoint, now: Double) {
+        // Keep the result visible across a fast acknowledgement and the remaining flight.
+        if waiting == nil, model.clearance != nil, !model.showsPill || model.confirm != nil { endPress() }
+        let pill = pill
+        guard pill != nil || lastPill != nil || waiting != nil else { return }
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         if pill != lastPill {
@@ -445,5 +508,12 @@ public final class OverlayController {
         }
         let overPill = pill?.contains(pointer) ?? false
         for panel in panels { panel.takeClicks(overPill, at: pointer) }
+        // Resume only after AppKit and the worker agree on the visible hit area.
+        guard let waiting else { return }
+        let clear = !model.showsPill || pill.map { waiting.points.contains(where: $0.contains) } == false
+        let blocked = overPill || model.confirm != nil || model.state == .waiting || now >= waiting.until
+        guard clear || blocked else { return }
+        self.waiting = nil
+        waiting.ready(clear && !blocked)
     }
 }

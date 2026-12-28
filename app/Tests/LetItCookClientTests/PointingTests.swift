@@ -338,6 +338,40 @@ import Testing
         }
     }
 
+    @Test func displacedStatusLeavesTheButtonVisibleEvenInTheCorners() {
+        for safe in [screen, CGRect(x: -450, y: -50, width: 410, height: 186)] {
+            for x in [safe.minX + 10, safe.midX, safe.maxX - 10] {
+                for y in [safe.minY + 12, safe.midY, safe.maxY - 12] {
+                    let tip = CGPoint(x: x, y: y), size = CGSize(width: 202, height: 26)
+                    var layout = CompanionLayout(center: tip, safe: safe, target: tip)
+                    let old = layout.frame(for: size)
+                    for px in [old.minX + 8, old.midX, old.maxX - 8] {
+                        let goal = CGPoint(x: px, y: old.midY)
+                        layout.clearance = CGRect(origin: goal, size: .zero).insetBy(dx: -44, dy: -24)
+                        let status = layout.frame(for: size)
+                        #expect(safe.insetBy(dx: -0.01, dy: -0.01).contains(status))
+                        #expect(!status.insetBy(dx: -27, dy: -13).contains(goal))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func aShortDisplayCanFitTheCaptionAndStopOnOppositeSides() {
+        let safe = CGRect(x: 290, y: -161, width: 400, height: 204)
+        let tip = CGPoint(x: 423, y: -70)
+        let label = CGSize(width: 203, height: 26), text = CGSize(width: 272, height: 52)
+        for y in [-94.5, -86.5, -119.5] {
+            let controls = CGRect(x: 378.5, y: y, width: 88, height: 77)
+            let layout = CompanionLayout(center: tip, safe: safe, target: tip, clearance: controls)
+            let (caption, stop) = layout.pair(text, label)
+            let bubble = CGRect(origin: caption, size: text), status = CGRect(origin: stop, size: label)
+            #expect(safe.contains(status) && safe.contains(bubble))
+            #expect(status.intersection(controls).isEmpty && bubble.intersection(controls).isEmpty)
+            #expect(status.intersection(bubble).isEmpty)
+        }
+    }
+
     @Test func stopStaysInReachThenFollowingResumes() {
         let m = BuddyModel()
         var t = BuddyModel.now

@@ -131,6 +131,8 @@ public final class BuddyModel: ObservableObject {
     var showsPill: Bool { confirm != nil || (visible && state != .idle && !labelText.isEmpty) }
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+    /// Keep the current control and nearby pointer visible, in Quartz points.
+    @Published var clearance: CGRect?
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
     var onSearchEdit: ((String, String) -> Void)?

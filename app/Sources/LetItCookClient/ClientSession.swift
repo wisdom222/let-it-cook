@@ -1913,10 +1913,8 @@ public final class ClientSession {
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
                          ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil,
                          password: (field: AXNode, until: Double)? = nil) {
-        let target = entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }
-        if let target, config.flyToTargets, !command.isShow {
-            overlay?.model.preview(to: CGPoint(x: target.x, y: target.y), id: cmd.cmd_id, acting: true)
-        }
+        let target = (entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) })
+            .map { CGPoint(x: $0.x, y: $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)
         let checking = tab != nil || cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checking
@@ -1928,9 +1926,9 @@ public final class ClientSession {
         let click = privateDrive && backend.mode == .drive && (command.verb == "click" || command.verb == "double")
         let focusRevision = click ? driveFocus.revision : nil
         let activation = click && expected == nil ? bound.flatMap { app in
-            target.flatMap { driveFocus.take(cmd.frame_seq, at: CGPoint(x: $0.x, y: $0.y), target: app, now: clock.now()) }
+            target.flatMap { driveFocus.take(cmd.frame_seq, at: $0, target: app, now: clock.now()) }
         } : nil
-        work.async { [weak self] in
+        let action = DispatchWorkItem { [weak self] in
             guard let self, self.generation == ticket else { return }
             var activating = false
             backend.interruption = { [unowned self] in
@@ -2035,6 +2033,21 @@ public final class ClientSession {
                 self.finish(cmd, out)
             }
         }
+        let submit = { [weak self] (ready: Bool) in
+            guard let self, self.generation == ticket, self.inFlight?.cmd_id == cmd.cmd_id else { return }
+            guard ready else { self.finish(cmd, .staleTarget); return }
+            if let target, self.config.flyToTargets, !command.isShow {
+                self.overlay?.model.preview(to: target, id: cmd.cmd_id, acting: true)
+            }
+            self.work.async(execute: action)
+        }
+        if let target, let overlay, entry == nil, backend.mode == .drive, config.isPrivate {
+            var drop: CGPoint?
+            if case .drag(_, _, let x, let y) = command, let p = mapping?.toGlobal(Double(x), Double(y)) {
+                drop = CGPoint(x: p.x, y: p.y)
+            }
+            overlay.makeRoom(at: target, drop: drop, ready: submit)
+        } else { submit(true) }
     }
 
     /// Send only observations and errors. A local note can name another app.
@@ -2049,6 +2062,7 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id, onDesktop else { return }  // NACKed meanwhile
+        if !out.ok { overlay?.endPress() }
         overlay?.model.finishPreview(cmd.cmd_id, ok: out.ok)
         if let id = cmd.point_id, submitted?.id == id { generationLock.withLock { submitted = nil } }
         inFlight = nil
@@ -2102,6 +2116,7 @@ public final class ClientSession {
         if scope != nil { clearPendingInput() }  // an earlier task can finish while the user is speaking
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        overlay?.endPress()
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = [inFlight?.cmd_id].compactMap { $0 } + queue.map(\.cmd_id)
         queue.removeAll()

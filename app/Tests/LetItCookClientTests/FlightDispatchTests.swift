@@ -210,6 +210,75 @@ import Testing
         #expect(focus.revision > expected)
     }
 
+    @MainActor @Test(arguments: ["clear", "other", "confirm", "blocked", "stop", "shift", "hover", "retired", "prompt"])
+    func aPrivatePressWaitsOnlyForAnOverlappingStatus(_ scenario: String) async throws {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureMode = .app
+        cfg.targetApp = "Example"
+        cfg.captureEnabled = false
+        let poster = RecordingPoster(), overlay = OverlayController()
+        let s = verifiedSession(config: cfg, overlay: overlay, poster: poster)
+        let app = ProcessIdentity(pid: 502, startSec: 200, startUsec: 0)
+        s.executor.boundTarget = { app }
+        s.executor.frontmostPID = { app.pid }
+        s.executor.targetAlive = { _ in true }
+        s.executor.windowStack = { _ in [StackedWindow(x: 0, y: 0, w: 1512, h: 982, isTarget: true, id: 18)] }
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: s.clock.now(), changedRect: nil)
+        var results = [ExecOutcome]()
+        s.events.commandDone = { _, out in results.append(out) }
+        overlay.model.set(state: .working)
+        overlay.pointer = { scenario == "hover" ? CGPoint(x: 138, y: 61) : .zero }
+        defer { overlay.hide() }
+        overlay.model.pillRect = CGRect(x: scenario == "other" ? 220 : 40, y: 48, width: 120, height: 26)
+        if scenario == "confirm" { overlay.model.requestConfirm(id: "review", summary: "Send", countdown: 10) }
+        s.queue = [WireCommand(cmdID: "moveAside", line: "click 70 60", frameSeq: 1, mode: "drive")]
+        s.pump()
+        s.work.sync {}
+        if scenario != "other" { #expect(poster.log.isEmpty) }
+        if scenario == "stop" { s.halt(nack: .userInput) }
+        if scenario == "shift" { s.latest = nil }
+        if scenario == "retired" { overlay.hide() }
+        if scenario == "prompt" { overlay.model.requestConfirm(id: "review", summary: "Send", countdown: 10) }
+        if scenario != "blocked" { overlay.model.pillRect?.origin.x = 210 }
+        overlay.routePill(pointer: .zero, now: BuddyModel.now + (scenario == "blocked" ? 1 : 0))
+        overlay.routePill(pointer: .zero, now: BuddyModel.now + 2)
+        if scenario == "stop" { #expect(!s.busy && results.isEmpty && poster.log.isEmpty) }
+        else {
+            await waitUntil { !results.isEmpty }
+            let ok = scenario == "clear" || scenario == "other"
+            #expect(results.count == 1 && results.first?.ok == ok)
+            #expect(poster.log.count == (ok ? 3 : 0))
+        }
+        if scenario == "confirm" || scenario == "prompt" { #expect(overlay.model.confirm?.id == "review") }
+        if scenario == "clear" || scenario == "other" {
+            #expect(overlay.model.clearance?.contains(CGPoint(x: 70.5, y: 60.5)) == true)
+            overlay.model.set(state: .idle)
+            overlay.routePill(pointer: .zero, now: BuddyModel.now)
+        }
+        #expect(overlay.model.clearance == nil)
+    }
+
+    @MainActor @Test func clearingTheStartOfADragMustNotCoverItsEnd() {
+        let overlay = OverlayController()
+        defer { overlay.hide() }
+        overlay.model.set(state: .working)
+        overlay.pointer = { .zero }
+        let start = CGPoint(x: 72, y: 60), end = CGPoint(x: 72, y: 97)
+        overlay.model.pillRect = CGRect(x: 40, y: 47, width: 120, height: 26)
+        var ready = [Bool]()
+        overlay.makeRoom(at: start, drop: end) { ready.append($0) }
+        #expect(overlay.model.clearance?.contains(end) == true)
+        for y in [84.0, 47.0, 130.0] {
+            #expect(ready.isEmpty)
+            overlay.model.pillRect?.origin.y = y
+            overlay.routePill(pointer: .zero, now: BuddyModel.now)
+        }
+        #expect(ready == [true])
+    }
+
     @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release", "type", "hold"])
     func queuedInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
         let poster = RecordingPoster()
