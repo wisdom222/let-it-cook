@@ -581,9 +581,10 @@ def test_a_cloned_repo_config_cannot_set_reasoning_effort(tmp_path, monkeypatch,
     monkeypatch.delenv("LET_IT_COOK_REASONING_EFFORT", raising=False)
     (repo / "letitcook.toml").write_text('reasoning_effort = "high"\nmax_turns = 7\n', encoding="utf-8")
     cfg = config.load_config()
-    assert cfg.reasoning_effort == "" and cfg.max_turns == 7
+    assert cfg.reasoning_effort == "" and cfg.max_turns == config.Config.max_turns
     assert "reasoning_effort" in capsys.readouterr().err
     # The user's own config (or --config) and the real environment still set it.
-    assert config.load_config(repo / "letitcook.toml").reasoning_effort == "high"
+    explicit = config.load_config(repo / "letitcook.toml")
+    assert explicit.reasoning_effort == "high" and explicit.max_turns == 7
     monkeypatch.setenv("LET_IT_COOK_REASONING_EFFORT", "none")
     assert config.load_config().reasoning_effort == "none"

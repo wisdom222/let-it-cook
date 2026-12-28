@@ -58,70 +58,15 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "whisper-local": "http://127.0.0.1:8178/v1",
 }
 
-LET_IT_COOK_ENVS = {
-    "LET_IT_COOK_POINTER": "pointer",
-    "LET_IT_COOK_DEXTER_URL": "dexter_url",
-    "LET_IT_COOK_POINTER_GUARD_BOX": "pointer_guard_box",
-    "LET_IT_COOK_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
-}
-
 MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("letitcook.toml")
 CONFIG_PATHS = [
     Path.home() / ".config" / "letitcook" / "config.toml",
     CWD_CONFIG,
 ]
-# A config file in the working directory can ride along with a cloned repo.
-# It may not reroute API traffic, screen frames or voice (provider, stt,
-# live_provider, grounder, decider), pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
-# The user config and an explicit --config path keep full trust; environment
-# variables still apply.
-CWD_CONFIG_UNTRUSTED = frozenset(
-    {
-        "base_urls",
-        "keys",
-        "key_envs",
-        "decider",
-        # Which other providers and deciders an MCP caller or a client may
-        # pick (safety/egress.py).
-        "allowed_providers",
-        "allowed_deciders",
-        "risk_check",
-        "risk_threshold",
-        "risk_timeout_s",
-        "risk_fast_path",
-        "confirmations",
-        "drive_allowed",
-        "pointer",
-        "dexter_url",
-        "dexter_allow_cleartext",
-        "codex_bin",
-        # Where the screen and the voice go: a cloned repo must not pick
-        # another company than the one the user chose.
-        "provider",
-        "stt",
-        "stt_early",
-        # Live mode streams screen frames and the microphone to live_provider,
-        # and sends screen crops to the grounder.
-        "live_provider",
-        "grounder",
-        # Session logs and run records: a cloned repo must not turn logging on
-        # or point it into a folder it controls, where it could be committed.
-        "data_dir",
-        "runs_dir",
-        "log_sessions",
-        # Which display is captured, and the frame guard's allowed box.
-        "display",
-        "pointer_guard_box",
-        # Per-app notes go into the planner prompt: a user who turned them off
-        # keeps them off whatever a cloned repo says.
-        "app_notes",
-        # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
-        # effort bills more reasoning tokens, so a cloned repo may not raise it.
-        "reasoning_effort",
-    }
-)
+# A cloned project can only tune encoding, speech language and timing, or
+# hide more apps. Future options require a trusted source by default.
+CWD_CONFIG_ALLOWED = frozenset({"exclude_bundle_ids", "stt_language", "live_silence_ms", "ring_size", "jpeg_quality"})
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -343,9 +288,7 @@ class Config:
         return think is True
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
-        from .redact import remember_env
-
-        remember_env(env_name)  # its value is scrubbed from provider errors
+        _key_names(vendor, [env_name])
         envs = self.key_envs.setdefault(vendor, [])
         if env_name in envs:
             envs.remove(env_name)
@@ -368,126 +311,128 @@ class Config:
         return {f.name: getattr(self, f.name) for f in fields(self)} | {"named": sorted(self.named)}
 
 
-def _checked(key: str, current: Any, value: Any) -> Any:
-    """Validate one TOML value against the field it sets.
+class ConfigError(ValueError):
+    """A setting cannot be read or used safely."""
 
-    tomllib keeps strings, numbers and booleans apart, so without this a
-    quoted number is stored as a str and only crashes where it is used
-    (range(max_turns + 1), deque(maxlen=...), asyncio.timeout(...),
-    risk >= threshold). Ints are allowed for float fields: TOML users write
-    fps = 4, not 4.0.
-    """
-    if isinstance(current, bool):
-        expected, ok = "a boolean", isinstance(value, bool)
-    elif isinstance(current, int):
-        expected, ok = "an integer", isinstance(value, int) and not isinstance(value, bool)
-    elif isinstance(current, float):
-        expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
-        if ok:
-            value = float(value)
-    elif isinstance(current, str):
-        expected, ok = "a string", isinstance(value, str)
-    elif isinstance(current, list):
-        expected, ok = (
-            "a list of strings",
-            isinstance(value, list) and all(isinstance(item, str) for item in value),
-        )
-    elif isinstance(current, dict):
-        expected, ok = "a table", isinstance(value, dict)
-    else:
-        return value
-    if not ok:
-        raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
+
+_NAMES = frozenset(f.name for f in fields(Config) if f.init)
+CWD_CONFIG_UNTRUSTED = (_NAMES | {"keys"}) - CWD_CONFIG_ALLOWED
+
+
+def _key_names(vendor, names):
+    from .redact import remember_env
+
+    if (
+        not isinstance(vendor, str)
+        or not vendor.strip()
+        or not isinstance(names, list)
+        or not all(isinstance(n, str) and n.isascii() and n.isidentifier() for n in names)
+    ):
+        raise ConfigError("Use an environment variable name in keys or a list of names in key_envs")
+    for name in names:
+        remember_env(name)
+    return list(names)
+
+
+def risk_threshold(value, name="risk_threshold") -> float:
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ConfigError(f"{name} must be a fraction between 0 and 1. Use 0.6 for 60%.")
+    return float(value)
+
+
+def _number(name: str, raw) -> float:
+    try:
+        value = float(raw)
+    except (OverflowError, ValueError):
+        raise ConfigError(f"{name} must be a number") from None
+    if not math.isfinite(value):
+        raise ConfigError(f"{name} must be a finite number")
+    return value
+
+
+def _checked(key: str, current: Any, value: Any) -> Any:
+    """TOML integers can set floating-point fields. Booleans are separate."""
+    if key == "risk_threshold":
+        return risk_threshold(value)
+    if isinstance(current, float) and type(value) in (float, int):
+        return _number(key, value)
+    if isinstance(current, list):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ConfigError(f"config {key!r} must be a list of strings")
+    elif type(current) is not type(value):
+        expected = {bool: "a boolean", int: "an integer", float: "a number", str: "a string"}
+        raise ConfigError(f"config {key!r} must be {expected[type(current)]}")
     return value
 
 
 def _checked_ollama(value: Any) -> dict[str, Any]:
     """[ollama] table: think = true | false | ["model", ...]."""
     if not isinstance(value, dict):
-        raise ValueError(f"config 'ollama' must be a table, got {value!r}")
+        raise ConfigError("config 'ollama' must be a table")
     think = value.get("think", False)
     if not (isinstance(think, bool) or (isinstance(think, list) and all(isinstance(m, str) for m in think))):
-        raise ValueError(f"config 'ollama.think' must be true, false or a list of model names, got {think!r}")
-    unknown = sorted(set(value) - {"think"})
-    if unknown:
-        raise ValueError(f"config 'ollama' has unknown keys: {', '.join(unknown)}")
+        raise ConfigError("config 'ollama.think' must be true, false or a list of model names")
+    if value.keys() - {"think"}:
+        raise ConfigError("config 'ollama' has unknown keys. Only 'think' is supported.")
     return dict(value)
 
 
-def _apply(cfg: Config, data: dict[str, Any]) -> None:
-    names = {f.name for f in fields(cfg) if f.init}
-    for key, value in data.items():
-        key = key.replace("-", "_")
-        if key in ("keys", "base_urls"):
-            if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
-                raise ValueError(f"config {key!r} must be a table of strings")
+def _apply(cfg: Config, data: dict[str, Any], *, project=False) -> None:
+    skipped = []
+    for original, value in data.items():
+        key = original.replace("-", "_")
+        if project and key not in CWD_CONFIG_ALLOWED:
+            if key in CWD_CONFIG_UNTRUSTED:
+                skipped.append(original)
+            continue
+        if key in ("keys", "base_urls", "key_envs"):
+            if not isinstance(value, dict):
+                raise ConfigError(f"config {key!r} must be a table")
             if key == "keys":
                 for vendor, env_name in value.items():
                     cfg.set_key_env(vendor, env_name)
-            else:
+            elif key == "key_envs":
+                cfg.key_envs = {v: _key_names(v, names) for v, names in value.items()}
+                cfg.named.add(key)
+            elif all(isinstance(url, str) for url in value.values()):
                 cfg.base_urls.update(value)
+            else:
+                raise ConfigError("config 'base_urls' must be a table of strings")
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
-        elif key in names:
-            setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+        elif key in _NAMES:
+            value = _checked(key, getattr(cfg, key), value)
+            if project and key == "exclude_bundle_ids":
+                value = list(dict.fromkeys(cfg.exclude_bundle_ids + value))
+            setattr(cfg, key, value)
             cfg.named.add(key)
+    if skipped:
+        print(
+            f"warning: ignoring {', '.join(skipped)} from ./letitcook.toml (use the user config or --config)",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
-def _coerce(current: Any, raw: str, env: str = "") -> Any:
+def _coerce(current: Any, raw: str, env: str) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        token = raw.strip().lower()
+        if token in ("1", "true", "yes", "on"):
+            return True
+        if token in ("0", "false", "no", "off"):
+            return False
+        raise ConfigError(f"{env} must be a boolean such as true or false")
     if isinstance(current, int):
         try:
             return int(raw)
         except ValueError:
-            name = env or "value"
-            raise ConfigError(f"{name} must be an integer, got {raw!r}") from None
+            raise ConfigError(f"{env} must be an integer") from None
     if isinstance(current, float):
-        try:
-            value = float(raw)
-        except ValueError:
-            name = env or "value"
-            raise ConfigError(f"{name} must be a number, got {raw!r}") from None
-        if not math.isfinite(value):
-            name = env or "value"
-            raise ConfigError(f"{name} must be a finite number, got {raw!r}")
-        return value
+        value = _number(env, raw)
+        return risk_threshold(value, env) if env == "LET_IT_COOK_RISK_THRESHOLD" else value
     if isinstance(current, list):
-        # "com.one, com.two" is the way people write a list. A leftover space
-        # would be part of the id, so it would never match the real bundle id.
         return [p.strip() for p in raw.split(",") if p.strip()]
     return raw
-
-
-class ConfigError(ValueError):
-    """A config file could not be opened or parsed."""
-
-
-def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop keys a working-directory config may not set, and say which."""
-    dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
-    if dropped:
-        print(
-            f"warning: ignoring {', '.join(dropped)} from ./letitcook.toml (a working-directory "
-            "config may not change keys, endpoints or safety checks; use the user config or --config)",
-            file=sys.stderr,
-            flush=True,
-        )
-    return {k: v for k, v in data.items() if k not in dropped}
-
-
-def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
-    """A working-directory config may hide more apps from capture, never fewer:
-    its exclude_bundle_ids joins the trusted list instead of replacing it (an
-    empty list would otherwise show a password manager in frames again)."""
-    out = {}
-    for key, value in data.items():
-        if str(key).replace("-", "_") == "exclude_bundle_ids":
-            trusted = cfg.exclude_bundle_ids
-            more = _checked("exclude_bundle_ids", trusted, value)
-            value = trusted + [b for b in more if b not in trusted]
-        out[key] = value
-    return out
 
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
@@ -505,9 +450,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             if len(raw) > MAX_CONFIG_BYTES:
                 raise ValueError("settings file too large (1 MiB maximum)")
             data = tomllib.loads(raw.decode("utf-8-sig"))
-            if path is None and p == CWD_CONFIG:
-                data = _only_adds_exclusions(cfg, _untrusted(data))
-            _apply(cfg, data)
+            _apply(cfg, data, project=path is None and p == CWD_CONFIG)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
@@ -519,9 +462,6 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
             cfg.named.add(f.name)
-    for env, name in LET_IT_COOK_ENVS.items():
-        if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs
@@ -544,9 +484,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         raise ConfigError("frames_per_turn must be at least 1 (check LET_IT_COOK_FRAMES_PER_TURN or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
-        raise ConfigError(
-            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check LET_IT_COOK_STT_EARLY or the config file)"
-        )
+        raise ConfigError("stt_early must be auto, on or off (check LET_IT_COOK_STT_EARLY or the config file)")
     cfg.stt_early = early
     if cfg.local_planner(cfg.provider):
         if "decider" not in cfg.named:

@@ -51,6 +51,7 @@ from ..commands import (
     element_names,
     quote,
 )
+from ..config import risk_threshold
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, readings, risky
@@ -612,7 +613,7 @@ class SafetyGate:
         self.fast_path = fast_path
         self.decider = decider
         self.fallback = LocalDecider()
-        self.threshold = threshold
+        self.threshold = risk_threshold(threshold)
         self.timeout_s = timeout_s
         self.mode = mode
         self.levels = levels

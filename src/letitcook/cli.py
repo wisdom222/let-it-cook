@@ -42,8 +42,8 @@ DEFAULT_PING_MODELS = {
 def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
     for pair in pairs or []:
         vendor, sep, env = pair.partition("=")
-        if not sep or not env:
-            raise SystemExit(f"--key-env expects VENDOR=ENV_NAME, got {pair!r}")
+        if not sep or not vendor.strip() or not env.strip():
+            raise ConfigError("--key-env expects VENDOR=ENV_NAME")
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 

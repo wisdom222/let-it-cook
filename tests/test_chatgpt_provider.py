@@ -164,9 +164,10 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
         f'codex_bin = {json.dumps(str(planted))}\ncodex_effort = "medium"\n', encoding="utf-8"
     )
     cfg = config.load_config()
-    assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
-    assert "codex_bin" in capsys.readouterr().err
-    assert config.load_config(tmp_path / "repo/letitcook.toml").codex_bin == str(planted)  # explicit --config
+    assert cfg.codex_bin == "" and cfg.codex_effort == config.Config.codex_effort
+    assert "ignoring codex_bin, codex_effort" in capsys.readouterr().err
+    explicit = config.load_config(tmp_path / "repo/letitcook.toml")
+    assert explicit.codex_bin == str(planted) and explicit.codex_effort == "medium"
 
 
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):

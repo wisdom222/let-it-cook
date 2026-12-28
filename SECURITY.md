@@ -45,6 +45,10 @@ When Codex is selected, the built-in service can start the CLI after the Mac acc
 
 ## Boundaries
 
+The CLI reads settings from the user file at `~/.config/letitcook/config.toml` and then the working directory. An automatically discovered `letitcook.toml` may add apps to the capture exclusion list and set `stt_language`, `live_silence_ms`, `ring_size` and `jpeg_quality`. Use an explicit `--config` path only for a trusted file. It replaces both default files and can choose programs, service addresses and review settings. Environment settings and CLI options take precedence.
+
+Set `risk_threshold` to a fraction from 0 to 1. For example, 0.6 means 60%. Under `[keys]`, name one environment variable per provider. The optional `[key_envs]` table replaces the default lookup lists and tries names in order. An empty list disables key lookup for that provider. Keep actual credentials out of these files.
+
 The built-in service listens on loopback. A manually started `serve` on loopback accepts local clients unless configured for authentication. To bind a network address, the CLI requires `--allow-remote` and a separate random `LET_IT_COOK_WS_TOKEN` of at least 32 printable ASCII characters without spaces. Each upgrade then needs a single matching `Authorization: Bearer` header. The listener itself provides no TLS. Keep it on loopback or use an authenticated, encrypted transport. The Mac app does not send this bearer token.
 
 The local control socket under `~/.letitcook` is restricted to the Mac account. Both ends check the peer account with macOS. Other processes running as that user can still request control. MCP over HTTP uses its own `LET_IT_COOK_MCP_TOKEN` on loopback. A new MCP session with no service can start a local full-display dry run. After connecting to the service, the same session requires the app even if the first reply was incomplete or the app was still starting.
