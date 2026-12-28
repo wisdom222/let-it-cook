@@ -61,6 +61,12 @@ public struct Mapping: Equatable, Sendable {
         return ((gx * 10).rounded() / 10, (gy * 10).rounded() / 10)
     }
 
+    /// The same pixel center for the event, preview, drawing and hit test.
+    public func globalPoint(_ x: Int, _ y: Int) -> CGPoint {
+        let p = toGlobal(Double(x), Double(y))
+        return CGPoint(x: p.x, y: p.y)
+    }
+
     /// Global point -> screenshot pixel, or nil if not on this display.
     public func toShot(_ gx: Double, _ gy: Double) -> (x: Int, y: Int)? {
         let lx = gx - display.x, ly = gy - display.y

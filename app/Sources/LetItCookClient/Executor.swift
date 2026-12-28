@@ -42,8 +42,14 @@ private extension AXNode {
 
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
-    static let staleTarget = ExecOutcome(ok: false, error: "stale_target", via: "none")
-    static let interrupted = ExecOutcome(ok: false, error: "action_unverified", via: "none")
+    static let staleTarget = refused("stale_target")
+    static let interrupted = refused("action_unverified")
+
+    /// Failures with no reported input route. Local notes never go on the wire.
+    static func refused(_ reason: String, detail: String? = nil) -> Self {
+        Self(ok: false, error: reason, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
+    }
+
     public var ok: Bool
     public var error: String?
     /// How it was done: "ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events",
@@ -352,7 +358,7 @@ public final class Executor {
         }
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
-            return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")
+            return .refused(Self.guideRefusal)
         }
         // Lock, log out and Force Quit chords: never, whatever the mode or the
         // path (AX, pid or HID), including keys held earlier. Where keys go only
@@ -361,18 +367,18 @@ public final class Executor {
         if mode != .dryRun && mode != .guide {
             if approvedPassword != nil && !held.isEmpty {
                 releaseAll()
-                return ExecOutcome(ok: false, error: "input_focus_changed", via: "none")
+                return .refused("input_focus_changed")
             }
             if (browserOnly || beforeShortcut != nil) && !held.isEmpty { return .staleTarget }
             if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: appOnlyInput) {
-                return ExecOutcome(ok: false, error: why, via: "none")
+                return .refused(why)
             }
             if case .type = cmd, shortcutModifierHeld {
-                return ExecOutcome(ok: false, error: Self.modifiedTypeRefused, via: "none")
+                return .refused(Self.modifiedTypeRefused)
             }
         }
         if cmd.element != nil {  // only executeElement acts on table ids
-            return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
+            return .refused("bad_command: element commands need an element table")
         }
         if case .open(let name) = cmd { return open(name) }
         // The picture travels with the wire command; the session calls copyPicture.
@@ -382,11 +388,9 @@ public final class Executor {
         do {
             planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
         } catch {
-            return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
+            return .refused("no_frame_mapping")
         }
-        let cursor: CGPoint? = cmd.point.flatMap { p in
-            mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
-        }
+        let cursor = cmd.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         if cmd.isShow {  // points and ink: the overlay draws them, in every mode
             return ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), cursor: cursor)
         }
@@ -488,7 +492,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
         case .background:
             do { return try background(cmd, planned: planned, cursor: cursor, selection: selection, browserOnly: browserOnly) }
-            catch { return ExecOutcome(ok: false, error: "off_target_element", via: "none") }
+            catch { return .refused("off_target_element") }
         }
     }
 
@@ -657,7 +661,7 @@ public final class Executor {
                   failure: String = "action_unverified") -> ExecOutcome {
         guard !interrupted else { return .interrupted }
         let t = clock.now()
-        guard perform() else { return ExecOutcome(ok: false, error: failure, via: "none") }
+        guard perform() else { return .refused(failure) }
         return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
     }
 
@@ -741,7 +745,7 @@ public final class Executor {
         }
         let range = NSRange(location: 0, length: value.utf16.count)
         guard field.isSettable(kAXSelectedTextRangeAttribute), !interrupted, field.setRange(range), field.readRange() == range else {
-            return ExecOutcome(ok: false, error: "selection_unverified", via: "none")
+            return .refused("selection_unverified")
         }
         selectedAll = SelectedAll(pid: pid, field: field, matchesFocus: matchesFocus, range: range, valueHash: value.hashValue)
         return ExecOutcome(ok: true, via: "ax-select-all", postedAt: t, planned: planned)
@@ -757,7 +761,7 @@ public final class Executor {
             return .staleTarget
         }
         return write(text, expected: text, field: field, planned: planned, before: value, failure: "replacement_unverified")
-            ?? ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
+            ?? .refused("replacement_unverified")
     }
 
     static func normalizeAXText(_ s: String) -> String {
@@ -907,7 +911,7 @@ public final class Executor {
         // The lookup can outlast a foreground change. No keys have been posted yet.
         if let reason = interruption() { return reason == .moved ? .staleTarget : .interrupted }
         guard (mode == .drive ? frontmostPID() : targetPID(at: nil)) == pid else { return .staleTarget }
-        return allowed ? nil : ExecOutcome(ok: false, error: "not_browser", via: "none")
+        return allowed ? nil : .refused("not_browser")
     }
 
     static func registeredBrowser(_ bundle: URL,
@@ -940,28 +944,27 @@ public final class Executor {
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
     func open(_ name: String) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
-        if mode == .guide { return fail(Self.guideRefusal) }
+        if mode == .guide { return .refused(Self.guideRefusal) }
         let target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
                 if targetApp != nil {
                     guard url.scheme?.lowercased() != "mailto", let app = appPID.flatMap(browserURL) else {
-                        return fail("off_target_app")
+                        return .refused("off_target_app")
                     }
                     browser = app
                 }
                 target = .link(url: url, browser: browser)
             } else {
-                guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
+                guard let resolved = resolveOpen(name) else { return .refused("open_not_found") }
                 target = resolved
             }
         } catch let error as OpenTarget.LinkError {
-            return fail(error.rawValue)
+            return .refused(error.rawValue)
         } catch {
-            return fail("open_invalid_url")
+            return .refused("open_invalid_url")
         }
         let kind: String
         switch target {
@@ -969,10 +972,10 @@ public final class Executor {
             kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
         case .app(let path):
             kind = "app"
-            if !isTargetApp(path) { return fail("off_target_app") }
+            if !isTargetApp(path) { return .refused("off_target_app") }
         case .folder:
             kind = "folder"
-            if targetApp != nil { return fail("off_target_app") }
+            if targetApp != nil { return .refused("off_target_app") }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
@@ -982,11 +985,11 @@ public final class Executor {
         let retarget = mode == .background && kind != "folder"
         if retarget && !held.isEmpty {
             releaseAll()
-            return fail("target_changed")
+            return .refused("target_changed")
         }
         if retarget { lastPID = nil; launch = .pending(nil) }
         activatedName = nil
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if let err = performOpen(target, mode == .drive) { return .refused(err) }
         if retarget, case .app(let app) = launch {
             lastPID = app.processIdentifier
         } else if retarget {
@@ -1020,15 +1023,14 @@ public final class Executor {
     /// `copy X Y W H`: the picture the brain sent with the command goes to the
     /// clipboard. No input events. Dry-run reports only; Guide refuses.
     public func copyPicture(_ png: Data?) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
-        if mode == .guide { return fail(Self.guideRefusal) }
+        if mode == .guide { return .refused(Self.guideRefusal) }
         guard let png, !png.isEmpty, png.count <= Self.maxClipboardPNG,
-              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return fail("bad_command: copy came without a picture") }
+              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return .refused("bad_command: copy came without a picture") }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["copied": "picture"])
         }
         let t = clock.now()
-        guard writeClipboard(png) else { return fail("copy_failed") }
+        guard writeClipboard(png) else { return .refused("copy_failed") }
         return ExecOutcome(ok: true, via: "clipboard", postedAt: t, observed: ["copied": "picture"])
     }
 
@@ -1060,17 +1062,14 @@ public final class Executor {
         defer { injected.end() }
         let selection = selectedAll
         selectedAll = nil
-        func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
-            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
-        }
-        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let pid = appPID else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid, CredentialWindows.readable(pid) else { return fail("off_target_element") }
+        if mode == .guide && !cmd.isGuideSafe { return .refused(Self.guideRefusal) }
+        guard let pid = appPID else { return .refused("no_target_app") }
+        guard expected.pid == pid, node.pid == pid, CredentialWindows.readable(pid) else { return .refused("off_target_element") }
         guard let control = ElementReader.Control(node.read), let frame = control.frame else {
-            return fail("stale_target", "element gone")
+            return .refused("stale_target", detail: "element gone")
         }
         let now = control.snapshot(frame, pid: pid)
-        if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
+        if let why = ElementCheck.changed(expected, now) { return .refused("stale_target", detail: why) }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
@@ -1078,13 +1077,13 @@ public final class Executor {
             out.area = frame
             return out
         }
-        if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled") }
+        if case .focusElement = cmd {} else if !now.enabled { return .refused("element_disabled") }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: control.observedLabels, cursor: center)
         }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
-            return fail("target_changed")
+            return .refused("target_changed")
         }
         launch = nil
         lastPID = pid
@@ -1095,7 +1094,7 @@ public final class Executor {
             guard !interrupted else { return .interrupted }
             if axOnly { return Self.axFocusFailed }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
-                return fail("no_frame_mapping")
+                return .refused("no_frame_mapping")
             }
             return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
         }
@@ -1119,8 +1118,8 @@ public final class Executor {
         case .focusElement:
             return axFocus(node, app: app, cursor: center) ?? clickCenter()
         case .typeElement(_, let text):
-            guard AXNode.textRoles.contains(now.role) else { return fail("not_a_text_field") }
-            guard !shortcutModifierHeld else { return fail(Self.modifiedTypeRefused) }
+            guard AXNode.textRoles.contains(now.role) else { return .refused("not_a_text_field") }
+            guard !shortcutModifierHeld else { return .refused(Self.modifiedTypeRefused) }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
@@ -1130,14 +1129,14 @@ public final class Executor {
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focusSet: set, axOnly: axOnly,
                                       matchesFocus: { app.matchesFocus(node) },
                                       axInsert: {
-                                          guard node.editableText else { return fail("input_focus_changed") }
+                                          guard node.editableText else { return .refused("input_focus_changed") }
                                           return self.axType(text, field: AXTextField(node), planned: [])
                                       },
                                       clickCenter: clickCenter)
             if out.ok { out.cursor = center }
             return out
         default:
-            return fail("bad_command: not an element command")
+            return .refused("bad_command: not an element command")
         }
     }
 
@@ -1150,8 +1149,7 @@ public final class Executor {
     /// otherwise nothing is typed (`off_target_element`). Background mode
     /// posts keys to the target's pid, so it needs no such check.
     /// An AX-only request never posts a click or keystroke.
-    static let axFocusFailed = ExecOutcome(ok: false, error: "ax_focus_failed", via: "none",
-                                           observed: ["detail": "AX input unavailable; nothing was clicked or typed"])
+    static let axFocusFailed = ExecOutcome.refused("ax_focus_failed", detail: "AX input unavailable; nothing was clicked or typed")
 
     /// Only a missing setter (nil) permits a click. A failed setter may have taken effect.
     func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focusSet: Bool?, axOnly: Bool = false,
@@ -1175,8 +1173,7 @@ public final class Executor {
                 guard c.ok else { return c }
             }
             guard waitFrontmost(pid) else {
-                return ExecOutcome(ok: false, error: "off_target_element", via: "none",
-                                   observed: ["detail": "target app is not frontmost; keys would reach another app"])
+                return .refused("off_target_element", detail: "target app is not frontmost; keys would reach another app")
             }
         }
         // Keystrokes follow focus. Recheck after any click and activation.

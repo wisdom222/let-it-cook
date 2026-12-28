@@ -36,40 +36,39 @@ public enum DrawGeometry {
         let n = spec.nums
         if spec.shape == .answer && n.isEmpty { return nil }  // the client picks the place
         guard let m = mapping else { return nil }
-        func g(_ x: Int, _ y: Int) -> CGPoint { let p = m.toGlobal(Double(x), Double(y)); return CGPoint(x: p.x, y: p.y) }
         func len(_ dx: Int, _ dy: Int) -> CGSize { let d = m.scaleDelta(Double(dx), Double(dy)); return CGSize(width: d.0, height: d.1) }
         switch spec.shape {
         case .box, .highlight, .ellipse, .erase:
             guard n.count == 4 else { return nil }
-            let a = g(n[0], n[1]), s = len(n[2], n[3])
+            let a = m.globalPoint(n[0], n[1]), s = len(n[2], n[3])
             // toGlobal maps a pixel to its centre; the box starts at its corner.
             let half = len(1, 1)
             let r = CGRect(x: a.x - half.width / 2, y: a.y - half.height / 2, width: s.width, height: s.height)
             return DrawPlacement(rect: r)
         case .circle:
             guard n.count == 3 else { return nil }
-            let c = g(n[0], n[1]), r = Double(n[2]) * m.display.widthPt / Double(m.shotW)
+            let c = m.globalPoint(n[0], n[1]), r = Double(n[2]) * m.display.widthPt / Double(m.shotW)
             return DrawPlacement(rect: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
         case .line, .arrow:
             guard n.count == 4 else { return nil }
-            let a = g(n[0], n[1]), b = g(n[2], n[3])
+            let a = m.globalPoint(n[0], n[1]), b = m.globalPoint(n[2], n[3])
             return DrawPlacement(rect: bounding([a, b]), points: [a, b], anchor: label(forArrowFrom: a, to: b))
         case .stroke:
-            let pts = stride(from: 0, to: n.count - 1, by: 2).map { g(n[$0], n[$0 + 1]) }
+            let pts = stride(from: 0, to: n.count - 1, by: 2).map { m.globalPoint(n[$0], n[$0 + 1]) }
             return DrawPlacement(rect: bounding(pts), points: pts)
         case .pen, .marker:
             guard n.count >= 4 else { return nil }
             var x = n[0], y = n[1]
-            var pts = [g(x, y)]
+            var pts = [m.globalPoint(x, y)]
             for j in stride(from: 2, to: n.count - 1, by: 2) {
                 x += n[j]
                 y += n[j + 1]
-                pts.append(g(x, y))
+                pts.append(m.globalPoint(x, y))
             }
             return DrawPlacement(rect: bounding(pts), points: pts)
         case .step, .label, .card, .text, .answer:
             guard n.count == 2 else { return nil }
-            let p = g(n[0], n[1])
+            let p = m.globalPoint(n[0], n[1])
             return DrawPlacement(rect: CGRect(x: p.x - 13, y: p.y - 13, width: 26, height: 26), anchor: p)
         }
     }

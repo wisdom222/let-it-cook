@@ -68,7 +68,7 @@ extension Executor {
         guard root.limitShortcutWait(), current() else { return .staleTarget }
         guard let item = FindMenu.item(in: root, stopped: stopped), !stopped() else {
             if stopped() { return .staleTarget }
-            return ExecOutcome(ok: false, error: "no_find_menu", via: "none")
+            return .refused("no_find_menu")
         }
         guard beforeShortcut?(pid) != false, current(), let fields = item.read(FindMenu.attributes),
               FindMenu.accepts(fields), !stopped() else { return .staleTarget }

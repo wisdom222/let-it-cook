@@ -1008,10 +1008,9 @@ public final class ClientSession {
         guard let pin = request.pin else {
             return command.verb == "scroll" && p == (mapping.shotW / 2, mapping.shotH / 2)
         }
-        let actual = mapping.toGlobal(Double(p.x), Double(p.y))
         return mapping == pin.mapping && mapping.toShot(pin.point.x, pin.point.y).map { $0 == p } == true
             && canPoint(to: pin.owner) && executor.targetAlive(pin.owner)
-            && windowAt(CGPoint(x: actual.x, y: actual.y)) == pin.window
+            && windowAt(mapping.globalPoint(p.x, p.y)) == pin.window
     }
 
     public private(set) var supportsRoutines = false
@@ -1648,10 +1647,9 @@ public final class ClientSession {
     /// `area`: the element's frame for `#N` lines; `bounds`: its display.
     static func mark(for c: Command, mapping m: Mapping?, area: CGRect? = nil, at center: CGPoint? = nil,
                      bounds: CGRect? = nil) -> GuideMark? {
-        func g(_ x: Int, _ y: Int) -> CGPoint? { m.map { let p = $0.toGlobal(Double(x), Double(y)); return CGPoint(x: p.x, y: p.y) } }
         switch c {
         case .pointAt(let x, let y, let label):
-            guard let p = g(x, y) else { return nil }
+            guard let p = m?.globalPoint(x, y) else { return nil }
             return GuideMark(kind: "point", point: p, rect: CGRect(origin: p, size: .zero), label: label)
         case .pointElement(_, let label):
             guard let p = center else { return nil }
@@ -1706,8 +1704,7 @@ public final class ClientSession {
     func runDraw(_ cmd: WireCommand, _ spec: DrawSpec, mapping: Mapping?, element: (node: AXNode, frame: CGRect)?, ticket: UUID) {
         func done(_ out: ExecOutcome) { if generation == ticket { finish(cmd, out) } }
         guard let o = overlay else {
-            done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
-            return
+            return done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
         }
         let store = o.drawing.store
         if spec.shape == .erase {
@@ -1717,8 +1714,7 @@ public final class ClientSession {
                 store.erase(touching: place.rect)
             }
             events.guide(GuideMark(kind: "erase", label: spec.id))
-            done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
-            return
+            return done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
         }
         let pointer = Displays.pointer
         let displays = Displays.all()
@@ -1726,19 +1722,16 @@ public final class ClientSession {
         if let e = element {
             guess = CGPoint(x: e.frame.midX, y: e.frame.midY)
         } else if let m = mapping, spec.nums.count >= 2 {
-            let g = m.toGlobal(Double(spec.nums[0]), Double(spec.nums[1]))
-            guess = CGPoint(x: g.x, y: g.y)
+            guess = m.globalPoint(spec.nums[0], spec.nums[1])
         }
         let bounds = OverlayGeometry.display(for: guess, in: displays).map(OverlayGeometry.frame(of:))
         let placed = DrawGeometry.place(spec, mapping: mapping, element: element?.frame, bounds: bounds)
             ?? (spec.shape == .answer ? DrawPlacement(rect: CGRect(origin: pointer, size: .zero), anchor: pointer) : nil)
         guard let place = placed else {
-            done(ExecOutcome(ok: false, error: "no_frame_mapping", via: "none"))
-            return
+            return done(.refused("no_frame_mapping"))
         }
         if store.paused {
-            done(ExecOutcome(ok: false, error: "draw_paused: the user turned drawing off", via: "none"))
-            return
+            return done(.refused("draw_paused: the user turned drawing off"))
         }
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
         let revision = geometry
@@ -1757,8 +1750,7 @@ public final class ClientSession {
                 guard self.generation == ticket else { return }
                 if (!free && revision != self.geometry) || bound != self.executor.capturedApp { done(.staleTarget); return }
                 if covers {
-                    done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
-                    return
+                    return done(.refused("draw_secure_field: never drawn over a password field"))
                 }
                 var start = BuddyModel.now
                 var drawTime = 0.45
@@ -1772,11 +1764,9 @@ public final class ClientSession {
                 do {
                     try store.add(item, element: element?.node, window: win)
                 } catch DrawError.limit(let why) {
-                    done(ExecOutcome(ok: false, error: why, via: "none"))
-                    return
+                    return done(.refused(why))
                 } catch {
-                    done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
-                    return
+                    return done(.refused("draw_limit"))
                 }
                 self.events.guide(GuideMark(kind: spec.shape.rawValue,
                                             point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
@@ -1803,47 +1793,40 @@ public final class ClientSession {
             guard cmd.password_field == true, let review, review.request.cmd_id == cmd.cmd_id,
                   let until = review.approvedUntil, clock.now() <= until,
                   review.request.password_line?.utf8.elementsEqual(cmd.line.utf8) == true else {
-                finish(cmd, ExecOutcome(ok: false, error: "input_focus_changed", via: "none"))
-                return
+                return finish(cmd, .refused("input_focus_changed"))
             }
             password = (review.field, until)
         }
         let mapping = history.contains(cmd.frame_seq) ? latest : nil
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
-        guard let p = parsed, let command = p.command else {
+        guard let command = parsed?.command else {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
-            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
-            return
+            return finish(cmd, .refused("bad_command: \(reason)"))
         }
         if cmd.point_id != nil, !["click", "double", "scroll", "release"].contains(command.verb) {
-            finish(cmd, .staleTarget)
-            return
+            return finish(cmd, .staleTarget)
         }
         if let action = cmd.tab_action, TabAction(rawValue: action)?.command != command
             || (action == "new") != (cmd.browser_only == true)
             || (cmd.mode != "dry-run" && (config.mode == .drive || trackBackgroundKeys) && cmd.front_revision == nil) {
-            finish(cmd, .staleTarget)
-            return
+            return finish(cmd, .staleTarget)
         }
         if cmd.find_menu == true, command != .press(keys: ["cmd", "f"]) || cmd.browser_only == true
             || !offersFind || lastState?.find_menu != true || cmd.front_revision == nil || findWindow == nil
             || cmd.frame_seq == nil || mapping == nil || cmd.mode == "dry-run" {
-            finish(cmd, .staleTarget)
-            return
+            return finish(cmd, .staleTarget)
         }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type = command {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
-                finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none"))
-                return
+                return finish(cmd, .refused(refusal))
             }
         }
         guard let backend = backend(for: cmd) else {
-            finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
-            return
+            return finish(cmd, .refused("mode_unavailable"))
         }
         let bound = backend.capturedApp
         if !acceptsFrame(cmd.frame_seq) || (config.captureMode == .app && (mapping == nil || bound == nil)) {
@@ -1852,38 +1835,31 @@ public final class ClientSession {
             // Allow launching the selected app before its first window exists.
             case .open where config.isPrivate && lastFrameSeq == 0 && framesHeld == nil && cmd.frame_seq == nil && capturer?.failure == nil: break
             default:
-                finish(cmd, ExecOutcome(ok: false, error: "capture_paused", via: "none"))
-                return
+                return finish(cmd, .refused("capture_paused"))
             }
         }
         if let n = command.element {
             guard let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n) else {
-                finish(cmd, .staleTarget)
-                return
+                return finish(cmd, .staleTarget)
             }
             let field = ref.search == nil ? nil : tables.searchField(ref, button: entry) { CFEqual($0.element, $1.element) }
             if ref.search != nil && (field == nil || command != .pressElement(n: n)) {
-                finish(cmd, .staleTarget)
-                return
+                return finish(cmd, .staleTarget)
             }
             if field != nil { submittedSearch = (cmd.cmd_id, ref) }
-            execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, bound: bound, entry: entry, field: field)
-            return
+            return execute(cmd, command, backend: backend, mapping: latest, ticket: ticket, bound: bound, entry: entry, field: field)
         }
         if case .copyRegion = command {
             // No screen point to act on, so no stale check: the picture is the
             // frame region the model chose, cut by the brain.
-            finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
-            return
+            return finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
         }
         // The brain already cropped inspect from its own frame.
         if case .inspect = command {
-            execute(cmd, command, backend: backend, mapping: nil, ticket: ticket, bound: bound)
-            return
+            return execute(cmd, command, backend: backend, mapping: nil, ticket: ticket, bound: bound)
         }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
-            finish(cmd, .staleTarget)
-            return
+            return finish(cmd, .staleTarget)
         }
         // Never block the serial input queue (and therefore Stop) on a wait.
         if case .wait(let ms) = command {
@@ -1898,12 +1874,10 @@ public final class ClientSession {
             // then the overlay shows it; the ack does not wait for the flight.
             let out = backend.execute(command, mapping: mapping)
             if out.ok, case .draw(let d) = command {
-                runDraw(cmd, d, mapping: mapping, element: nil, ticket: ticket)
-                return
+                return runDraw(cmd, d, mapping: mapping, element: nil, ticket: ticket)
             }
             if out.ok { show(command, mapping: mapping, outcome: out) }
-            finish(cmd, out)
-            return
+            return finish(cmd, out)
         }
         execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound, password: password)
     }
@@ -1913,8 +1887,8 @@ public final class ClientSession {
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
                          ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil,
                          password: (field: AXNode, until: Double)? = nil) {
-        let target = (entry?.snapshot.center ?? command.point.flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) })
-            .map { CGPoint(x: $0.x, y: $0.y) }
+        let target = entry?.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
+            ?? command.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)
         let checking = tab != nil || cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
         let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checking
@@ -1989,7 +1963,7 @@ public final class ClientSession {
             }
             let out: ExecOutcome
             if let password, self.clock.now() > password.until {
-                out = ExecOutcome(ok: false, error: "input_focus_changed", via: "none")
+                out = .refused("input_focus_changed")
             } else if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
                 out = .staleTarget
             } else if let entry {
@@ -2043,9 +2017,7 @@ public final class ClientSession {
         }
         if let target, let overlay, entry == nil, backend.mode == .drive, config.isPrivate {
             var drop: CGPoint?
-            if case .drag(_, _, let x, let y) = command, let p = mapping?.toGlobal(Double(x), Double(y)) {
-                drop = CGPoint(x: p.x, y: p.y)
-            }
+            if case .drag(_, _, let x, let y) = command { drop = mapping?.globalPoint(x, y) }
             overlay.makeRoom(at: target, drop: drop, ready: submit)
         } else { submit(true) }
     }
