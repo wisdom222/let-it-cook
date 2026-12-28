@@ -13,6 +13,7 @@ import asyncio
 import re
 import sys
 import time
+from collections import deque
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Callable, NamedTuple, TextIO
@@ -427,9 +428,6 @@ class Brain:
         self._edited = False
         self._refused_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
-        # Areas (changed_rect) that changed on their own during this task, not
-        # right after an action: a video, a ticker, an animated ad.
-        self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
@@ -1241,9 +1239,7 @@ class Brain:
             else:
                 active = self.tasks.active()
                 note_task_id = active.id if active else None
-        if cmd.verb == "task":
-            self._task_cmd(cmd)
-        elif cmd.verb == "say":
+        if cmd.verb == "say":
             self.print(f'say: "{self.receipt(cmd.args["text"])}"')
             self.said.append(cmd.args["text"])
         elif cmd.verb in ("answer", "el_answer"):
@@ -1337,7 +1333,11 @@ class Brain:
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)
-            if cmd.verb in draw.ALL_DRAW_VERBS:
+            if cmd.verb == "task":
+                self._task_cmd(cmd)
+            elif cmd.verb == "note":
+                self.tasks.note_for(note_task_id, self.receipt(cmd.args["text"]))
+            elif cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.applied(cmd)
         if mouse and res.error is None:
             self._held_at = cmd.activation if cmd.verb == "hold" else None
@@ -1370,8 +1370,6 @@ class Brain:
                 status += ", would ask user"
             self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
-        if cmd.verb == "note" and res.error is None:
-            self.tasks.note_for(note_task_id, self.receipt(cmd.args["text"]))
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -2040,6 +2038,9 @@ class Brain:
     async def _replan_watch(self, base: Frame) -> None:
         """Watch from the planner's actual frame, including changes during AX lookup."""
         checked_seq = base.seq
+        # Keep only exact animation bounds cleared for this plan. A dialog can
+        # appear inside an older, larger repaint or in a different window.
+        cleared = deque(maxlen=16)
 
         def unexpected(f: Frame) -> bool:
             return not self.ring.current(base) or (
@@ -2053,9 +2054,9 @@ class Brain:
             if not self.ring.current(base) or self._stopping():
                 return
             checked_seq = f.seq
-            if self._already_changing(f) and await self._same_elements(f, base):
-                # A known animation can stay local. A new area can hide a
-                # pixel-only dialog even if the same AX table is still valid.
+            rect = f.changed_rect
+            area = self._last_dispatch_t, rect
+            if area in cleared and await self._same_elements(f, base):
                 self.replans_skipped += 1
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
@@ -2068,36 +2069,22 @@ class Brain:
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
+            certain = answer and answer.probability < 0.5 and rect and rect[2:] != [f.width, f.height]
+            if certain and await self._same_elements(f, base, timeout=0):
+                cleared.append(area)
+            else:
+                cleared.clear()
             await asyncio.sleep(0.1)  # keep the upload cap, coalescing bursts after a decision
 
-    def _already_changing(self, f: Frame, margin: int = 8) -> bool:
-        """True when the area that changed in `f` lies inside an area that
-        already changed on its own earlier in this task. Records the area
-        either way. False for a first change anywhere, or when the client
-        did not say where the frame changed."""
-        rect = f.changed_rect
-        if not rect:
-            return False
-        x, y, w, h = rect
-        known = any(
-            x >= ax - margin and y >= ay - margin and x + w <= ax + aw + margin and y + h <= ay + ah + margin
-            for ax, ay, aw, ah in self._changing_areas
-        )
-        if not known:
-            self._changing_areas = (self._changing_areas + [list(rect)])[-16:]
-        return known
-
-    async def _same_elements(self, f: Frame, base: Frame | None) -> bool:
+    async def _same_elements(self, f: Frame, base: Frame | None, *, timeout=0.2) -> bool:
         """Reuse the planned table only after a fresh AX read in the same viewport."""
         planned = self.table
-        if planned is None or self.elements is None or base is None:
+        if planned is None or planned.truncated or self.elements is None or base is None:
             return False
-        if f.layout != base.layout:
+        if not f.same_view(base):
             return False
-        now = await self.elements.wait_for(f, timeout=0.2)
-        if now is None:
-            return False
-        return now is planned or (now.truncated == planned.truncated and now.elements == planned.elements)
+        now = await self.elements.wait_for(f, timeout) if timeout else self.elements.for_frame(f)
+        return now is not None and not now.truncated and now.elements == planned.elements
 
     def _small_change(self, f: Frame, base: Frame | None = None) -> bool:
         """True when the client says only a small region changed ([] = none).
@@ -2105,7 +2092,7 @@ class Brain:
         Never small when, compared with `base`, a window appeared or closed
         (the client's window count) or the captured area changed size: a
         dialog or sheet matters however few pixels it covers."""
-        if base is not None and f.layout != base.layout:
+        if base is not None and not f.same_view(base):
             return False
         rect = f.changed_rect
         return (

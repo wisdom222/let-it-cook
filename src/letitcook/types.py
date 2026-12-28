@@ -62,14 +62,19 @@ class Frame:
     def layout(self):
         return self.generation, self.viewport, self.meta.get("windows"), self.meta.get("window_revision")
 
+    def same_view(self, other: Frame) -> bool:
+        return self.layout == other.layout and self.meta.get("front") == other.meta.get("front")
+
     @property
     def changed_rect(self) -> list[int] | None:
         """A heartbeat is []. Missing or invalid bounds cannot rule out a new target."""
         r = self.meta.get("changed_rect")
         if r == []:
             return r
-        if isinstance(r, list) and len(r) == 4 and all(type(v) is int and v >= 0 for v in r) and r[2] and r[3]:
-            return r
+        if isinstance(r, list) and len(r) == 4 and all(type(v) is int and v >= 0 for v in r):
+            x, y, w, h = r
+            if w and h and x + w <= self.width and y + h <= self.height:
+                return r
         return None
 
     @property

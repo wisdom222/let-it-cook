@@ -5,6 +5,8 @@ frame and asks a model about a stale plan only when the table changed."""
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from letitcook.decide.fake import FakeDecider
 from letitcook.elements import ElementStore
 from letitcook.types import Frame
@@ -65,6 +67,9 @@ def test_identical_pixels_and_ax_do_not_validate_a_different_mac_viewport():
         assert not asyncio.run(brain._same_elements(current, base))
         assert stale(parse_line("click 10 20"), base, current, base.t)
         assert not stale(parse_line("inspect 10 20 25 25"), base, current, base.t)
+    current.meta = dict(base.meta, changed_rect=[], front=2)
+    assert not brain._small_change(current, base)
+    assert not asyncio.run(brain._same_elements(current, base))
 
 
 def test_a_new_table_with_the_same_contents_is_still_the_same():
@@ -121,15 +126,20 @@ def _watch(brain, tables, rects=(BANNER, BANNER, BANNER)):
     async def go():
         brain._last_dispatch_t = None
         watch = asyncio.create_task(brain._replan_watch(brain.ring.newest()))
-        for seq, table, rect in zip(range(2, 2 + len(tables)), tables, rects):
-            await asyncio.sleep(0.12)
-            brain.ring.push(_frame(seq, brain.clock.now(), rect=rect), seq=seq)
-            brain.elements.receive(table)
-        await asyncio.sleep(0.5)
-        watch.cancel()
-        await asyncio.gather(watch, return_exceptions=True)
+        async with asyncio.timeout(3):
+            for table, rect in zip(tables, rects):
+                seq = table["frame_seq"]
+                brain.ring.push(_frame(seq, brain.clock.now(), rect=rect), seq=seq)
+                brain.elements.receive(table)
+                while not brain.ring._waiters and not watch.done():
+                    await asyncio.sleep(0.001)
+            if watch.done():
+                await watch
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
 
-    brain.ring.push(_frame(1, brain.clock.now(), rect=[0, 0, W, H]), seq=1)
+    first = tables[0]["frame_seq"] - 1
+    brain.ring.push(_frame(first, brain.clock.now(), rect=[0, 0, W, H]), seq=first)
     asyncio.run(go())
 
 
@@ -198,9 +208,17 @@ def test_jpeg_waits_for_mac_metadata_and_an_idle_watch_detaches_on_hold():
 
 def test_indeterminate_bounds_and_changed_table_coverage_cannot_hide_a_change():
     brain, _ = _brain()
-    for rect in ([1, 2, 3], [0, 0, -1, 40], [0, 1, 0, 2], [0, 0, "bad", 1], [0, 0, True, 1]):
+    for rect in (
+        [1, 2, 3],
+        [0, 0, -1, 40],
+        [0, 1, 0, 2],
+        [0, 0, "bad", 1],
+        [0, 0, True, 1],
+        [0, H, 2, 1],
+        [1, 0, W, 5],
+    ):
         f = _frame(2, rect=rect)
-        assert not brain._small_change(f) and not brain._already_changing(f)
+        assert f.changed_rect is None and not brain._small_change(f)
     brain.elements.receive(dict(_table(2, "e2"), truncated=True))
     assert not asyncio.run(brain._same_elements(_frame(2), _frame(1)))
 
@@ -215,6 +233,33 @@ def test_a_busy_banner_is_asked_about_once_then_sends_no_frame():
 
 
 DIALOG = [440, 300, 400, 200]  # the middle of the window, away from the banner
+
+
+@pytest.mark.parametrize("case", ["timeout", "undecided", "weak", "different bounds", "truncated", "new plan"])
+def test_only_a_checked_repeating_area_in_this_plan_can_skip_a_screen(case):
+    brain, decider = _brain(FakeDecider({"needs_replan": 0.1}))
+    decide = decider.decide
+    seen = []
+
+    async def check(*args, **kwargs):
+        seen.append(kwargs["images"][0].seq)
+        if len(seen) == 1 and case == "timeout":
+            raise TimeoutError
+        answers = await decide(*args, **kwargs)
+        if len(seen) == 1 and case in ("undecided", "weak"):
+            answers[0].probability = 0.5 if case == "undecided" else 0.55
+        return answers
+
+    decider.decide = check
+    if case == "truncated":
+        brain.table.truncated = True
+    if case == "new plan":
+        _watch(brain, _same(2))
+        _watch(brain, _same(3))
+    else:
+        first = [0, 0, W, H] if case == "different bounds" else BANNER
+        _watch(brain, _same(2, 3), rects=(first, BANNER))
+    assert len(seen) == 2 and not brain.replans_skipped
 
 
 def test_a_dialog_drawn_only_in_pixels_is_asked_about():
@@ -260,14 +305,16 @@ def test_no_changed_area_means_it_asks():
     assert len(_asked(decider)) == 2 and brain.replans_skipped == 0
 
 
-def test_a_dialog_that_opens_is_still_asked_about_with_its_frame():
+@pytest.mark.parametrize("transient", [False, True])
+def test_a_dialog_that_opens_is_still_asked_about_with_its_frame(transient):
     decider = FakeDecider({"risk": 0, "needs_replan": 0.05})
     brain, _ = _brain(decider)
     dialog = EL + [
         {"n": 3, "role": "AXButton", "title": "OK", "dialog": "Session expired", "x": 500, "y": 400, "w": 80, "h": 30}
     ]
-    tables = [_table(2, "e2", dialog), _table(3, "e2", dialog), _table(4, "e2", dialog)]
+    outer = EL if transient else dialog
+    tables = [_table(2, "e2", outer), _table(3, "e3", dialog), _table(4, "e4", outer)]
     _watch(brain, tables)
     asked = [c for c in decider.calls if "needs_replan" in c["questions"]]
-    assert asked and all(c["images"] == 1 for c in asked)
+    assert len(asked) == 3 and all(c["images"] == 1 for c in asked)
     assert brain.replans_skipped == 0

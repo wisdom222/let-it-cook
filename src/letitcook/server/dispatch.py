@@ -290,8 +290,6 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb == "task":
-            await s.publish_tasks()
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             return await super().execute(cmd, frame)
@@ -680,7 +678,7 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
-        elif cmd.verb == "note":
+        elif cmd.verb in ("task", "note"):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0

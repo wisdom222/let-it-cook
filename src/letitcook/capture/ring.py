@@ -139,7 +139,7 @@ class FrameRing:
             newest = self._frames[-1]
             frames, found = [], False
             for i, f in enumerate(reversed(self._frames)):
-                if f.layout != newest.layout or f.meta.get("front") != newest.meta.get("front"):
+                if not f.same_view(newest):
                     break
                 if same_pixels and (
                     f.jpeg != newest.jpeg

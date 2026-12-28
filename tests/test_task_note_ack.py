@@ -1,4 +1,4 @@
-"""A rejected or interrupted note must not reach task history or the client."""
+"""Only acknowledged changes reach task history and the client."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -24,6 +24,33 @@ async def session():
 
 def updates(s):
     return [call.kwargs for call in s.emit.await_args_list if call.args == ("task.updated",)]
+
+
+@pytest.mark.parametrize("reply", [{"ok": True}, {"ok": False, "error": "refused"}, None])
+@pytest.mark.parametrize("operation", ['add "third"', "activate", "done"])
+def test_task_list_waits_for_a_successful_mac_reply(operation, reply):
+    async def run():
+        async with session() as s:
+            s.tasks.add("first")
+            target = s.tasks.add("second")
+            await s.publish_tasks()
+            s.emit.reset_mock()
+            before = s.tasks.list()
+
+            async def request(*args, **kwargs):
+                assert s.tasks.list() == before and not updates(s)
+                return reply
+
+            s.request = request
+            arg = operation if operation.startswith("add") else f"{operation} {target.id}"
+            await s.call("act", lines=[f"task {arg}"])
+            accepted = bool(reply and reply["ok"])
+            assert (s.tasks.list() != before) == accepted
+            assert bool(updates(s)) == accepted
+            for row in updates(s):
+                assert row == await s.call("task_status", id=row["task_id"])
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -73,7 +100,8 @@ def test_note_keeps_the_original_target_while_waiting(active):
     asyncio.run(run())
 
 
-def test_stop_while_a_note_is_pending():
+@pytest.mark.parametrize("line", ['note "blue"', 'task add "second"'])
+def test_stop_while_a_change_is_pending(line):
     async def run():
         pending = asyncio.Event()
 
@@ -85,12 +113,13 @@ def test_stop_while_a_note_is_pending():
             s.request = request
             s.tasks.add("first")
             async with asyncio.timeout(3):
-                job = asyncio.create_task(s.call("act", lines=['note "blue"']))
+                job = asyncio.create_task(s.call("act", lines=[line]))
                 await pending.wait()
                 await s.call("stop")
                 with pytest.raises(ValueError, match="interrupted"):
                     await job
             assert s.tasks.notes() == []
+            assert [t.title for t in s.tasks.list()] == ["first"]
             assert all(update["notes"] == [] for update in updates(s))
 
     asyncio.run(run())
