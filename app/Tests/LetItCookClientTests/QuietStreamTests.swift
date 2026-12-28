@@ -28,7 +28,7 @@ import Testing
         let c = ScreenCapturer(options: options, clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
-        c.secureFields = { _ in .mask([]) }
+        c.secureFields = { _, _ in .mask([]) }
         let now = c.clock.now()
         c.lastCallback = now - quiet
         c.lastSent = now - quiet
@@ -90,7 +90,7 @@ import Testing
         let (c, box) = try capturer(quiet: 1.5, answer: false, window: true)
         c.bound = ProcessIdentity.of(ProcessInfo.processInfo.processIdentifier)
         var checks = 0
-        c.secureFields = { _ in checks += 1; return .hold(.focusedUnknown) }
+        c.secureFields = { _, _ in checks += 1; return .hold(.focusedUnknown) }
         c.requestSnapshot(afterWrite: c.clock.now())
         let pb = try SecureFieldMaskTests.white()
         c.process(pb, status: .idle, displayTime: nil, captured: c.clock.now())
@@ -104,7 +104,7 @@ import Testing
         let pb = try SecureFieldMaskTests.white()
         c.bound = ProcessIdentity.of(ProcessInfo.processInfo.processIdentifier)
         var checks = 0
-        c.secureFields = { _ in checks += 1; return .hold(.focusedUnknown) }
+        c.secureFields = { _, _ in checks += 1; return .hold(.focusedUnknown) }
         c.process(pb, status: .complete, displayTime: nil, captured: c.clock.now())
         checks = 0
         c.requestSnapshot(afterWrite: c.clock.now())
@@ -177,7 +177,7 @@ import Testing
 
     @Test func freshScreenshotHasRedactedPixelsBeforeTransmission() throws {
         let (c, box) = try capturer(quiet: 1.5)
-        c.secureFields = { _ in .mask([SecureFieldMaskTests.field]) }
+        c.secureFields = { _, _ in .mask([SecureFieldMaskTests.field]) }
         c.requestSnapshot()
         drain(c)
         let jpeg = try #require(box.frames.first?.jpeg)
@@ -213,7 +213,7 @@ import Testing
 
     @Test func theSnapshotGoesThroughTheSameMaskAndHolds() throws {
         let (c, box) = try capturer(quiet: 1.5)
-        c.secureFields = { _ in .hold(.focusedUnknown) }
+        c.secureFields = { _, _ in .hold(.focusedUnknown) }
         c.requestSnapshot()
         drain(c)
         #expect(box.asked == 1 && box.frames.isEmpty)  // held like any frame

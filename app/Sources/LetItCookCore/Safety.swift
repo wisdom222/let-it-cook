@@ -7,6 +7,12 @@ public final class SessionClock: @unchecked Sendable {
     public init(startNanos: UInt64) { start = startNanos }
     public func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds &- start) / 1e9 }
     public func ms(since t: Double) -> Double { (now() - t) * 1000 }
+    /// Return to the uptime clock used by the Mac screen protection checks.
+    package func uptime(at seconds: Double) -> Double? {
+        guard seconds >= 0, seconds <= now() else { return nil }
+        return Double(start) / 1e9 + seconds
+    }
+
     /// A host-time instant (mach_absolute_time ticks, as ScreenCaptureKit's
     /// displayTime) on this clock; nil before the clock started.
     public func at(hostTicks: UInt64) -> Double? {

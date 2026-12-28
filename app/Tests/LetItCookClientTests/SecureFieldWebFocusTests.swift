@@ -49,12 +49,12 @@ import LetItCookCore
                 parent: { self.parent[$0] ?? .absent },
                 childCount: { self.children[$0] ?? .value(1) },
                 same: { $0 == $1 },
-                identity: { $0 },
-                onPage: { self.log.append("page \($0)") },
+                onPage: { self.log.append("page \($0)"); return $0 },
                 emptyPage: { self.log.append("emptyPage \($0)") },
                 children: { self.log.append("children \($0)"); return self.kids[$0] ?? .value([]) },
                 search: { self.log.append("search \($0)"); return self.search[$0] ?? .absent },
-                now: { self.clock += self.tick; return self.clock })
+                now: { self.clock += self.tick; return self.clock },
+                window: { _ in .value(99) })
         }
 
         func field(_ id: Int, secure: Bool, at f: CGRect = CGRect(x: 5, y: 6, width: 70, height: 20)) {
@@ -368,8 +368,13 @@ import LetItCookCore
 
     // MARK: F12
 
+    static let window = CGRect(x: 0, y: 0, width: 600, height: 400)
+    static let form = SecureFieldMask.PageCheck.found(window: window, page: window, fields: [box])
+
     func page() -> Tree {
         let t = Tree()
+        t.frame[2] = .value(Self.window)
+        t.frame[99] = .value(Self.window)
         t.focused[42] = .value(2)
         t.role[2] = .value("AXWebArea")
         return t
@@ -503,6 +508,46 @@ import LetItCookCore
         #expect(!t.log.contains { $0.hasPrefix("caret") })
     }
 
+    @Test func aMissingRoleOrAnInconsistentFirstReadCannotClearTheFrame() {
+        let t = page()
+        t.focused[1] = .value(2)
+        for bad in [Read<String>.absent, .value("AXUnknown"), .value("")] {
+            t.role[2] = bad
+            #expect(SecureFieldMask.focusedField(.screen(front: 1), t.ops) == .unknown)
+            t.role[2] = .value("AXWebArea")
+            t.caret[2] = .value(11)
+            t.role[11] = .value("AXStaticText")
+            t.parent[11] = .value(10)
+            t.role[10] = bad
+            #expect(SecureFieldMask.focusedField(.app(42), t.ops) == .unknown)
+        }
+        var ops = t.ops, calls = 0
+        ops.role = { _ in
+            calls += 1
+            return calls == 1 ? .failed(.cannotComplete) : .value("AXWebArea")
+        }
+        #expect(SecureFieldMask.focusedField(.app(42), ops) == .unknown)
+        #expect(calls == 1)
+    }
+
+    @Test func invalidWindowOrPageCannotValidateFieldCoordinates() {
+        let t = page()
+        t.field(10, secure: true)
+        t.search[2] = .value([10])
+        for bad in [Read<CGRect>.absent, .value(.null), .value(.infinite), .value(.zero),
+                    .value(CGRect(x: 0, y: 0, width: -1, height: 1)), .failed(.cannotComplete)] {
+            for id in [2, 10, 99] {
+                let saved = t.frame[id]
+                t.frame[id] = bad
+                #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)
+                t.frame[id] = saved
+            }
+        }
+        var ax = t.ops
+        ax.window = { _ in .absent }
+        #expect(SecureFieldMask.checkPage(2, ax) == .failed)
+    }
+
     // MARK: Verdicts for a page that would not say where its focus is (S1)
 
     final class Clock: @unchecked Sendable {
@@ -533,7 +578,9 @@ import LetItCookCore
         #expect(c.checked == [2])
         // Clean: sent, with the app's other password fields masked.
         #expect(m.verdict(.app(42)) == .mask([CGRect(x: 1, y: 2, width: 30, height: 10)]))
-        #expect(m.verdict(.screen(front: nil)) == .mask([]))  // no app to scan, but the page is clean
+        c.t = 0.1
+        #expect(m.verdict(.screen(front: nil)) == .hold(.webFieldUnknown))  // no time for these pixels
+        #expect(m.verdict(.screen(front: nil), pixelsAt: 0.05) == .mask([]))  // no front app, page still clean
     }
 
     @Test func aCleanPageKeepsFlowingWhileItIsCheckedAgain() {
@@ -562,7 +609,7 @@ import LetItCookCore
 
     @Test func eachPageCheckOutcomeHolds() {
         let cases: [(SecureFieldMask.PageCheck, SecureFieldMask.Hold)] = [
-            (.found, .webFieldUnknown), (.failed, .webFieldUnknown), (.capped, .webPageTooLarge),
+            (Self.form, .webFieldUnknown), (.failed, .webFieldUnknown), (.capped, .webPageTooLarge),
         ]
         for (result, hold) in cases {
             let (m, c) = mask()
@@ -572,6 +619,128 @@ import LetItCookCore
             #expect(m.verdict(.app(42)) == .hold(hold), "\(result)")
             #expect(m.verdict(.screen(front: nil)) == .hold(hold))
         }
+    }
+
+    @Test func onlyAnUnchangedWholeScreenFormCanBeMasked() {
+        let (m, c) = mask()
+        let screen = SecureFieldMask.Scope.screen(front: nil)
+        c.result = Self.form
+        c.t = 2
+        #expect(m.verdict(screen, pixelsAt: 1.9) == .hold(.webFieldUnknown))
+        runAll(c)
+        c.t = 2.4
+        for time: Double? in [nil, -.infinity, 1.9, 2, .nan, 3, .infinity] {
+            #expect(m.verdict(screen, pixelsAt: time) == .hold(.webFieldUnknown))
+        }
+        #expect(m.verdict(.app(42), pixelsAt: 2.3) == .hold(.webFieldUnknown))
+        #expect(c.checked == [2])
+        #expect(m.verdict(screen, pixelsAt: 2.3) == .mask([Self.box.insetBy(dx: -4, dy: -4)]))
+        #expect(c.checked == [2, 2])
+    }
+
+    @Test func neverMaskUsingAnOldLayoutOrIncompleteAnswer() {
+        let win = Self.window, field = Self.box
+        let moved = win.offsetBy(dx: -4, dy: 2)
+        let screen = SecureFieldMask.Scope.screen(front: nil)
+        let changed: [SecureFieldMask.PageCheck] = [
+            .found(window: moved, page: win, fields: [field]),
+            .found(window: win, page: moved, fields: [field]),
+            .found(window: win, page: win, fields: [field.offsetBy(dx: 0, dy: 1)]),
+            .found(window: win, page: win, fields: [field, field.offsetBy(dx: 0, dy: 30)]),
+            .clean, .capped, .failed
+        ]
+        for next in changed {
+            let (m, c) = mask()
+            c.result = Self.form
+            _ = m.verdict(screen)
+            runAll(c)
+            c.result = next
+            c.t = 0.4
+            #expect(m.verdict(screen, pixelsAt: 0.2) == .hold(.webFieldUnknown))
+            c.result = Self.form
+            // A second frame could have been queued during the move.
+            let reason: SecureFieldMask.Hold = next == .capped ? .webPageTooLarge : .webFieldUnknown
+            #expect(m.verdict(screen, pixelsAt: 0.3) == .hold(reason))
+        }
+    }
+
+    @Test func addingAPasswordToACleanPageStopsTheFrame() {
+        let (m, c) = mask()
+        let screen = SecureFieldMask.Scope.screen(front: nil)
+        _ = m.verdict(screen)
+        runAll(c)
+        c.result = Self.form
+        c.t = 0.25
+        #expect(m.verdict(screen, pixelsAt: 0.2) == .hold(.webFieldUnknown))
+        c.t = 0.4
+        #expect(m.verdict(screen, pixelsAt: 0.3) == .mask([Self.box.insetBy(dx: -4, dy: -4)]))
+    }
+
+    @Test func queuedPixelsFromBeforeTheLastPasswordDisappearedStayPrivate() {
+        let (m, c) = mask()
+        let screen = SecureFieldMask.Scope.screen(front: nil)
+        c.result = Self.form
+        _ = m.verdict(screen)
+        runAll(c)
+        c.t = 0.6
+        c.result = .clean
+        #expect(m.verdict(screen, pixelsAt: 0.5) == .hold(.webFieldUnknown))
+        runAll(c)
+        c.t = 0.7
+        #expect(m.verdict(screen, pixelsAt: 0.55) == .hold(.webFieldUnknown))
+        #expect(m.verdict(screen, pixelsAt: 0.65) == .mask([]))
+    }
+
+    @Test func stableWebFieldsAndOtherWindowsAreBlackInTheEncodedFrame() throws {
+        let (m, c) = mask()
+        let first = SecureFieldMaskTests.field, second = first.offsetBy(dx: 20, dy: 24)
+        let other = first.offsetBy(dx: -19, dy: 35)
+        let area = CGRect(x: -240, y: 40, width: 80, height: 60)
+        let t = page()
+        t.frame[2] = .value(area)
+        t.frame[99] = .value(area)
+        t.field(10, secure: true, at: first)
+        t.field(11, secure: true, at: second)
+        t.field(12, secure: false)
+        t.search[2] = .value([10, 12, 11])
+        m.checkPage = { SecureFieldMask.checkPage($0, t.ops) }
+        m.scan = { _ in .init(rects: [other]) }
+        let clock = SessionClock(startNanos: DispatchTime.now().uptimeNanoseconds - 5_000_000_000)
+        let origin = try #require(clock.uptime(at: 0))
+        var frames = [CapturedFrame]()
+        let capture = ScreenCapturer(options: CaptureOptions(), clock: clock) { frames.append($0) }
+        capture.secureFields = { _, at in m.verdict(.screen(front: 42), pixelsAt: at) }
+        let white = try SecureFieldMaskTests.white()
+        func emit(_ time: Double?) {
+            capture.emit(white, width: 160, height: 120, changed: [], area: SecureFieldMaskTests.area, captured: time)
+        }
+        c.t = origin + 0.1
+        emit(0)
+        runAll(c)
+        c.t = origin + 0.3
+        emit(nil)
+        emit(.nan)
+        emit(60)
+        emit(0.05)
+        #expect(frames.isEmpty)
+        emit(0.2)
+        let frame = try #require(frames.first)
+        let pixels = MaskTests.luma(frame.jpeg).px
+        for (x, y) in [(38, 20), (60, 20), (100, 70), (15, 95)] {
+            #expect(pixels[y * 160 + x] < 10)
+        }
+        #expect(pixels[12 * 160 + 140] > 240 && frame.captured == 0.2)
+        c.t = origin + 1.4  // quiet heartbeat, must check again
+        emit(1.3)
+        #expect(frames.count == 2)
+        c.t = origin + 1.6
+        t.frame[10] = .value(first.offsetBy(dx: 0, dy: 5))
+        emit(1.5)
+        #expect(frames.count == 2)
+        c.t = origin + 1.8
+        emit(1.7)
+        #expect(frames.count == 3)
+        #expect(MaskTests.luma(try #require(frames.last).jpeg).px[40 * 160 + 60] < 10)
     }
 
     /// N3 and S1: another page has its own check; a page found clean says
@@ -603,7 +772,7 @@ import LetItCookCore
         t.field(10, secure: false)
         t.field(11, secure: true)
         t.search[2] = .value([10, 11])
-        #expect(SecureFieldMask.checkPage(2, t.ops) == .found)
+        #expect(SecureFieldMask.checkPage(2, t.ops) == Self.form)
         t.search[2] = .value([10])
         #expect(SecureFieldMask.checkPage(2, t.ops) == .clean)
         t.search[2] = .value([])
@@ -624,6 +793,36 @@ import LetItCookCore
         #expect(SecureFieldMask.checkPage(2, t.ops) == .capped)
     }
 
+    @Test func everyFieldMustBeCheckedEvenPastTheFirstPassword() {
+        for search in [true, false] {
+            let t = page()
+            t.field(10, secure: true)
+            t.field(11, secure: true)
+            t.frame[11] = .value(.zero)
+            if search { t.search[2] = .value([10, 11]) }
+            else { t.kids[2] = .value([11, 10]) }
+            #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)
+            t.frame[11] = .failed(.cannotComplete)
+            #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)
+            t.role[11] = .absent
+            #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)
+            #expect(!t.log.contains("children 10") && !t.log.contains("children 11"))
+        }
+    }
+
+    @Test func aSearchAlsoRespectsTheWalkBudget() {
+        let t = page()
+        t.field(10, secure: false)
+        t.field(11, secure: false)
+        t.search[2] = .value([10, 11])
+        #expect(SecureFieldMask.checkPage(2, t.ops, maxNodes: 1) == .capped)
+        t.tick = 0.1
+        #expect(SecureFieldMask.checkPage(2, t.ops, deadline: 0.05) == .capped)
+        t.tick = 0
+        t.role[11] = .absent
+        #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)
+    }
+
     @Test func withoutTheSearchOnlyThatPageIsWalked() {
         let t = page()
         t.kids[2] = .value([3, 4])
@@ -635,7 +834,7 @@ import LetItCookCore
         #expect(t.log.contains("search 2"))
         t.kids[4] = .value([11])
         t.field(11, secure: true)
-        #expect(SecureFieldMask.checkPage(2, t.ops) == .found)
+        #expect(SecureFieldMask.checkPage(2, t.ops) == Self.form)
         t.kids[4] = .value([])
         t.kids[3] = .failed(.cannotComplete)  // a read that fails anywhere in the page
         #expect(SecureFieldMask.checkPage(2, t.ops) == .failed)

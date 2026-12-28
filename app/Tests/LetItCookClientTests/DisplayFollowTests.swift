@@ -20,7 +20,7 @@ import LetItCookCore
         c.fullDisplay = original
         let id = try #require(ProcessIdentity.of(ProcessInfo.processInfo.processIdentifier))
         c.bound = id
-        c.secureFields = { _ in .mask([]) }
+        c.secureFields = { _, _ in .mask([]) }
         c.displays = { [original, other] in [original, other] }
         c.appWindows = { [window] _ in [window] }
         return c

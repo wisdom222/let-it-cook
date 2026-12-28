@@ -316,7 +316,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                     else { return }  // it moved again while ScreenCaptureKit was updating
                     self.snapshotFilter = filter
                     self.fullDisplay = destination
-                    self.movedAt = ProcessInfo.processInfo.systemUptime
+                    self.movedAt = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
                     self.stopLock.withLock { self.moving = false }
                 }
                 self.display = area
@@ -435,9 +435,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// verdict sends nothing. Replaceable in tests.
     private var movedAt: Double?
     private var credentials = CredentialWindows()
-    lazy var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { [weak self] scope in
+    lazy var secureFields: (SecureFieldMask.Scope, Double?) -> SecureFieldMask.Verdict = { [weak self] scope, pixelsAt in
         guard let self else { return .hold(.captureStopped) }
-        return credentials.mask(scope, SecureFieldMask.shared.verdict(scope, afterMove: movedAt))
+        return credentials.mask(scope, SecureFieldMask.shared.verdict(scope, afterMove: movedAt, pixelsAt: pixelsAt))
     }
     /// The last reason frames were held, so the log says it once per change.
     var lastHold: SecureFieldMask.Hold?
@@ -454,8 +454,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public static let needsAccessibility = "Screen sharing is paused because Let it Cook cannot hide password fields. Check Let it Cook in System Settings > Privacy & Security > \(AXPermission.settings.page)."
 
     /// The fields to mask, or nil when this frame is held.
-    func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? {
-        switch secureFields(scope) {
+    func maskFields(_ scope: SecureFieldMask.Scope, captured: Double?) -> [CGRect]? {
+        switch secureFields(scope, captured.flatMap(clock.uptime)) {
         case .mask(let fields):
             if lastHold != nil { onLog?("frames resumed: password fields can be hidden again") }
             lastHold = nil
@@ -666,7 +666,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard !regionPending, let id = bound, boundAlive(id) else { return }
             let rects = appWindows(id.pid)
             follow(rects, of: id)
-            guard !moving, !regionPending, let fields = maskFields(.app(id.pid)) else { return }
+            guard !moving, !regionPending, let fields = maskFields(.app(id.pid), captured: captured) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: rects,
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
@@ -676,7 +676,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured: captured) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
@@ -717,7 +717,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !fields.isEmpty, area.widthPt > 0, area.heightPt > 0 else { return img }
         let sx = Double(width) / area.widthPt, sy = Double(height) / area.heightPt
         var out = img
-        for f in fields where [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite) && f.size.width > 0 && f.size.height > 0 {
+        for f in fields where SecureFieldMask.valid(f) {
             let top = (Double(f.minY) - area.y) * sy
             let px = CGRect(x: (Double(f.minX) - area.x) * sx, y: Double(height) - top - Double(f.height) * sy,
                             width: Double(f.width) * sx, height: Double(f.height) * sy)  // CI is bottom-left

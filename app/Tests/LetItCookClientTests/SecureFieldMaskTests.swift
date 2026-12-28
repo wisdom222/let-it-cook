@@ -31,7 +31,7 @@ import Testing
         var frames = [CapturedFrame]()
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         var scopes: [SecureFieldMask.Scope] = []
-        capture.secureFields = { scope in
+        capture.secureFields = { scope, _ in
             scopes.append(scope)
             // One field inside the frame, one half off its left edge, one off the frame, one NaN.
             return .mask([Self.field, CGRect(x: -250, y: 80, width: 20, height: 15),
@@ -67,7 +67,7 @@ import Testing
         capture.onHold = { why, _ in reports.append(why) }
         capture.holdReportAfter = 60
         var verdict = SecureFieldMask.Verdict.hold(.noBounds)
-        capture.secureFields = { _ in verdict }
+        capture.secureFields = { _, _ in verdict }
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
         #expect(frames.isEmpty)
         #expect(logs == ["frame held: focused password field has no bounds"])
@@ -130,7 +130,7 @@ import Testing
         #expect(Self.classify(frame: .failed(.apiDisabled)) == .noAccess)
     }
 
-    @Test(arguments: [CGRect(x: 1, y: 1, width: CGFloat.nan, height: 10), CGRect(x: CGFloat.nan, y: 1, width: 10, height: 10),
+    @Test(arguments: [CGRect.infinite, CGRect(x: 1, y: 1, width: CGFloat.nan, height: 10), CGRect(x: CGFloat.nan, y: 1, width: 10, height: 10),
                       CGRect(x: 1, y: CGFloat.infinity, width: 10, height: 10), CGRect(x: 1, y: 1, width: 0, height: 10),
                       CGRect(x: 1, y: 1, width: 10, height: -3)])
     func badBoundsHoldTheFrame(rect: CGRect) {
@@ -280,7 +280,7 @@ import Testing
         var reports: [SecureFieldMask.Hold?] = []
         capture.onHold = { why, _ in reports.append(why) }
         var verdict = SecureFieldMask.Verdict.hold(.noBounds)
-        capture.secureFields = { _ in verdict }
+        capture.secureFields = { _, _ in verdict }
         // Under the threshold (2 s by default): nothing reported yet.
         capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area)
         #expect(reports.isEmpty && capture.holdSince != nil)
@@ -328,7 +328,7 @@ import Testing
     // MARK: A hung app
 
     @Test func aHungProbeNeverStallsCapture() {
-        let prober = Prober()
+        let prober = Prober(SecureFieldMask.FocusedField.unknown)
         let release = DispatchSemaphore(value: 0)
         let start = Date()
         // The app does not answer (as under kill -STOP): the frame is held after the limit.

@@ -75,7 +75,7 @@ import LetItCookCore
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         var windows: [CGRect]? = [first]
         var mask = Guard()
-        capture.secureFields = { scope in mask.mask(scope, .mask([text])) { windows } }
+        capture.secureFields = { scope, _ in mask.mask(scope, .mask([text])) { windows } }
         let white = try SecureFieldMaskTests.white()
         func send() { capture.emit(white, width: 160, height: 120, changed: [], area: area) }
         send()
