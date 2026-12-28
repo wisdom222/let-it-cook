@@ -7,26 +7,12 @@ Order of checks:
 2. Always-confirm rules (key combos that delete files, quit an app or close
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
    a message).
-3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails. The question asks only
-   about irreversible, high-risk actions: sending a message or email,
-   deleting, purchases and payments, entering credentials. Everything else
-   (holds, drags, pastes, ordinary clicks and typing) runs
-   without a prompt.
-4. Floor: a target element whose own name is a risky word (button "Delete
-   selected", "Send", "Submit", "Pay") asks even on a low score, since the
-   decider's score for the same press varies from call to call. The brain
-   passes what the action lands on (`targets`): the table element under a
-   pixel click, a drop or the pointer for hold/release mouse, and the
-   focused element for Space and Return. A button in a dialog whose text is
-   risky asks too, unless it backs out (Cancel). Without a table only the
-   score and the client-reported focus apply.
-A low risk score never overrides rules 1-2 or the floor.
+3. Ask locally for risky targets such as Send or Delete, including a risky
+   dialog unless the button backs out. No model needs the screen for this.
+4. Score other mutating commands with a timeout and an offline fallback.
 
-Fast path (`fast_path=True`, the default): a first tier that answers in
-only for what cannot send, delete, pay or sign in. It applies after rules 1-2
-and only to element commands on an ordinary named text field (text field or
-search field) of the accessibility table:
+The fast path (`fast_path=True` by default) applies after rules 1-2 only
+to element commands on an ordinary named text or search field:
 - `press #N` on it, which only moves focus;
 - `type #N "..."` of one plain line into it.
 Pixel clicks and pixel typing never take it. Never with a key or mouse
@@ -874,7 +860,7 @@ class SafetyGate:
         # The held keys stay fixed throughout the text. Check each character once.
         chords = (down | {typed_key(ch)} for ch in dict.fromkeys(cmd.args["text"])) if typed else (down,)
         for keys in chords:
-            if not close_only and "delete" in keys:
+            if not close_only and keys & {"delete", "forwarddelete"}:
                 reason = "deletes"
             elif keys & CLOSE_KEYS:
                 reason = CLOSE_REASON
@@ -1059,6 +1045,7 @@ class SafetyGate:
         allow_fast: bool = True,
         app: str | None = None,
         unverified: str = "",
+        local_floor: str = "",
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -1100,10 +1087,9 @@ class SafetyGate:
         if allow_fast and (why := self.fast_allow(cmd, held)):
             return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
 
+        if reason := self.floor(cmd, under, targets) or local_floor:
+            return Verdict("confirm", reason)
         score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-        # Name the risky control even if the score alone would ask.
-        if reason := self.floor(cmd, under, targets):
-            return Verdict("confirm", reason, score, ms, backend)
         if score is None:
             return Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
         if score >= self.threshold:

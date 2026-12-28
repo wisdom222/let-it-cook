@@ -63,8 +63,7 @@ def _whole(prefix: str, unit: str, length: int) -> str:
 # on a CI runner takes seconds and is not a case), names each case before it
 # starts and times it itself: a case over CASE_S fails with its time. A case
 # that never answers is exponential: after STALL_S of silence the test stops
-# the child and fails with that case. Labels are ASCII (`!a`), so the pipe's
-# encoding cannot crash the child (Windows writes pipes in the ANSI code page).
+# the child and fails with that case.
 STARTUP_S = 120.0
 CASE_S = 10.0
 STALL_S = 120.0
@@ -114,8 +113,9 @@ def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     lines: queue.Queue = queue.Queue()
 
     def read() -> None:
-        for line in child.stdout:
-            lines.put(line)
+        with child.stdout:
+            for line in child.stdout:
+                lines.put(line)
         lines.put(None)  # end of output: the child exited
 
     threading.Thread(target=read, daemon=True).start()

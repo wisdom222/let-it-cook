@@ -142,18 +142,17 @@ class WireGate(SafetyGate):
         if frame and cmd.verb != "release" and self.s.frame_hold(frame):
             return Verdict("deny", self.s.held_message())  # never send it to a risk model
         # AX query results can only raise the local floor. Never send extra app text to a model.
-        floor = ""
         if self.live_aim and cmd.activation:
+            floor = ""
             for p in self.live_aim.points:
                 under = p.label if p.via.startswith("grounder:") else ""
                 hits = p.hits(p.x, p.y)
                 if reason := required_target(cmd, hits, under):
                     return Verdict("confirm", reason, required=True)
                 floor = floor or self.floor(cmd, under, hits)
-        v = await super().assess(cmd, frame, *args, **kwargs)
-        if floor and self.mode != "off" and v.action == "allow":
-            return Verdict("confirm", floor, v.risk, v.decision_ms, v.backend)
-        return v
+            if floor:
+                kwargs["local_floor"] = floor
+        return await super().assess(cmd, frame, *args, **kwargs)
 
     async def ask(self, cmd, verdict):
         # A floor on the target names what the line lands on: `press space

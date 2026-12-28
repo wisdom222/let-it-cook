@@ -1,12 +1,6 @@
-"""
-
-Only `press #N` on, and `type #N` of one plain line into, a named, ordinary
-text field (text field or search field) skips the decider call. Pixel clicks
-and pixel typing never do. The deny and confirm rules (line breaks, control
-characters, send and delete chords under held keys), the name and dialog
-floors and the unknown-focus floor (#73) all still apply, and a field name
-must pass `fast_name_ok`, which fails closed. No model calls, no network, no
-OS input.
+"""Only ordinary named text and search fields can use the fast path.
+Risky targets ask locally. Other buttons still need a model score.
+No real model or OS input.
 """
 
 import asyncio
@@ -68,11 +62,19 @@ def test_pixel_commands_never_take_the_fast_path(line):
 
 
 def test_buttons_never_take_the_fast_path():
-    for line in ("press #2", "press #3"):
-        v, d = asyncio.run(assess(line, FIELD, SEARCH, SEND))
-        assert not v.fast and risk_calls(d) == 1
-    v, _ = asyncio.run(assess("press #3", FIELD, SEARCH, SEND))
-    assert v.action == "confirm"
+    v, d = asyncio.run(assess("press #2", FIELD, SEARCH, SEND))
+    assert not v.fast and v.action == "allow" and risk_calls(d) == 1
+    v, d = asyncio.run(assess("press #3", FIELD, SEARCH, SEND))
+    assert not v.fast and v.action == "confirm" and not d.calls
+    assert v.reason == 'target is button "Send"' and v.risk is None
+
+
+def assert_reviewed_or_scored(v, calls):
+    assert not v.fast
+    if v.required or v.reason.startswith("target is "):
+        assert v.action == "confirm" and not calls
+    else:
+        assert calls == 1
 
 
 def test_duplicate_ax_labels_are_checked_once_and_never_hide_a_distinct_name(monkeypatch):
@@ -113,14 +115,12 @@ def test_duplicate_ax_labels_are_checked_once_and_never_hide_a_distinct_name(mon
         el(3, "AXButton", "Search"),
     ],
 )
-def test_other_controls_still_require_scoring_or_mandatory_review(element):
+def test_other_controls_still_require_scoring_or_review(element):
     for line in ("press #3", 'type #3 "x"'):
         out = element_verdict(element, line)
         if out is None:
             continue
-        v, calls = out
-        assert not v.fast and calls == int(not v.required), (element, line)
-        assert not v.required or v.action == "confirm"
+        assert_reviewed_or_scored(*out)
 
 
 # Every name code-keeper's review found taking the fast path, then the same
@@ -259,14 +259,12 @@ SENSITIVE_NAMES = REVIEW_NAMES + SECOND_REVIEW_NAMES + [n for names in LANGUAGE_
 
 
 @pytest.mark.parametrize("name", SENSITIVE_NAMES)
-def test_sensitive_names_in_every_language_require_scoring_or_mandatory_review(name):
+def test_sensitive_names_in_every_language_require_scoring_or_review(name):
     assert not fast_name_ok(name)
     for key in ("title", "placeholder", "help", "id"):
         field = el(3, "AXTextField", "Notes" if key != "title" else name, **({key: name} if key != "title" else {}))
         for line in ("press #3", 'type #3 "x"'):
-            v, calls = element_verdict(field, line)
-            assert not v.fast and calls == int(not v.required), (name, key, line)
-            assert not v.required or v.action == "confirm"
+            assert_reviewed_or_scored(*element_verdict(field, line))
 
 
 @pytest.mark.parametrize(
@@ -432,7 +430,7 @@ def test_config_default_and_untrusted_cwd_config():
 
 
 # ---------------------------------------------- brain and server, no model
-async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0, events=None):
+async def run_task(monkeypatch, script, reply=None, sent=None, risk_score=0, events=None):
     """Fake planner writes `script` against FIELD/SEARCH/SEND; returns
     (lines the client ran, first line of each risk question). `reply(cmd)`
     gives the client's result fields for a command (default ok); `sent`
@@ -542,6 +540,7 @@ def test_brain_pixel_lines_all_wait_for_the_decider(monkeypatch):
 
 
 def test_brain_still_asks_before_send(monkeypatch):
-    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
-    assert risk == ["Proposed action: press #3"]
-    assert "press #3" not in ran  # the floor asked and the test refused
+    events = []
+    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n', events=events))
+    assert [d["summary"] for k, d in events if k == "confirm.request"] == ['press #3 (button "Send")']
+    assert not risk and "press #3" not in ran

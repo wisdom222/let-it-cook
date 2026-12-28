@@ -45,7 +45,7 @@ DELETE = el(3, "AXButton", "Delete selected", 60, 70, w=40)
 SEND = el(4, "AXButton", "Send", 100, 2)
 
 
-async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mode="background", platform="macos"):
+async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mode="background"):
     """Run `task`; the fake planner writes `script`, every risk question
     scores 0.1, and the client reports `focus` as its ax_focus. Returns the
     lines the client ran and the confirmation summaries, refusing each one."""
@@ -134,15 +134,8 @@ def test_return_in_a_search_field_still_runs(monkeypatch):
     assert len(asked) == 1 and "press return" not in ran
 
 
-@pytest.mark.parametrize(
-    "platform, combo",
-    [
-        ("macos", "cmd+return"),
-        ("macos", "cmd+enter"),
-        ("macos", "cmd+shift+d"),
-    ],
-)
-def test_send_shortcuts_ask(monkeypatch, platform, combo):
+@pytest.mark.parametrize("combo", ["cmd+return", "cmd+enter", "cmd+shift+d"])
+def test_send_shortcuts_ask(monkeypatch, combo):
     ran, asked = run(monkeypatch, [FIELD], f'press {combo}\ndone "sent"\n')
     assert len(asked) == 1 and not any(line.startswith("press") for line in ran)
 
@@ -171,14 +164,16 @@ def test_return_on_a_focused_ok_in_a_delete_dialog_asks(monkeypatch):
     assert len(asked) == 1 and "press return" not in ran
 
 
-def test_the_decider_sees_the_dialog_text():
-    async def go():
-        d = FakeDecider({"risk": 0})
-        t = parse_table(payload(OK))
-        await SafetyGate(d).check(parse_line("press #5", elements=t), None, "Task: x")
-        return d.calls[0]["text"]
+def test_risky_dialog_asks_locally_and_ordinary_dialog_reaches_the_decider_as_untrusted():
+    d = FakeDecider({"risk": 0})
+    t = parse_table(payload(OK))
+    v = asyncio.run(SafetyGate(d).check(parse_line("press #5", elements=t)))
+    assert not d.calls and v.action == "confirm" and DIALOG in v.reason
 
-    assert 'Target element (untrusted app text): button "OK" in dialog "Delete “Report 12”?' in asyncio.run(go())
+    t = parse_table(payload(dict(OK, dialog="Choose color")))
+    v = asyncio.run(SafetyGate(d).check(parse_line("press #5", elements=t)))
+    assert v.action == "allow" and len(d.calls) == 1
+    assert 'Target element (untrusted app text): button "OK" in dialog "Choose color"' in d.calls[0]["text"]
 
 
 # ------------------------------------------------ 4. Other languages

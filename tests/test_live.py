@@ -1088,11 +1088,14 @@ async def live_click(row, *, line=None, extra=(), approve=False, change="", conf
         (dict(title="Send"), 'drag @t1 @"Search field"', [FIXTURE[1]]),
     ],
 )
-def test_live_location_preserves_the_local_risk_floor(row, line, extra):
+def test_live_location_preserves_the_local_risk_floor(row, line, extra, monkeypatch):
+    risk = AsyncMock()
+    monkeypatch.setattr("letitcook.safety.gate.SafetyGate.risk", risk)
     row["value"] = "private draft"
     out, prompts, sent, _ = asyncio.run(live_click(row, line=line, extra=extra))
     assert len(prompts) == 1 and "private draft" not in prompts[0]
     assert not out["ok"] and not sent
+    risk.assert_not_called()
 
 
 @pytest.mark.parametrize(
