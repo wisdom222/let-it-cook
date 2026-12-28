@@ -38,6 +38,19 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Stopping during speech model startup
+
+A separate client opened an authenticated dry-run WebSocket and requested Stop over the Mac control socket for 1.3 seconds during each launch. It waited 6 ms after each acknowledgement. The first request also checked for the Paused label. Five alternating pairs per model used the same bundled CPython 3.13.18 and installed weights. Counts vary because the client waits for a reply.
+
+| Model and service | Replies | Over 50 ms | Median of per-launch maxima (ms) | Worst (ms) |
+|---|---:|---:|---:|---:|
+| SenseVoice Small, ac77419 | 653 | 5 | 267.76 | 276.86 |
+| SenseVoice Small, helper | 829 | 0 | 0.80 | 1.16 |
+| Whisper Small, ac77419 | 585 | 9 | 308.01 | 379.58 |
+| Whisper Small, helper | 832 | 0 | 0.65 | 1.03 |
+
+These are control acknowledgements while loading models. No screen, physical input, planner or active recognition was involved. In separate runs, transcripts matched exactly on 20 Mandarin and 20 English synthetic requests per model. A correction during an early SenseVoice request initially caused a reload on every trial. Letting the old result finish briefly and discarding it avoided all 20 reloads. After repeated recognition the summed macOS physical footprint grew by about 22–25 MiB across the service and helper in this test.
+
 ### Switching Mac apps by voice
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --switches --auto` with the [listed voices](../tests/fixtures/voice-bench/switches.json) installed. This test generates 24 kHz audio and feeds 40 ms packets to the push-to-talk recognizer, including its early transcription path. It scores the exact app proposed by the direct command parser, without controlling the Mac.

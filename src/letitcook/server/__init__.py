@@ -12,6 +12,7 @@ from contextlib import closing, suppress
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..audio.worker import server_speech
 from ..config import ConfigError, _is_loopback
 from ..control import check_peer, socket_path
 from ..instant import InstantError
@@ -235,6 +236,7 @@ async def serve(host, port, cfg, ready=None, *, allow_remote=False):
         path = socket_path(bound)
         # Cancel stalled reads and screen waits before the socket waits for clients to exit.
         async with (
+            server_speech(cfg.stt),
             await asyncio.start_unix_server(accept, path, start_serving=False) as control,
             asyncio.TaskGroup() as clients,
         ):

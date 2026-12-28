@@ -19,6 +19,11 @@ import unicodedata
 
 from .vad import rms_dbfs
 
+# Mac push-to-talk uses mono PCM16 for up to two minutes.
+TALK_RATE = 24_000
+MAX_TALK_S = 120
+MAX_TALK_BYTES = TALK_RATE * 2 * MAX_TALK_S
+
 # Quieter than this in every 30 ms window: digital or near silence. Far below
 # speech from any microphone (about -40 to -15 dBFS), so a quiet speaker
 # still gets through; a noisy room does too and is left to the transcript check.

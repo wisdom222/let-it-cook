@@ -1574,10 +1574,8 @@ def _serve(args, pipe):
         exit_with_app()
     from .audio import local_speech
 
-    if local_speech.is_local(cfg.stt):
-        if why := local_speech.problem(cfg.stt):
-            print(f"note: push to talk will not work yet. {why}", flush=True)
-        local_speech.preload(cfg.stt)
+    if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
+        print(f"note: push to talk will not work yet. {why}", flush=True)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 

@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 
+from .local_speech import _service
 from .stt import STT, voice_stays_local
 from .utterance import SILENCE_DBFS
 from .vad import rms_dbfs
@@ -137,10 +139,15 @@ class EarlyTranscriber:
         if task is None:
             return None
         if not valid:
-            # Superseded. A local model cannot be interrupted mid-run (it holds
-            # one lock), so the full transcription simply queues behind it.
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            # A correction can outlive an almost complete local request. Drain
+            # that reply briefly to keep the model warm. Stop still cancels it.
+            if (worker := _service.get()) and worker.active is task:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(0.12):
+                        await asyncio.gather(task, return_exceptions=True)
+            else:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             return None
         t0 = time.perf_counter()
         try:

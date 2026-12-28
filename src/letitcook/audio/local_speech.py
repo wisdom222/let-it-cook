@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -496,10 +497,7 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
-def preload(spec: str) -> None:
-    """Load the model in the background, so the first request does not wait."""
-    if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+_service = ContextVar("speech_service", default=None)
 
 
 class LocalTranscription:
@@ -508,12 +506,17 @@ class LocalTranscription:
         self.language_hint = language_hint
         self.last_ms = 0.0
 
+    async def _recognize(self, pcm=None, rate=RATE) -> str:
+        if worker := _service.get():
+            return await worker.run(self.name, pcm, rate, self.language_hint)
+        return await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+
     async def warm(self) -> None:
         """Load the model now (seconds), so the first request does not wait."""
-        await asyncio.to_thread(_run, self.name, None)
+        await self._recognize()
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+        text = await self._recognize(pcm, rate)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text

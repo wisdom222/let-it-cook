@@ -85,6 +85,10 @@ Private capture reuses the window rectangles from masking to notice a move befor
 
 ## Short speech on a Mac
 
+The service loads one on-device model in a [helper process](../src/letitcook/audio/worker.py). ONNX initialization can hold the interpreter lock even on a background thread, delaying Stop. The helper runs isolated Python with a small environment that excludes provider keys and session tokens. Private pipes carry one recording and language hint at a time. A lost or incomplete reply after dispatch ends that attempt. A model unavailable before dispatch can still use the configured local recovery path.
+
+When speech continues after a pause, the [early recognizer](../src/letitcook/audio/early.py) discards the partial answer. A running helper gets up to 120 ms to finish so the next request can reuse the model. Stop cancels immediately. An interrupted exchange, model switch or service exit closes the helper. The standalone CLI loads speech in its own process.
+
 The Mac checks the microphone sample clock when available and counts all PCM bytes through release. A broken conversion, missing packet or count mismatch discards the entire request, including any early transcript. This keeps a surviving “open Notes” from replacing “do not open Notes”. A retry cannot recover missing words. Early cloud recognition, if explicitly enabled, may already have received a prefix. Live clears its resampler and partial packet at the first connection acknowledgement and stops on a detected gap. [Wire rules](../protocol/README.md)
 
 In the standalone CLI, a dry run can start from a partial transcript. Real input waits for the end of the utterance and a decision about the whole request. The CLI can still transcribe during a pause. A complete stop phrase interrupts the running task locally as soon as it is recognized, including while the planner is silent. Speech recognition can miss words. Esc twice remains available in a live run.

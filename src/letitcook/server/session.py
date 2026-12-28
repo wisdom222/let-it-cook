@@ -30,7 +30,7 @@ from ..audio.stt import (
     make_stt,
     voice_stays_local,
 )
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import MAX_TALK_BYTES, MAX_TALK_S, TALK_RATE, clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import ALL_REFUSED, RETYPE, UNVERIFIED_INPUT
 from ..brain.prompt import BACKGROUND_HINT
@@ -238,9 +238,6 @@ def _accepted(timing):
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
 LIVE_CONNECT_S = 15
-
-# Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
-MAX_TALK_S = 120
 
 
 class _TaskFlags(set):
@@ -545,7 +542,7 @@ class Session:
             if not valid or not payload or len(payload) % 2 or gap:
                 self.drop_audio("incomplete")
                 raise ValueError("invalid audio packet")
-            if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
+            if len(self.audio) + len(payload) > MAX_TALK_BYTES:
                 self.drop_audio("overflow")
                 return
             self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
@@ -615,7 +612,7 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), TALK_RATE)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -707,10 +704,10 @@ class Session:
 
     async def transcribe(self, pcm, early=None, request_id=None):
         """Recover short push-to-talk requests locally without another upload."""
-        short = len(pcm) <= SHORT_AUDIO_S * 24000 * 2
+        short = len(pcm) <= SHORT_AUDIO_S * TALK_RATE * 2
         native = short and self.mac_retry(request_id)
         try:
-            if self.cfg.ptt_disabled or not heard_speech(pcm, 24000):
+            if self.cfg.ptt_disabled or not heard_speech(pcm, TALK_RATE):
                 if early:
                     early.cancel()
                 if self.cfg.ptt_disabled:
@@ -720,14 +717,14 @@ class Session:
                 if self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
                 return text
-            return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, TALK_RATE)
         except Exception as exc:
             if self.stopping or not short or not can_retry_locally(self.cfg, exc):
                 raise
             try:
                 local = await asyncio.to_thread(local_backup, self.cfg, exc)
                 if local:
-                    text = await local.transcribe(pcm, 24000)
+                    text = await local.transcribe(pcm, TALK_RATE)
                     log(f"push to talk: used installed {local.name} after {type(exc).__name__}")
                     return text
             except Exception:
