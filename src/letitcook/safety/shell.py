@@ -4,6 +4,12 @@ import re
 
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
 _FETCH = r"\b(?:curl|wget)\b"
+_DECODER = r"\b(?:base64|xxd|openssl|uudecode)\b"
+_FLAGS = rf"(?:(?!{_DECODER})[^\r\n;&|])*?"
+_DECODE = (
+    rf"\b(?:base64{_FLAGS}\s(?:-[a-z]*d[a-z]*|--decode)\b|xxd{_FLAGS}\s-[a-z]*r[a-z]*\b"
+    rf"|openssl\s++(?:base64|enc)\b{_FLAGS}\s-d\b|uudecode\b)"
+)
 # An interpreter may read the pipe as data. Only a program from stdin counts here.
 _INTERP = r"(?:python[0-9.]*|perl[0-9.]*|ruby|node(?:js)?|php[0-9.]*|osascript)\b"
 _PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
@@ -18,7 +24,7 @@ _STDIN_INTERP = (
 )
 _WRAP = (
     r"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time|stdbuf|timeout|sudo|doas|"
-    r"caffeinate|unbuffer|arch|ionice|chrt|flock)"
+    r"caffeinate|unbuffer|arch|ionice|chrt|flock|parallel)"
 )
 _PIPE = r"(?<!\|)(?<!\|\s)\|(?!\|)&?"
 _PATH = r"[^\s|;&()<>`]*/"
@@ -42,20 +48,76 @@ _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
 # Keep option scans disjoint and stop at the next possible starter.
 _INTERP_RUNS = (
     rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+"
-    rf"(?:\s++-(?=\s|<))?(?:\s++|\s*+<(?:<<)?\s*+)[\"']?{_OPEN}[^)`]*?{_FETCH}"
+    rf"(?:\s++-(?=\s|<))?(?:\s++|\s*+<(?:<<)?\s*+)[\"']?{_OPEN}"
 )
-_BETWEEN = (
-    rf"(?:(?!{_OPEN}|{_STARTER})[^;&|\r\n]"
-    r"|(?:\$\(|<\(|(?<![\w\]])=\()[^)]*+\)|`[^`]*+`)*?"
-)
+_NEXT = re.compile(rf"(?:(?!{_OPEN}|{_STARTER})[^;&|\r\n])*+{_OPEN}", re.I | re.M)
+_PROGRAM = re.compile(rf"({_STARTER}{_NEXT.pattern})|{_INTERP_RUNS}", re.I | re.M)
+_BODY = re.compile(r"[^)`]*+")
+_SOURCE = re.compile(rf"{_FETCH}|{_DECODE}", re.I)
 _DOWNLOAD = re.compile(_FETCH, re.I)
 _REMOTE_SCRIPT = re.compile(
     rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
-    rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
-    rf"|{_INTERP_RUNS}",
+    rf"|(?>{_DECODE})(?:(?!{_DECODER})[^\r\n])*?(?:{_PIPE}|>\()\s*+(?:{_TARGET}|{_INTERP_TARGET})"
+    rf"""|(?:^|[;&|({{]|\b(?:then|do|else|exec|command)\s)\s*+["']?\$\(\s*+(?:{_PATH})?{_FETCH}""",
     re.I | re.M,
 )
+
+
+def _substitution(text: str) -> bool:
+    # Nested openers share the same first closing delimiter. Inspect that
+    # span once, even if the proposed text ends before any delimiter.
+    checked = 0
+    for start in _PROGRAM.finditer(text):
+        if start.end() <= checked:
+            continue
+        group = start
+        while group:
+            checked = _BODY.match(text, group.end()).end()
+            if _SOURCE.search(text, group.end(), checked):
+                return True
+            group = start[1] and _NEXT.match(text, checked + 1)
+    return False
+
+
+_LINES = re.compile(r"[\r\n]++")
+_WORDS = re.compile(r"""[^\s|<>'"]++""")
+_SAVE = re.compile(
+    r"""(?:(?<!\S)(?:--output(?:-document)?[=\s]|-[a-np-z0-9]*+o)|(?<!>)>++)\s*+['"]?([^\s|<>'"]++)""", re.I
+)
+_SKIP = re.compile(rf"{_WRAP}|-.*|\d+(?:\.\d+)?|\w+=.*", re.I)
+_RUN = re.compile(rf"{_SHELL}|{_INTERP}|source|\.", re.I)
+
+
+def _runs_saved(line: str) -> bool:
+    """Compare only program names, never arbitrary arguments or file contents."""
+    saved = set()
+    for command in re.split(r"[;&]+", line.lower()):
+        writing = False
+        for stage in command.split("|"):
+            args = iter(_WORDS.findall(stage))
+            first = next((w for w in args if not _SKIP.fullmatch(w.rpartition("/")[2])), "")
+            name = first.rpartition("/")[2]
+            if saved and "/" in first and name in saved:
+                return True
+            if saved and _RUN.fullmatch(name):
+                program = next((w for w in args if not w.startswith("-")), "")
+                if program.rpartition("/")[2] in saved:
+                    return True
+            fetch = name in ("curl", "wget")
+            writing |= fetch
+            if writing:
+                paths = _SAVE.findall(stage)
+                if (fetch and not paths) or name == "tee":
+                    paths.extend(w for w in args if not w.startswith("-") and (name == "tee" or "/" in w))
+                for path in paths:
+                    if leaf := path.partition("?")[0].partition("#")[0].rpartition("/")[2]:
+                        saved.add(leaf)
+    return False
+
+
+_KEY = re.compile(r"\.ssh/(?:(?:id_[\w-]++|[\w.-]*_key|identity)(?:\.pem)?(?![\w.-])|\*)", re.I)
+_SEND = re.compile(rf"{_FETCH}|\b(?:ncat|nc|netcat|socat|telnet)\b|/dev/(?:tcp|udp)/", re.I)
 _LOCAL_DENY = re.compile(
     r"rm\s++-(?=[a-z]*r)[a-z]*f|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
     r"\bdiskutil\s+erase|csrutil\s+disable",
@@ -86,7 +148,8 @@ _SYSTEM = re.compile(
 )
 # Most proposed text is prose. Keep the same Unicode matching as the rules.
 _TOOLS = re.compile(
-    r"rm\s|csrutil|:\(\)|\b(?:sudo|mkfs|diskutil|chmod|chown|chgrp|find|dd|shutdown|halt|reboot|poweroff|curl|wget)\b"
+    r"rm\s|csrutil|:\(\)|\b(?:sudo|mkfs|diskutil|chmod|chown|chgrp|find|dd|shutdown|halt|reboot|poweroff)\b"
+    rf"|{_FETCH}|{_DECODER}|\.ssh/"
 )
 _UNICODE_TOOLS = re.compile(_TOOLS.pattern, re.I)
 
@@ -100,4 +163,12 @@ def dangerous_text(normalized: str) -> bool:
         or any(not m[1] for m in _REMOVE.finditer(normalized))
     ):
         return True
-    return bool(_DOWNLOAD.search(normalized) and _REMOTE_SCRIPT.search(normalized))
+    if _KEY.search(normalized) and any(_KEY.search(line) and _SEND.search(line) for line in _LINES.split(normalized)):
+        return True
+    if not _SOURCE.search(normalized):
+        return False
+    return (
+        bool(_REMOTE_SCRIPT.search(normalized))
+        or (("(" in normalized or "`" in normalized) and _substitution(normalized))
+        or any(_DOWNLOAD.search(line) and _runs_saved(line) for line in _LINES.split(normalized))
+    )
