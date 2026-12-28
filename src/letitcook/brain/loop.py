@@ -2205,22 +2205,38 @@ class Brain:
         async with self._reading_plan():
             return await self._completion(frame, "everything the task asks for is complete.")
 
+    def _verification_scope(self):
+        return self.task
+
     async def _completion(self, frame: Frame, summary: str) -> float | None:
         if not self._observed(frame):
             self._verify_error = UNSEEN
             return None
-        task, state = self.task, self._app_state(frame)
-        text = f"Task: {task}\nExpected effect: {summary}" + state
-        answer = await self._decide(dq.step_done(), frame, text)
-        latest = self.ring.visible()
-        if (
-            latest
-            and task == self.task
-            and self._observed(frame)
-            and (latest is frame or self.ring.still_shows(frame, after=self._timed_input))
-            and state == self._app_state(latest)
-        ):
-            return answer.probability if answer else None
+        scope = self._verification_scope()
+
+        async def state(*, before=False):
+            # The Mac sends pixels before their controls. Pair them before
+            # asking once and when an identical heartbeat overtakes the answer.
+            view = self.ring.visible()
+            if view and self.elements and self._timed_input and (before or view is not frame):
+                await self.elements.wait_for(view)
+            latest = self.ring.visible()
+            if (
+                latest
+                and scope == self._verification_scope()
+                and not self._stopping()
+                and self._observed(frame)
+                and (latest is frame or self.ring.still_shows(frame, after=self._timed_input))
+            ):
+                if before and self.elements and self.elements.for_frame(frame) is not None:
+                    return self._app_state(frame)
+                return self._app_state(latest)
+
+        if (observed := await state(before=True)) is not None:
+            text = f"Task: {self.task}\nExpected effect: {summary}" + observed
+            answer = await self._decide(dq.step_done(), frame, text)
+            if observed == await state():
+                return answer.probability if answer else None
         self._verify_error = "The request or screen changed during verification. Check the app before retrying."
         return None
 

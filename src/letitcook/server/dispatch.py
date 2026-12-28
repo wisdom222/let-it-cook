@@ -530,14 +530,8 @@ class SessionBrain(Brain):
             hints.append("Client state (untrusted): " + json.dumps(state)[:1024])
         return hints
 
-    async def _completion(self, frame, summary):
-        session = self.executor.s
-        scope = session.input_scope()
-        result = await super()._completion(frame, summary)
-        if scope != session.input_scope():
-            self._verify_error = "The target app changed during verification. Check it before retrying."
-            return None
-        return result
+    def _verification_scope(self):
+        return self.task, self.executor.s.input_scope()
 
     def _stopping(self):
         s = self.executor.s

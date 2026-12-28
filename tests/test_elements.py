@@ -57,6 +57,78 @@ def test_only_full_reads_can_attest_searches():
             store.receive(dict(payload(FIELD, SEARCH), after_search=invalid))
 
 
+@pytest.mark.parametrize("case", ["late", "heartbeat", "new label", "new pixels", "correction", "pause", "stop"])
+def test_verifier_waits_for_the_controls_of_the_post_input_picture(case):
+    from test_brain import _live
+    from letitcook.capture.ring import InputMark
+
+    brain, _, _, decider = _live("")
+    brain.task = "find the result"
+    brain.elements = ElementStore()
+    brain.elements.receive(payload(SEARCH))
+    brain.ring.push(Frame(b"old", W, H, 1, meta={"captured": 1}), seq=17)
+    brain.last_input = InputMark(17, 1, 1.1, 1.1)
+    brain.ring.push(Frame(b"new", W, H, 2, meta={"captured": 2}))
+    decide = decider.decide
+
+    async def score(*args, **kwargs):
+        if case in ("heartbeat", "new label"):
+            brain.ring.push(Frame(b"new", W, H, 3, changed=False, meta={"captured": 3}))
+            label = dict(RESULT, value="Unexpected change") if case == "new label" else RESULT
+            asyncio.get_running_loop().call_soon(brain.elements.receive, payload(label, seq=19, table="t3"))
+        return await decide(*args, **kwargs)
+
+    def update():
+        if case == "new pixels":
+            brain.ring.push(Frame(b"other", W, H, 3, meta={"captured": 3}))
+        elif case == "correction":
+            brain.task = "cancel that"
+        elif case == "pause":
+            brain.ring.set_held(True)
+        elif case == "stop":
+            brain.killswitch.trigger("user")
+        brain.elements.receive(payload(RESULT, seq=18, table="t2"))
+
+    async def run():
+        decider.decide = score
+        asyncio.get_running_loop().call_soon(update)
+        return await brain._verify_done("found")
+
+    result = asyncio.run(run())
+    assert result == (0.1 if case in ("late", "heartbeat") else None)
+    if case in ("late", "heartbeat", "new label"):
+        (call,) = decider.calls
+        assert RESULT["value"] in call["text"]
+    else:
+        assert not decider.calls
+
+
+@pytest.mark.parametrize("mode", ["drive", "background"])
+def test_switch_away_and_back_while_waiting_for_controls_respects_the_input_target(mode):
+    from letitcook.capture.ring import InputMark
+    from letitcook.decide.fake import FakeDecider
+    from test_server import client as owner
+
+    async def run():
+        async with owner(mode, drive_consent=True, target_app="FixtureApp", capabilities=["ax.elements"]) as (_, s):
+            s.state["frontmost_app"] = s.target_app
+            s.ring.push(Frame(b"edited", W, H, 2, meta={"captured": 2}), seq=18)
+            brain = s.brain()
+            brain.decider = FakeDecider({"step_done": 0.95})
+            brain.task = "read the label"
+            brain.last_input = InputMark(17, 1, 1, 1)
+            check = asyncio.create_task(brain._verify_done("found"))
+            await asyncio.sleep(0)
+            assert not check.done()
+            for app in ("Other", s.target_app):
+                await s.receive(json.dumps(dict(type="client.state", data=dict(frontmost_app=app))))
+            s.elements.receive(payload(RESULT, seq=18))
+            assert (await check is not None) == (mode == "background"), (brain._verify_error, brain.decider.calls)
+            assert len(brain.decider.calls) == int(mode == "background")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["old", "partial", "changed", "same"])
 def test_completion_cannot_use_a_stale_result_label(case):
     from test_brain import _live
