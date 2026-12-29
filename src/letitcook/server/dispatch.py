@@ -723,7 +723,7 @@ class SessionBrain(Brain):
             await self.report(self._clock_updates[cmd_id])
             del self._clock_updates[cmd_id]
 
-    async def _turn(self, turn):
+    async def _turn(self, turn, ready=None):
         s = self.executor.s
         self._turn_scope = s.input_scope()
         if turn > 1 and self.executor.key_scope is not None:
@@ -731,7 +731,7 @@ class SessionBrain(Brain):
         try:
             if turn == 1 and self.pointed:
                 await s.wait_layout()
-            result = await super()._turn(turn)
+            result = await super()._turn(turn, ready)
         except TargetChanged as exc:
             self.killswitch.trigger(str(exc))
             return 0

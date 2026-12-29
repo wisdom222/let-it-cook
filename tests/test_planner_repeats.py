@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from letitcook.act.executor import ExecResult
 from letitcook.config import Config
 from letitcook.decide.fake import FakeDecider
 from letitcook.providers.fake import FakeProvider
@@ -12,6 +13,131 @@ from letitcook.types import Frame
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 REFUSED = 'press cmd+space\ntype "sensitive line"\ndone "opened"\n'
+
+
+@pytest.mark.parametrize(
+    "task,first,next_line",
+    [
+        ("Open Calculator and add two and two", 'open "Calculator"', "press 2\npress plus\npress 2\npress ="),
+        ("打开计算器算一下二加二", 'open "Calculator"\nwait 1', "press 2\npress plus\npress 2\npress ="),
+        ("Open Safari and Mail", 'open "Safari"', 'open "Mail"'),
+        ("Open Home app", 'open "Home"', 'open "Home.app"'),
+        ("Switch to Notes", 'open "Mail"', 'open "Notes"'),
+        ("Select the next row", "hold shift", "press down\nrelease shift"),
+        ("Drag the box", "move 10 10\nhold mouse", "move 30 10\nrelease mouse"),
+        ("Inspect the result", "press tab\ninspect 10 10 60 20", 'say "Ready"'),
+        ("What does this button do?", "press tab", 'say "It saves."'),
+        ("这个按钮有什么用？", "press tab", 'say "保存。"'),
+        ("讀一下搜尋標籤", "press tab", 'say "搜尋。"'),
+        ("What is 2 + 2?", "press tab", 'say "Four."'),
+        ("Which option is selected?", "press tab", 'say "Blue."'),
+        ("现在选中的是哪一项？", "press tab", 'say "蓝色。"'),
+        ("這個視窗裡有幾筆記錄？", "press tab", 'say "四筆。"'),
+        ("What is on my screen?", 'press tab\nsay "  "', 'say "Finder."'),
+    ],
+)
+def test_a_high_score_cannot_finish_before_the_task_is_addressed(task, first, next_line):
+    decider = FakeDecider({"risk": 0, "step_done": 1.0})
+    script = [first + "\n", next_line + '\ndone "checked"\n']
+    brain, provider, backend, _ = _live(script, decider=decider, max_turns=2, app_client=True)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run(task))
+    assert result.turns == len(provider.calls) == 2 and result.status == "done" and result.summary == "checked"
+    assert [t.command for t in result.timings] == first.splitlines() + next_line.splitlines() + ['done "checked"']
+    assert sum("step_done" in c["questions"] for c in decider.calls) == 1
+    if "shift" in first:
+        assert not brain.gate.held and backend.posted[-1].kind == "key_up"
+    if next_line.startswith("say"):
+        assert len(brain.said) == 1 and f'say "{brain.said[0]}"' == next_line
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_a_failed_answer_card_never_counts_as_a_reply(delivered):
+    decider = FakeDecider({"risk": 0, "step_done": 1})
+    script = ['press tab\nanswer "On the left."\n', 'say "On the right."\ndone "checked"\n']
+    brain, _, _, _ = _live(script, decider, max_turns=2)
+    send = brain.executor.execute
+
+    async def execute(cmd, frame):
+        if cmd.verb == "answer" and not delivered:
+            return ExecResult(cmd, error="drawing_paused")
+        return await send(cmd, frame)
+
+    brain.executor.execute = execute
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Where are the tools?"))
+    assert result.status == "done" and result.turns == (1 if delivered else 2)
+    assert brain.said == ["On the left." if delivered else "On the right."]
+
+
+@pytest.mark.parametrize(
+    "task,app",
+    [
+        ("Open Chrome", "Google Chrome"),
+        ("打開備忘錄", "Notes"),
+        ("Switch to Safari", "Safari"),
+        ("Can you open Safari?", "Safari"),
+    ],
+)
+def test_a_matching_launch_can_still_finish_early(task, app):
+    decider = FakeDecider({"risk": 0, "step_done": 1.0})
+    brain, _, backend, _ = _live([f'open "{app}"\n', "press tab\n"], decider=decider, max_turns=2, app_client=True)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run(task))
+    assert result.turns == 1 and result.status == "done" and not backend.posted
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_an_interrupted_early_check_drains_the_held_plan(cancel):
+    async def run():
+        brain, provider, backend, _ = _live(["press tab\n", "press a\n"])
+        _screen_moves_after_each_action(brain)
+        pending = asyncio.Event()
+
+        async def check():
+            while len(provider.calls) < 2:
+                await asyncio.sleep(0)
+            pending.set()
+            if cancel:
+                await asyncio.Event().wait()
+            raise RuntimeError("verification failed")
+
+        brain._early_done = check
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(brain.run("select next"))
+            await pending.wait()
+            if cancel:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+                await task
+        assert [e.key for e in backend.posted if e.kind == "key_down"] == ["tab"]
+        assert not brain.ring._waiters and not brain._reads
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_no_risk_requests_for_an_abandoned_turn(finished):
+    decider = FakeDecider({"risk": 0, "step_done": 1})
+    brain, provider, backend, _ = _live(["press tab\n", 'click 20 20\nclick 32 32\ndone "checked"\n'], decider)
+    _screen_moves_after_each_action(brain)
+    pending = []
+
+    async def check():
+        async with asyncio.timeout(2):
+            while len(provider.calls) < 2 or provider.timing.first_token_at is None:
+                await asyncio.sleep(0)
+        for _ in range(4):
+            await asyncio.sleep(0)
+        pending.extend(decider.calls)
+        return float(finished)
+
+    brain._early_done = check
+    result = asyncio.run(brain.run("select the next row"))
+    assert result.status == "done" and not pending
+    expected = 0 if finished else 2
+    assert sum("risk" in c["questions"] for c in decider.calls) == _clicks(backend) == expected
 
 
 @pytest.mark.parametrize("mode", ["background", "private_drive"])

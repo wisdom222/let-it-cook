@@ -345,6 +345,21 @@ def plain_question(text: str) -> bool:
     )
 
 
+def expects_reply(text: str) -> bool:
+    """A reason to keep planning before an answer, never permission to act."""
+    return bool(
+        re.match(
+            r"(?:what|which|who|where|when|why|how|explain|describe)\b"
+            r"|(?:[这這那]|[现現]在|[当當]前|屏幕|[螢荧]幕|[选選]中).{0,60}(?:[几幾哪]|多少|什[么麼]|怎[么麼])",
+            _request(text),
+            re.I,
+        )
+        or point_question(text)
+        or label_request(text)
+        or plain_question(text)
+    )
+
+
 def point_question(text: str) -> str | None:
     """A single identification or explanation. Never infer an action from a point."""
     s = re.sub(r"^[问問][，,]? *", "", _request(text).casefold().rstrip("。.!！?？"))

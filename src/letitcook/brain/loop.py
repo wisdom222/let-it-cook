@@ -25,7 +25,7 @@ from ..act.mapping import Mapping
 from ..capture.gate import zooms
 from ..capture.ring import FrameRing, InputMark
 from ..clock import ActionTiming, SessionClock
-from .. import draw
+from .. import draw, instant
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -46,7 +46,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.structured import screen_answer
 from ..elements import TEXT_ROLES
-from ..mac_apps import MAC_APPS, same_app
+from ..mac_apps import MAC_APPS, open_kind, same_app
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
 from ..redact import MARK, error_text, task_label
@@ -125,6 +125,12 @@ class FieldAction(NamedTuple):
     verb: str
     target: tuple
     text: str
+
+
+async def _cancel(*tasks):
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def action_key(cmd: Command) -> str | FieldAction:
@@ -403,12 +409,9 @@ class Brain:
         self._watchers: set[asyncio.Task] | None = None  # only during a planner run
         self._response: asyncio.Task[bool] | None = None  # last input of this turn
         self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
-        self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._model_failed = False  # the last turn ended because the model call failed
         self._deadline = float("inf")
         self.last_point = None  # PointResult of the last `point` line
-        self._inspected = False  # guide: this turn asked to inspect, so another turn follows
-        self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # never verify a broken plan as complete
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
@@ -418,7 +421,7 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None
         self._reported_app = False
-        self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self.said: list[str] = []  # accepted replies in order (guide answers, follow-up context)
         # Verbs that passed the mode check, including waits and observations.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
@@ -1196,11 +1199,10 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
-        self._turn_verbs.add(cmd.verb)
         if self._skip_drawing(cmd, timing, assessment):
             return
+        self._turn_verbs.add(cmd.verb)
         if cmd.verb == "point":
-            self._showed = True
             if assessment is not None:
                 assessment.cancel()  # each returned line comes back through dispatch
             await self._point(cmd, timing, frame)
@@ -1226,9 +1228,6 @@ class Brain:
             self._log("repeat_skipped", line=cmd.summary())
             self._finish_timing(timing)
             return
-        self._showed = True
-        if cmd.verb == "inspect":
-            self._inspected = True
         cmd = self._snap(cmd)
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
@@ -1240,13 +1239,7 @@ class Brain:
             else:
                 active = self.tasks.active()
                 note_task_id = active.id if active else None
-        if cmd.verb == "say":
-            self.print(f'say: "{self.receipt(cmd.args["text"])}"')
-            self.said.append(cmd.args["text"])
-        elif cmd.verb in ("answer", "el_answer"):
-            self.print(f"answer: {len(cmd.args['text'])} chars")
-            self.said.append(cmd.args["text"])
-        elif cmd.verb == "inspect":
+        if cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
@@ -1334,6 +1327,9 @@ class Brain:
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)
+            if cmd.verb in ("say", "answer", "el_answer") and (text := cmd.args["text"]).strip():
+                self.said.append(text)
+                self.print(f'say: "{self.receipt(text)}"' if cmd.verb == "say" else f"answer: {len(text)} chars")
             if cmd.verb == "task":
                 self._task_cmd(cmd)
             elif cmd.verb == "note":
@@ -1663,7 +1659,7 @@ class Brain:
         finally:
             self._reads.discard(limit)
 
-    async def _turn(self, turn: int) -> int:
+    async def _turn(self, turn: int, ready: asyncio.Event | None = None) -> int:
         """Run one planner turn and count its commands."""
         self.draw_budget.new_turn()
         start = self.ring.newest()
@@ -1759,8 +1755,6 @@ class Brain:
             try:
                 while item := await queue.get():
                     cmd, timing, assessment, plan = item
-                    if self._hold is not None:
-                        await self._hold.wait()  # an overlapped step_done may still end the task
                     await self._dispatch(cmd, timing, frame, assessment, plan)
                     if self._stopping() or self._refused_turn or self._stroke_capped:
                         self._end_reads()
@@ -1878,6 +1872,9 @@ class Brain:
                     if reader.cancelling():
                         raise asyncio.CancelledError  # the transport may have swallowed a stop
                     now = self.clock.now()
+                    if ready is not None:
+                        await ready.wait()  # don't assess abandoned actions or send their screenshots
+                        ready = None
                     if self.frame_ready and not self.frame_ready(frame):
                         self.killswitch.trigger("screen capture paused during planning")
                     if self._stopping() or reading.when() is not None:
@@ -1927,16 +1924,12 @@ class Brain:
                 detail = self._error(exc)
                 self.print(f"provider error: {detail[:300]}")
                 self._log("provider_error", error=type(exc).__name__)
-            children = [disp_task, *assessments]
-            for child in children:
-                child.cancel()
-            await asyncio.gather(*children, return_exceptions=True)
+            await _cancel(disp_task, *assessments)
             stopped = True  # close the model stream below
             raise
         finally:
             if replan_task:
-                replan_task.cancel()
-                await asyncio.gather(replan_task, return_exceptions=True)
+                await _cancel(replan_task)
             aclose = getattr(stream, "aclose", None)
             if (stopped or broken) and aclose:
                 try:
@@ -1972,11 +1965,6 @@ class Brain:
             if parser.prose:
                 self.print("model prose ignored")
         return n_cmds
-
-    def _asked(self) -> bool:
-        """This turn said something and did nothing else: no action, no wait,
-        no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
     def _repeats(self, cmd: Command, frame: Frame) -> str | None:
         """Every preceding action must also have matched. No repeated prefix copies."""
@@ -2192,6 +2180,17 @@ class Brain:
         """Never let a stale picture authorize a verdict or another plan."""
         return self.cfg.dry_run or not self.last_input or self.last_input.observed(frame, self.ring.timed)
 
+    def _can_finish_early(self) -> bool:
+        """Check what actually ran before the next turn can replace its history."""
+        if "inspect" in self._turn_verbs or self.gate.held_keys() or self.gate.mouse_held():
+            return False
+        if self._turn_verbs & MUTATING == {"open"}:
+            if not self._opened or not self._reported_app and open_kind(self._opened) != "app":
+                return False  # Home may mean the folder. The Mac can also report Home as an app's display name.
+            intent = instant.match(self.task.rstrip("?？"), activate=True)
+            return bool(intent and intent.opens_app and not intent.also and same_app(intent.text, self._opened))
+        return bool(self.said) or not instant.expects_reply(self.task)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         self._verify_error = None
@@ -2277,9 +2276,7 @@ class Brain:
                 raise
             finally:
                 if self._watchers:
-                    for w in self._watchers:
-                        w.cancel()
-                    await asyncio.gather(*self._watchers, return_exceptions=True)
+                    await _cancel(*self._watchers)
                 self._watchers = self._response = None
                 self._awaiting_feedback.clear()
 
@@ -2330,39 +2327,39 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
-            if (
+            overlap = (
                 self._response is not None
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and (checked is None or not self.ring.still_shows(checked))
-            ):
-                # Overlap: the planner starts on the same frame while step_done
-                # judges it; the planner's commands wait for the answer.
-                self._hold = asyncio.Event()
+                and self._can_finish_early()
+            )
             self._response = None
             checked = None
-            self._inspected = self._showed = self._refused_turn = False
+            self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            replies = len(self.said)
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             turn_task = None
-            if self._hold is not None:
-                turn_task = asyncio.create_task(self._turn(turn))
+            if overlap:
+                # Start prefill on the same frame. Only this turn can consume the verdict.
+                ready = asyncio.Event()
+                turn_task = asyncio.create_task(self._turn(turn, ready))
                 try:
                     p = await self._early_done()
-                except BaseException:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    raise
-                if self._stopping() or self._verify_error or (p is not None and p >= self.cfg.early_done_threshold):
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    self._hold = None
+                    complete = p is not None and p >= self.cfg.early_done_threshold
+                    if not (complete or self._stopping() or self._verify_error):
+                        ready.set()
+                finally:
+                    if not ready.is_set():
+                        await _cancel(turn_task)
+                if not ready.is_set():
                     turn -= 1  # that planner turn was abandoned before it acted
                     if self._stopping():
                         break
@@ -2373,8 +2370,6 @@ class Brain:
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     break
-                self._hold.set()
-                self._hold = None
             try:
                 result.commands += await (turn_task or self._turn(turn))
             except Exception as exc:
@@ -2393,9 +2388,9 @@ class Brain:
                 continue
             if (
                 self.cfg.guide
-                and self._showed
+                and self._turn_verbs
                 and not self._refused_turn
-                and (self._done_summary is not None or not self._inspected)
+                and (self._done_summary is not None or "inspect" not in self._turn_verbs)
             ):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2404,7 +2399,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if not self._refused_turn and self._done_summary is None and self._asked():
+            if not self._refused_turn and len(self.said) > replies and self._turn_verbs <= {"say", "task", "note"}:
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
