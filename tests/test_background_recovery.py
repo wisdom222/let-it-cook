@@ -54,7 +54,15 @@ async def refuse(ws, c, error):
 
 def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkeypatch):
     seen = []
-    planner(monkeypatch, [["press cmd+l"], ['open "Safari"', 'done "opened Safari"']], seen)
+    planner(
+        monkeypatch,
+        [
+            ["press cmd+l"],
+            ['open "Safari"', 'done "opened Safari"'],
+            ['open "https://www.google.com/search?q=kites"', 'done "searched for kites"'],
+        ],
+        seen,
+    )
 
     async def run():
         async with client("background") as (ws, s):
@@ -69,6 +77,23 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "opened Safari"'
             await ack(ws, last)
+            link = (await until(ws, "computer.commands"))["cmds"][0]
+            assert link["line"] == 'open "https://www.google.com/search?q=kites"'
+            await send(
+                ws,
+                "computer.command.results",
+                results=[
+                    dict(
+                        cmd_id=link["cmd_id"],
+                        at=1,
+                        ok=True,
+                        observed={"open": "url", "via": "workspace", "destination": "matched"},
+                    )
+                ],
+            )
+            done = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done["line"] == 'done "searched for kites"'
+            await ack(ws, done)
             await until(ws, "task.updated", state="done")
             assert not s.stopped
 
@@ -80,6 +105,7 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
     # The second turn was told what happened and what to do instead.
     feedback = seen[1][1]
     assert "press cmd+l did not run (no_target_app)" in feedback and 'open "App name"' in feedback
+    assert "no in-app input" in seen[2][1]
 
 
 @pytest.mark.parametrize(
@@ -398,7 +424,9 @@ def test_copy_grammar():
     assert "copy X Y W H" not in system_prompt()
 
 
-def drive_launches(monkeypatch, turns, front, kind="app", display=None, switch=False):
+def drive_launches(
+    monkeypatch, turns, front, kind="app", display=None, switch=False, task="open the app and select a row"
+):
     from letitcook.types import Frame
 
     seen, sent = [], []
@@ -434,7 +462,7 @@ def drive_launches(monkeypatch, turns, front, kind="app", display=None, switch=F
                     return await settle()
 
                 brain._settle = round_trip
-            return await brain.run("open the app and select a row")
+            return await brain.run(task)
 
     return asyncio.run(run()), seen, sent
 
@@ -466,6 +494,20 @@ def test_switching_away_and_back_invalidates_the_launch_receipt(monkeypatch):
     step = 'open "Notes"'
     _, _, sent = drive_launches(monkeypatch, [[step], [step], ['done "ok"']], "Notes", display="Notes", switch=True)
     assert sent[:2] == [step, step]
+
+
+def test_switching_away_and_back_stops_a_launch_correction_before_typing(monkeypatch):
+    first = ['open "Notes"', "press cmd+n", 'done "written"']
+    result, seen, sent = drive_launches(
+        monkeypatch,
+        [first, ['open "Notes"', "press cmd+n", 'type "tea"', 'done "done"']],
+        "Notes",
+        display="Notes",
+        switch=True,
+        task="Open Notes and write tea",
+    )
+    assert sent == first and len(seen) == 1
+    assert result.status == "unverified"
 
 
 @pytest.mark.parametrize(("front", "opens"), [("Notes", 1), (None, 2)])

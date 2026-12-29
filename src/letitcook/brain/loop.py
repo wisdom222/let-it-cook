@@ -122,6 +122,9 @@ ADOPT_NEVER = frozenset(
 RETARGET_POLL_S = 0.05
 ALL_REFUSED = "Stopped because every action in the last three turns was refused"
 RETYPE = "The plan tried to type the same text twice. Check the field for duplicate text before continuing."
+# Focusing a field or opening a blank tab or document doesn't enter the requested text.
+_NEW_WINDOW = ({"cmd", "n"}, {"cmd", "t"})
+_SETUP_KEYS = ({"tab"}, {"shift", "tab"}, {"cmd", "l"}, {"cmd", "f"}, *_NEW_WINDOW)
 
 
 class FieldAction(NamedTuple):
@@ -428,6 +431,10 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None
         self._reported_app = False
+        self._launches: list[str] | None = []  # app setup only until input or navigation, across turns
+        self._new_windows: set[frozenset[str]] = set()
+        self._launch_scope = self._launch_layout = None
+        self._launch_retry = False
         self.said: list[str] = []  # accepted replies in order (guide answers, follow-up context)
         # Verbs that passed the mode check, including waits and observations.
         self._turn_verbs: set[str] = set()
@@ -941,6 +948,10 @@ class Brain:
     def _stopping(self) -> bool:
         """The kill switch or an interrupt is set, outside the move back and
         release that let go of a held mouse button (those run after a stop)."""
+        if self._launch_layout and not self._releasing:
+            view = self.ring.visible()
+            if not view or self._launch_layout != view.layout or self._launch_scope != self._verification_scope():
+                return True
         if self._reply_view and not self._releasing:
             scope, view, layout = self._reply_view
             if (
@@ -1388,6 +1399,16 @@ class Brain:
                 self._response.add_done_callback(self._watchers.discard)
             if res.error is None:
                 self._last_mutating_cmd = cmd
+                if self._launches is not None:
+                    keys = self.gate.keys_down(cmd) if cmd.verb == "press" else None
+                    if cmd.verb not in ("open", "el_focus", "hold", "scroll") and keys not in _SETUP_KEYS:
+                        self._launches = None
+                    elif keys in _NEW_WINDOW:
+                        self._new_windows.add(frozenset(keys))
+                    if self._launches is None or cmd.verb == "open" or keys in _NEW_WINDOW:
+                        self._launch_layout = None
+                    if self._plan_view and not self._launch_layout:
+                        self._launch_scope = self._verification_scope()
                 self.last_input = InputMark(
                     *(res.before_send or before), timing.dispatched_t, res.posted_client_t, frame.generation
                 )
@@ -1406,8 +1427,11 @@ class Brain:
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
-                self._opened = None
+                self._opened = self._launches = None
             else:
+                if self._launches is not None:
+                    self._launches.append(cmd.args["text"])
+                    self._new_windows.clear()
                 self._opened = res.opened_app or cmd.args["text"]
                 self._reported_app = bool(res.opened_app)
                 if res.background_app_opened:
@@ -2039,6 +2063,12 @@ class Brain:
         self._turn_actions.append(key)
         if self._checkbox:
             return "check the setting before another press"
+        if self._launch_retry and self._launches is not None:
+            if cmd.verb == "press" and frozenset(self.gate.keys_down(cmd)) in self._new_windows:
+                return "the new document or tab already opened"
+            if cmd.verb == "open" and self._launches and open_kind(self._launches[-1]) == "app":
+                if open_kind(cmd.args["text"]) == "app" and same_app(cmd.args["text"], self._launches[-1]):
+                    return "the launch already ran"
         if i != len(self._repeat_blocked) or i >= len(self._prev_actions) or key != self._prev_actions[i]:
             return None
         if self._repeat_streak:
@@ -2265,12 +2295,27 @@ class Brain:
             return False
         if "inspect" in self._turn_verbs or self.gate.held_keys() or self.gate.mouse_held():
             return False
-        if self._turn_verbs & MUTATING == {"open"}:
+        if self._launches or self._turn_verbs & MUTATING == {"open"}:
             if not self._opened or not self._reported_app and open_kind(self._opened) != "app":
                 return False  # Home may mean the folder. The Mac can also report Home as an app's display name.
             intent = instant.match(self.task.rstrip("?？"), activate=True)
             return bool(intent and intent.opens_app and not intent.also and same_app(intent.text, self._opened))
-        return bool(self.said) or not instant.expects_reply(self.task)
+        return not self._missing_after_launch() and (bool(self.said) or not instant.expects_reply(self.task))
+
+    def _missing_after_launch(self) -> str | None:
+        """Reject a claim contradicted by the commands that actually succeeded."""
+        if self._launches is None or self.cfg.dry_run or self.cfg.guide:
+            return None
+        if instant.needs_app_input(self.task):
+            return "There was no in-app input for the requested action."
+        if not self._launches:
+            return None
+        intent = instant.match(self.task.rstrip("?？"), activate=True)
+        if intent and intent.opens_app:
+            launches = self._launches if intent.also else self._launches[-1:]
+            for name in (intent.text, *intent.also):
+                if not any(open_kind(app) == "app" and same_app(name, app) for app in launches):
+                    return "A requested app launch was not verified."
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
@@ -2535,6 +2580,19 @@ class Brain:
                     break
                 if not self._stopping() and self._check_progress(changes0, result, last=last):
                     break
+                if self._done_summary and (reason := self._missing_after_launch()):
+                    scope = self._verification_scope()
+                    original = self._launch_scope or self._plan_view[0]
+                    if last or self._launch_retry or not view or original != scope or self._stopping():
+                        result.status, result.error = "unverified", reason
+                        break
+                    self._launch_retry = True
+                    self._launch_scope, self._launch_layout = scope, view.layout
+                    self.feedback.append(
+                        reason + " Check the screen. Continue only the missing step. Do not repeat earlier actions."
+                    )
+                    self._done_summary = self._response = None
+                    continue
                 if missing:
                     if last or unchanged or not view or self.gate.held or self._stopping():
                         result.status, result.error = "unverified", "No answer was delivered."

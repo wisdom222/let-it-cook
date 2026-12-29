@@ -69,6 +69,133 @@ def test_a_done_summary_is_not_an_answer(guide, task, answer):
     assert sum("step_done" in call["questions"] for call in decider.calls) == int(not guide)
 
 
+@pytest.mark.parametrize("background", [True, False])
+@pytest.mark.parametrize(
+    "task,first,missing",
+    [
+        ("Open Calculator and add two and two", 'open "Calculator"', "press 2\npress plus\npress 2\npress ="),
+        ("请打开计算器算一下二加二", 'open "Calculator"\nwait 1', "press 2\npress plus\npress 2\npress ="),
+        ("請打開 Safari 然後搜尋風箏", 'open "Safari"\npress cmd+l', 'type "風箏"\npress return'),
+        ("请打开 Safari 后搜索茶叶", 'open "Safari"\npress cmd+t', 'type "茶叶"\npress return'),
+        ("Open Notes, then type hello", 'open "Notes"\npress cmd+n', 'type "hello"'),
+        ("Open Safari and Mail", 'open "Safari"', 'open "Mail"'),
+        ("打开日历和备忘录", 'open "行事曆"', 'open "Notes"'),
+        ("Open Home app", 'open "Home"', 'open "Home.app"'),
+        ("Switch to Notes", 'open "Mail"', 'open "Notes"'),
+        ("Switch to Notes", 'open "Notes"\nopen "Mail"', 'open "Notes"'),
+    ],
+)
+def test_written_done_after_a_launch_must_still_cover_the_request(background, task, first, missing):
+    judge = FakeDecider({"risk": 0, "step_done": 1})
+    script = [first + '\ndone "opened"\n', missing + '\ndone "finished"\n']
+    brain, planner, _, _ = _live(script, judge, max_turns=2, app_client=True, background=background)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run(task))
+    assert result.status == "done" and result.summary == "finished"
+    assert "only the missing step" in planner.calls[1]["messages"][-1].content
+    assert [t.command for t in result.timings] == "".join(script).splitlines()
+    assert sum("step_done" in call["questions"] for call in judge.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "first", ['open "Calculator"\n', 'open "Calculator"\nwait 1\n', 'open "Calculator"\nsay "done"\n', ""]
+)
+@pytest.mark.parametrize("verify", [True, False])
+def test_a_second_empty_completion_stops_without_relaunching_or_asking_the_judge(first, verify):
+    judge = FakeDecider({"risk": 0, "step_done": 1})
+    script = [first + 'done "done"\n', 'done "really done"\n', "press 7\n"]
+    brain, planner, backend, _ = _live(script, judge, app_client=True, verify_done=verify)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Open Calculator and calculate 5 plus 2"))
+    assert result.status == "unverified" and "input" in result.error
+    assert len(planner.calls) == 2 and not backend.posted
+    assert not any("step_done" in call["questions"] for call in judge.calls)
+
+
+@pytest.mark.parametrize(
+    "task,app",
+    [
+        ("Open Notes and write a title only if this document is blank", "Notes"),
+        ("Open Calculator and add two unless it is already included", "Calculator"),
+        ("打开备忘录并输入你好，仅当文档为空时", "Notes"),
+        ("Open Notes and check the date", "Notes"),
+        ("Open Calculator and tell me the current number", "Calculator"),
+        ("Open Google Chrome", "Chrome"),
+        ("Open my Documents folder", "Documents"),
+    ],
+)
+def test_a_launch_does_not_force_an_edit_for_a_condition_or_a_read(task, app):
+    judge = FakeDecider({"risk": 0, "step_done": 1})
+    script = [f'open "{app}"\nsay "Already present"\ndone "checked"\n', 'type "wrong"\n']
+    brain, planner, backend, _ = _live(script, judge, app_client=True)
+    _screen_moves_after_each_action(brain)
+    assert asyncio.run(brain.run(task)).status == "done"
+    assert len(planner.calls) == 1 and not backend.posted
+
+
+@pytest.mark.parametrize(
+    "first,repeat",
+    [
+        ("press cmd+n", 'open "Notes"\npress cmd+n'),
+        ("press cmd+n", "press command+n"),
+        ("press rightcmd+n", "hotkey ⌘+n"),
+        ("press n+cmd", "press cmd+n"),
+        ("press cmd+n", "hold cmd\npress n\nrelease cmd"),
+        ("press command+t", "press rightcmd+t"),
+    ],
+)
+def test_a_recovery_cannot_create_a_second_blank_document(first, repeat):
+    script = [f'open "Notes"\n{first}\ndone "written"\n', repeat + '\ntype "tea"\ndone "finished"\n']
+    brain, _, backend, _ = _live(script, FakeDecider({"risk": 0, "step_done": 1}), app_client=True)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Open Notes and write tea"))
+    sent = [t.command for t in result.timings if not t.extra.get("repeat_skipped") and not t.command.endswith(" cmd")]
+    assert result.status == "done" and result.summary == "finished"
+    assert sent == ['open "Notes"', first, 'done "written"', 'type "tea"', 'done "finished"']
+    assert len([e for e in backend.posted if e.kind == "key_down" and e.key in ("n", "t")]) == 1
+    assert not brain.gate.held
+
+
+def test_recovery_in_the_requested_app_does_not_reuse_another_apps_blank_document():
+    script = ['open "TextEdit"\npress cmd+n\ndone "written"\n', 'open "Notes"\npress cmd+n\ntype "tea"\ndone "done"\n']
+    brain, _, backend, _ = _live(script, FakeDecider({"risk": 0, "step_done": 1}), app_client=True)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Open Notes and write tea"))
+    assert result.status == "done" and result.summary == "done"
+    assert [e.key for e in backend.posted if e.kind == "key_down"].count("n") == 2
+
+
+@pytest.mark.parametrize("change", ["window", "app", "task", "held", "redraw"])
+@pytest.mark.parametrize("prefix", ["", "hold cmd\npress n\nrelease cmd\n"])
+def test_launch_correction_stops_on_a_changed_target_even_after_review(change, prefix):
+    script = ['open "Notes"\npress cmd+n\ndone "written"\n', prefix + 'type "tea"\ndone "done"\n']
+    brain, _, backend, _ = _live(script, FakeDecider({"risk": 0, "step_done": 1}), app_client=True)
+    _screen_moves_after_each_action(brain)
+    finalize = brain._finalize
+
+    async def review(cmd, assessed):
+        verdict = await finalize(cmd, assessed)
+        if cmd.verb == "type":
+            old = brain.ring.newest()
+            if change == "window":
+                old.meta["window_revision"] = 2
+            if change == "app":
+                brain._verification_scope = lambda: "another app"
+            if change == "task":
+                brain.task = "Stop typing"
+            if change == "held":
+                brain.ring.set_held(True)
+            if change == "redraw":
+                brain.ring.push(Frame(b"blink", old.width, old.height, old.t, display=old.display))
+        return verdict
+
+    brain._finalize = review
+    result = asyncio.run(brain.run("Open Notes and write tea"))
+    assert (result.status == "done") == (change == "redraw")
+    assert [e.text for e in backend.posted if e.kind == "unicode"] == (["tea"] if change == "redraw" else [])
+    assert not brain.gate.held
+
+
 @pytest.mark.parametrize("silent", ['say " "', 'say "\u200b"', 'note "looking"', "wait 1", "clear"])
 def test_guide_needs_a_visible_reply_even_when_there_is_no_done_line(silent):
     brain, provider, _, _ = _live([silent + "\n", 'answer "Blue."\n'], guide=True)

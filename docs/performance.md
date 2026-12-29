@@ -888,6 +888,18 @@ Both older prompts suggested an element ID without a table in 32 cases. The [cur
 
 We also tested [Drive's foreground check](../tests/test_issue86_background_done.py) with a scripted verifier predicting success at 0.99. Of 26 mismatched names including Mail and MailMate, 25 were accepted at 2735437 and zero with the revised check. Of 17 matches including known aliases, Unicode spellings and folders shown by Finder, 10 and 17 were accepted respectively. These are selected simulated reports, with no apps opened. The instruction and verification changes together remove 48 runtime source lines.
 
+### Completing the work after opening an app
+
+We used a scripted planner, a verifier that always reported success, simulated Mac input and a new frame after every command. Twelve English and Chinese tasks covered calculations, searches, typing, two apps and an incorrect app or folder. Both Background and Drive used five first-turn endings with or without a premature `done`. In half the trials the planner could supply the missing action on its next turn. In the others it claimed success without acting.
+
+| Version | Missing step delivered and task completed | Incomplete task called done | Calls including `step_done` |
+|---|---:|---:|---:|
+| [Freefall 0.5.0](https://github.com/walidboulanouar/freefall/tree/548a009) | 48/120 | 120/120 | 336 |
+| [Let it Cook 507602a](https://github.com/wisdom222/let-it-cook/commit/507602a) | 48/120 | 120/120 | 240 |
+| [Revised checks](../tests/test_planner_repeats.py) | 120/120 | 0/120 | 120 |
+
+The test counted successful executor calls. It cannot establish that a real calculation or search produced the right result. The local check can veto a premature claim and ask for the missing step once. It leaves ambiguous requests and the final result to the regular checks.
+
 ### Repeated edits and completion checks
 
 A scripted planner kept repeating a step for up to six turns. Each row covers 12 runs against [75feb15](https://github.com/wisdom222/let-it-cook/commit/75feb15) and the revised [planner loop](../src/letitcook/brain/loop.py). The app and input events were simulated. The Accessibility cases used the Mac session protocol with new control numbers each turn. Their early completion check was off. For the other cases a fake verifier scored completion at 0.1. The counts measure wasted work in these loops, without network or inference timing.

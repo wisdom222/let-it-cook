@@ -349,8 +349,23 @@ _APP = "(?:" + "|".join(map(re.escape, _MAC_APPS)) + ")"
 _UNCLEAR_APPS = re.compile(rf"{_APP}(?:.?| and| \S+ ){_APP}")
 # A quiet "no" can disappear between two complete app requests. Require
 # a join such as "and" or "然后" before treating them as consecutive actions.
-_LAUNCH = rf"(?:open |switch to |(?:[帮幫]我)?(?:打[开開]|[开開][启啟]|切[换換]到) ?){_APP}"
+_LAUNCH = rf"(?:(?:open (?:up )?|switch to )(?:the )?|(?:[帮幫]我)?(?:打[开開]|[开開][启啟]|切[换換]到) ?){_APP}"
 _RESTART = re.compile(rf"{_LAUNCH}[ ,，.。]*(?:an |end |不|改[为為]|[别別])?{_LAUNCH}(?: instead)?", re.I)
+_AFTER_LAUNCH = re.compile(
+    rf"{_LAUNCH}(?:(?: app(?:lication)?)?,? (?:and (?:then )?|then )"
+    r"(?:search|type|write|paste|calculate|compute|add|subtract|multiply|divide)\b"
+    r"|[，,]? ?(?:[并並再]|然?[后後])? ?(?:[帮幫]我)?(?:搜[索寻尋]|[输輸]入|[写寫]入|粘贴|貼上|[计計]?算))",
+    re.I,
+)
+
+
+def needs_app_input(text: str) -> bool:
+    """A launch alone cannot establish that an explicit second action ran."""
+    s = " ".join(_request(text).lower().split())
+    return bool(
+        _AFTER_LAUNCH.match(s)
+        and not re.search(r"\b(if|unless|when|until|otherwise)\b|如果|若|除非|仅当|僅當|否[则則]", s)
+    )
 
 
 _NO_SCREEN = re.compile(
@@ -953,6 +968,10 @@ def match(
             return apps
         # A control name can also be an app or folder. An explicit suffix disambiguates it.
         parts = rest.lower().split()
+        if parts[0] == "up":
+            item = " ".join(parts[1:]).removeprefix("the ").removesuffix("?")
+            if name := _MAC_APPS.get(_APP_SUFFIX.sub("", item)):
+                return Intent("open", text=name)
         if parts[0] == "the" and parts[-1] in {"bar", "menu", "tab", "window", "dialog", "field", "button"}:
             return None
         raw = re.sub(r"^(the|my)\s+", "", rest, flags=re.I)
