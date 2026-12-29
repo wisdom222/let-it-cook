@@ -17,7 +17,7 @@ from letitcook.decide.base import Answer
 from letitcook.decide.local import LocalDecider
 from letitcook.elements import ElementStore
 from letitcook.live import Resolver, make_backend, match_ax
-from letitcook.live.agent import INTERRUPTED, LiveAgent, act_failed, voiced
+from letitcook.live.agent import INTERRUPTED, LiveAgent, voiced
 from letitcook.live.base import LiveEvent, Usage, resample_pcm16
 from letitcook.live.fake import FakeLiveBackend
 from letitcook.live.gemini import GeminiLiveBackend, usage_from
@@ -28,6 +28,7 @@ from letitcook.live.resolve import ProviderGrounder
 from letitcook.providers.base import Delta
 from letitcook.server.session import HEADER, Session
 from letitcook.types import Frame
+from test_task_note_ack import session as mac_session
 
 FIXTURE = [
     dict(role="AXStaticText", value="Fixture", x=907, y=526, w=54, h=20),
@@ -2157,103 +2158,134 @@ def test_grounder_recovers_a_single_unambiguous_coordinate_from_ordered_offsets(
     assert locate(Delta("click 10", 0), Delta("click 10 12", 0, 1)) == (10, 12)
 
 
-def test_act_failed_ignores_words_inside_the_command():
-    assert not act_failed('type "busy" (ok)')
-    assert not act_failed('type "error log" (ok, simulated)')
-    assert not act_failed('type "access denied" (ok)')
-    assert not act_failed("click 1036 568 (ok)")
-    assert act_failed("click 1 2 (denied: risk 1.00 (not confirmed))")
-    assert act_failed("click 1 2 (error: stale_target)")
-    assert act_failed("press escape (skipped: interrupted)")
-    assert act_failed("press escape (refused: guide mode never acts)")
-    assert act_failed("busy: a delegated task is running (task stop to cancel it)")
-    assert act_failed("denied: scripted")
-    assert act_failed("no result")
-    assert act_failed("denied: screen title (ok)")
-    assert act_failed("held: field label (ok)")
-    assert act_failed("press #2 (okay)")
-    assert not act_failed('label 2 4 "access denied error" (ok)')
-    assert not act_failed('point "go" (pointer pressed (button), 1 steps)')
-    assert act_failed('point "go" (pointer error (offline), setup 1 ms)')
-    assert not act_failed('point "go" (pointer done, 1 steps, setup 1 ms)')
-
-
-NAMES_THAT_LOOK_OK = ['button "Send (ok)"', 'button "Delete (ok, undo)"', 'link "Pay now (ok)"']
-
-
-def test_act_failed_reads_only_the_trailing_outcome_not_a_quoted_name():
-    # The gate's reason quotes the element name: "(ok" inside it is not the outcome.
-    for name in NAMES_THAT_LOOK_OK:
-        line = f"press #3 (denied: risky element {name} (not confirmed))"
-        assert act_failed(line), line
-    assert not act_failed("press #3 (ok)")
-    assert act_failed('click 5 5 (denied: risk 1.00 for button "A (ok" (not confirmed))')  # unbalanced inside quotes
-
-
-def test_act_failed_counts_backslashes_before_a_quote():
-    # quote() writes a name ending in a backslash as two backslashes and the
-    # closing quote: that quote is not escaped, so the name stays one string.
+@pytest.mark.parametrize(
+    "name",
+    [
+        'button "Send (ok)"',
+        'button "Delete (ok, undo)"',
+        'link "Pay now (ok)"',
+        'button "A (ok"',
+        'button "Send (ok) \\" (not confirmed',
+        "Send (ok) \\",
+        "Send (ok)\\\\",
+        "\\",
+        '(ok) \\"',
+        'button "nested (ok)" (pointer done',
+    ],
+)
+def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok(monkeypatch, name):
     from letitcook.commands import quote
+    from letitcook.safety.gate import SafetyGate, Verdict
 
-    for name in ["Send (ok) \\", "Send (ok)\\\\", "\\", '(ok) \\"']:
-        line = f"press #3 (denied: risky element button {quote(name)} (not confirmed))"
-        assert act_failed(line), line
-        assert act_failed(f"press #3 (denied: button {quote(name)})"), line
-
-
-def test_act_failed_fails_closed_when_no_outcome_group_reads():
-    assert act_failed('press #3 (denied: button "Send (ok) \\" (not confirmed)')  # no closing group
-    assert act_failed("something unexpected")
-    assert not act_failed("press #3 (ok)")
-
-
-def test_a_repeat_guard_skip_counts_as_not_run():
-    assert act_failed("click 10 10 (skipped: the same action already ran in the last two turns)")
-
-
-def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
-    async def run(name):
-        s, _ = local_session()
-        agent = LiveAgent(s, FakeLiveBackend(), None, None)
-        seen = []
-
-        async def live_act(lines):
-            seen.append(lines[0])
-            if len(seen) == 1:
-                return [f"{lines[0]} (denied: risky element {name} (not confirmed))"]
-            return [f"{lines[0]} (ok)"]
-
-        s.live_act = live_act
-        out = await agent.tool_act(['type "pay"', 'type "after"'])
-        return out, seen
-
-    for name in NAMES_THAT_LOOK_OK:
-        out, seen = asyncio.run(run(name))
-        assert not out["ok"] and "not confirmed" in out["error"], name
-        assert seen == ['type "pay"'], name  # the rest of the batch did not run
-
-
-def test_tool_act_does_not_stop_after_typing_those_words():
     async def run():
-        s, _ = local_session()
-        agent = LiveAgent(s, FakeLiveBackend(), None, None)
-        seen = []
+        async with mac_session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            reason = "target is button " + quote(name)
+            assess = AsyncMock(return_value=Verdict("confirm", reason))
+            monkeypatch.setattr(SafetyGate, "assess", assess)
+            s.confirm = AsyncMock(return_value=False)
+            s.request = AsyncMock()
+            agent = LiveAgent(s, FakeLiveBackend(), None, None)
+            out = await agent.tool_act(["press tab", "press right"])
+            assert not out["ok"] and "not confirmed" in out["error"]
+            assert len(out["done"]) == agent._turn == 1
+            assess.assert_awaited_once()
+            s.confirm.assert_awaited_once()
+            s.request.assert_not_awaited()
 
-        async def live_act(lines):
-            seen.append(lines[0])
-            if lines[0].startswith("press"):
-                return [f"{lines[0]} (denied: risk 1.00 (not confirmed))"]
-            return [f"{lines[0]} (ok)"]
+    asyncio.run(run())
 
-        s.live_act = live_act
-        typed = await agent.tool_act(['type "busy"', 'type "error log"'])
-        denied = await agent.tool_act(['type "hello"', "press return", 'type "after"'])
-        return typed, denied, seen
 
-    typed, denied, seen = asyncio.run(run())
-    assert typed["ok"] and len(typed["done"]) == 2
-    assert not denied["ok"] and "denied:" in denied["error"]
-    assert seen == ['type "busy"', 'type "error log"', 'type "hello"', "press return"]
+@pytest.mark.parametrize("status", ["done", "pressed", "error", "timeout", "impossible", "stopped"])
+def test_live_pointer_uses_its_result_even_when_detail_looks_like_success(status):
+    from letitcook.point.dexter import PointResult
+
+    async def run():
+        async with mac_session() as s:
+            result = PointResult(status, detail='button "Send (ok)" (pointer done')
+            s.pointer = lambda: Mock(name="fixture", point=AsyncMock(return_value=result))
+            s.request = AsyncMock(return_value={"ok": True})
+            agent = LiveAgent(s, FakeLiveBackend(), None, None)
+            reply = await agent.tool_act(['point "go"', "press tab"])
+            ok = status in ("done", "pressed")
+            assert reply["ok"] is ok and s.request.await_count == int(ok)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["press tab", "press cmd+tab"])
+def test_pointer_cleanup_cannot_mask_a_failed_or_denied_step(line):
+    from letitcook.point.dexter import PointResult
+
+    async def run():
+        async with mac_session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            s.confirm = AsyncMock(return_value=True)
+            sent = []
+
+            async def request(*args, cmds, **kwargs):
+                sent.append(cmds[0]["line"])
+                return {"ok": False, "error": "not active (ok"} if sent[-1] == line else {"ok": True}
+
+            async def point(text, dispatch, **kwargs):
+                assert await dispatch("move 3 4") and await dispatch("hold mouse")
+                assert not await dispatch(line)
+                return PointResult("done")
+
+            s.request = request
+            s.pointer = lambda: Mock(name="fixture", point=point)
+            agent = s.live = LiveAgent(s, FakeLiveBackend(), None, None)
+            result = await agent.tool_act(['point "go"', "press right"])
+            denied = line == "press cmd+tab"
+            assert sent == ["move 3 4", "hold mouse"] + ([] if denied else [line]) + ["move 3 4", "release mouse"]
+            assert not result["ok"] and result["error"].startswith("denied:" if denied else "error:")
+            assert agent._turn == int(denied) and agent.last_action[1] is None
+
+    asyncio.run(run())
+
+
+def test_receipt_text_never_overrides_a_skipped_denied_or_missing_action():
+    async def run():
+        async with mac_session() as s:
+            agent = LiveAgent(s, FakeLiveBackend(), None, None)
+            s.request = AsyncMock(return_value={"ok": True})
+            s.modes, s.mode = {"guide"}, "guide"
+            refused = await agent.tool_act(["press escape", "press tab"])
+            assert not refused["ok"] and "refused:" in refused["error"]
+            s.request.assert_not_awaited()
+
+            s.modes, s.mode = {"dry-run"}, "dry-run"
+            s.frames_held = "field label (ok)"
+            held = await agent.tool_act(["press tab"])
+            assert not held["ok"] and "held:" in held["error"]
+            s.request.assert_not_awaited()
+            s.frames_held = None
+            s.request.return_value = None
+            missing = await agent.tool_act(["press tab", "press right"])
+            assert not missing["ok"] and len(missing["done"]) == 1
+
+    asyncio.run(run())
+
+
+def test_tool_act_does_not_stop_after_typing_error_or_denial_text():
+    async def run():
+        async with mac_session() as s:
+            agent = s.live = LiveAgent(s, FakeLiveBackend(), Resolver(None, None, s.ring, None), None)
+            s.request = AsyncMock(return_value={"ok": True})
+            typed = await agent.tool_act(['type "busy"', 'type "error log"', 'type "access denied"', "press tab"])
+            assert typed["ok"] and len(typed["done"]) == s.request.await_count == 4
+            assert (await s.live_act(["click 1 2"])).status == "ok"
+            assert agent.last_action[1] is not None
+            label = ['label 2 4 "access denied error"']
+            assert not (await agent.tool_draw(label))["ok"]
+            assert not agent._turn and agent.last_action[1] is None
+            s.capabilities.add("draw")
+            drawn = await agent.tool_draw(label)
+            assert drawn["ok"] and json.loads(json.dumps(drawn)) == drawn
+            s.request.return_value = {"ok": False, "error": "not drawn (ok"}
+            assert not (await agent.tool_draw(label))["ok"]
+
+    asyncio.run(run())
 
 
 def test_live_act_blocks_another_turn_until_it_finishes():

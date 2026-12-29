@@ -174,55 +174,6 @@ INTERRUPTED = {
 }
 
 
-def _escaped(text: str, i: int) -> bool:
-    """Whether the quote at text[i] is escaped: an odd run of backslashes
-    before it. quote() writes a name ending in a backslash as two backslashes
-    and then the closing quote, which is not escaped."""
-    n = 0
-    while i - n - 1 >= 0 and text[i - n - 1] == "\\":
-        n += 1
-    return n % 2 == 1
-
-
-def _trailing_group(text: str) -> str | None:
-    """The text inside the last balanced parenthesis group at the end of
-    `text`, or None. Parentheses inside double-quoted text (element names,
-    typed text; inner quotes are backslash-escaped) do not count."""
-    if not text.endswith(")"):
-        return None
-    depth, quoted = 0, False
-    for i in range(len(text) - 1, -1, -1):
-        c = text[i]
-        if c == '"' and not _escaped(text, i):
-            quoted = not quoted
-        elif quoted:
-            continue
-        elif c == ")":
-            depth += 1
-        elif c == "(":
-            depth -= 1
-            if depth == 0:
-                return text[i + 1 : -1]
-    return None
-
-
-def _outcome(status: str) -> str:
-    """Read the dispatcher's outcome, ignoring the command and any quoted label."""
-    text = (status or "").strip()
-    if text.startswith(("denied:", "error:", "busy:", "held:", "skipped:", "refused:", "not drawn:", "unverified:")):
-        return text
-    return _trailing_group(text) or ""
-
-
-def act_denied(status: str) -> bool:
-    return _outcome(status).startswith("denied")
-
-
-def act_failed(status: str) -> bool:
-    result = _outcome(status).partition(",")[0]
-    return result != "ok" and result.partition(" (")[0] not in {"pointer done", "pointer pressed"}
-
-
 def _batch(name, lines):
     try:
         return command_batch(lines, tool=name), None
@@ -904,12 +855,11 @@ class LiveAgent:
                     _check_cancelled()
                     status = out[-1] if out else "no result"
                     done.append(status)
-                    if act_failed(status):
-                        if status.startswith("unverified:"):
+                    if not out or out.status != "ok":
+                        if out.status == "unverified":
                             self.restate = True
                             self.refs.clear()
-                            self._turn += 1
-                        elif act_denied(status):
+                        if out.status in ("denied", "unverified"):
                             self._turn += 1
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
@@ -934,10 +884,9 @@ class LiveAgent:
             if self.s.ring.blocked(generation) or self.resolver.context() != scope:
                 return {"ok": False, "done": [], "error": "Screen changed. Find the target again."}
             out = await self.s.live_act(ready)
-            if any(act_denied(o) for o in out):
+            if out.status == "denied":
                 self._turn += 1
-        failed = len(out) != len(ready) or any(map(act_failed, out))
-        return {"ok": not failed, "done": out}
+        return {"ok": out.status == "ok" and len(out) == len(ready), "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         s, ring = self.s, self.s.ring

@@ -91,6 +91,15 @@ class ActionTiming:
         if self.label is None:
             self.label = replay_line(self.command or "")
 
+    @property
+    def accepted(self) -> bool:
+        step = self.extra
+        return step.get("verdict") in ("allow", "confirm") and not step.get("skipped") and not step.get("error")
+
+    @property
+    def denied(self) -> bool:
+        return self.extra.get("verdict") == "deny" and not self.extra.get("soft")
+
     def report(self) -> dict[str, float | None]:
         headers = self.headers_t if self.headers_t is not None else self.request_t
         return dict(

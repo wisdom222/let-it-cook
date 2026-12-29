@@ -387,11 +387,43 @@ def test_point_without_a_pointer_feeds_back_and_runs_nothing():
     assert "Pointer lane" not in provider.calls[0]["messages"][0].content
 
 
+@pytest.mark.parametrize("status", [None, "impossible", "timeout", "stopped", "error", "pressed", "done"])
+def test_return_and_completion_depend_on_the_pointer_result(status):
+    from unittest.mock import AsyncMock
+    from test_task_note_ack import session
+
+    async def run():
+        pointer = ScriptedPointer([], status) if status else None
+        lines = ['point "the search field"', "press return"]
+        ok = status in ("pressed", "done")
+        brain, backend, _ = brain_with(pointer, "\n".join(lines) + '\ndone "sent"\n')
+        brain.cfg.max_turns = 1
+        result = await brain.run("search")
+        assert bool(backend.posted) is ok
+        assert (result.status == "done") is ok
+        async with session() as s:
+            s.pointer = lambda: pointer
+            s.request = AsyncMock(return_value={"ok": True})
+            reply = await s.call("act", lines=lines)
+            assert len(reply) == 1 + int(ok) and s.request.await_count == int(ok)
+
+    asyncio.run(run())
+
+
 def test_pointer_lines_cannot_nest_a_point():
     pointer = ScriptedPointer(['point "again"'])
     brain, backend, _ = brain_with(pointer, 'point "Click OK"\ndone "ok"\n')
     asyncio.run(brain.run("t"))
     assert backend.posted == [] and len(pointer.calls) == 1
+
+
+@pytest.mark.parametrize("status", ["impossible", "timeout", "stopped", "error"])
+def test_pointer_failure_after_a_click_never_replays_it(status):
+    pointer = ScriptedPointer(["click 200 150"], status)
+    brain, backend, _ = brain_with(pointer, 'point "Click OK"\npress return\ndone "ok"\n')
+    result = asyncio.run(brain.run("t"))
+    assert result.status == "stopped" and len(pointer.calls) == 1
+    assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_up"]
 
 
 def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):

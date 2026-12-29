@@ -841,7 +841,7 @@ class SessionBrain(Brain):
                             self.table = self.elements.for_frame(self.ring.newest() or frame)
                     timing = self.direct_timing(cmd, step.t, 1, i)
                     await self._dispatch(cmd, timing, step)
-                    if self._stopping() or timing.extra.get("verdict") == "deny" and not timing.extra.get("soft"):
+                    if self._stopping() or self._refused_turn or timing.denied:
                         break
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes

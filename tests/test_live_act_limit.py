@@ -13,12 +13,13 @@ from letitcook.clock import SessionClock
 from letitcook.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
 from letitcook.live.base import LiveEvent
 from letitcook.live.fake import FakeLiveBackend
+from letitcook.types import LiveResult
 from test_task_note_ack import session
 
 
 def recording_agent():
     """An agent whose session records every line sent and every turn taken."""
-    act = AsyncMock(return_value=["press tab (ok)"])
+    act = AsyncMock(return_value=LiveResult("ok", ["press tab (ok)"]))
     turns: list[str] = []
 
     @contextmanager
@@ -113,7 +114,7 @@ def test_waiting_for_a_reply_does_not_extend_the_checked_batch():
 
     async def acknowledge(_):
         lines.append("press right")
-        return ["press tab (ok)"]
+        return LiveResult("ok", ["press tab (ok)"])
 
     act.side_effect = acknowledge
     reply = asyncio.run(agent.tool_act(lines))
@@ -194,6 +195,24 @@ def test_unknown_input_is_reported_without_echo_or_automatic_retry(reply):
                 assert "may have gone through" in line and "Check the app" in line
                 assert "failed" not in line and "sample draft" not in line
             assert b._stopping() and not s.acted and b.last_input is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason", ["focus failed (ok", "wait (ok, simulated", "label (pointer done", "busy (ok)"])
+def test_client_failure_text_cannot_enable_the_next_line_or_hide_an_insert_error(reason):
+    async def run():
+        async with session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            s.confirm = AsyncMock(return_value=True)
+            s.request = AsyncMock(return_value={"ok": False, "error": reason})
+            agent = LiveAgent(s, FakeLiveBackend(), None, None)
+            result = await agent.tool_act(["press tab", "press right"])
+            assert not result["ok"] and len(result["done"]) == s.request.await_count == 1
+            assert result["error"] == f"press tab (error: {reason})"
+            await (await s.insert_answer("sample"))
+            assert s.request.await_count == 2 and not s.acted
+            assert any(c.args == ("error",) and c.kwargs["code"] == "insert" for c in s.emit.await_args_list)
 
     asyncio.run(run())
 

@@ -766,6 +766,18 @@ The timing column uses 24 separate serial trials per build, from fixture setup t
 
 In 450 further trials, a tone triggered Live over a local socket. A recording event sink changed a hidden AppKit tab group. The test used the Swift client's command results, JPEGs of the control and a scripted verifier comparing them with the selected tab. It counted 150 correct selections, 30 wrong tabs and 270 unconfirmed outcomes, with one key chord per trial. Median / p95 from audio submission to a ready answer was 11.52 / 21.88 ms over 30 trials. These measurements exclude human speech, app permissions, physical input and model latency. The change added 79 runtime lines.
 
+### Deciding whether to send the next key
+
+A simulated Mac returned 192 combinations of English and Chinese text, quotes, backslashes and parentheses. Each of four operations ran with both positive and negative acknowledgements, for 1,536 cases per build. The [pointer](../tests/test_pointer.py) deliberately said “done” even after a failed substep. Half the drawings included the words “access denied error” in the label.
+
+| Build | Extra keys after failed direct or pointer input / 384 | Failed drawings reported successful / 192 | Missed Insert errors / 192 | Correct successful flows / 768 |
+|---|---:|---:|---:|---:|
+| Freefall 0.5.0 | 150 | 0 | 36 | 522 |
+| Let it Cook f55954b | 138 | 108 | 36 | 606 |
+| [Dispatch results](../tests/test_live_act_limit.py) | 0 | 0 | 0 | 768 |
+
+All six process orders gave the same counts. Successful two-key calls took 437.2, 196.1 and 196.8 µs respectively, measured as the median of six process medians. The cases stress receipt handling. They exclude real app input, speech and network latency and cannot estimate everyday failure rates.
+
 ### Interrupting Live input
 
 We simulated Gemini Live with 12 English and Mandarin phrases, four packet orders and three scheduling patterns, repeated 12 times. Each run replayed the same call ID. We counted entries into a recording action handler. The cases included a final transcript before the call, a delayed ending, missing speech events and a model reply ending between fragments. Spoken output was off.

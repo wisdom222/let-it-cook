@@ -50,7 +50,7 @@ from ..safety.gate import TypedLine
 from ..tasks import SessionTasks, checklist
 from ..tasks.routines import SEARCH_TITLE, Recording, Routine
 from ..elements import ElementStore, parse_controls
-from ..types import Frame, Message
+from ..types import Frame, LiveResult, Message
 from ..brain.stream_guard import StreamGuard
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
@@ -230,11 +230,6 @@ def failure_note(result, message: str) -> str:
         claim = " ".join(redact(result.summary).split())
         return f"Not verified: {claim}"[:300]
     return message
-
-
-def _accepted(timing):
-    step = timing.extra
-    return step.get("verdict") in ("allow", "confirm") and not step.get("skipped") and not step.get("error")
 
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
@@ -2158,7 +2153,7 @@ class Session:
                     ):
                         raise instant.Unverified(f"Request sent. Could not verify the {control} in the same window.")
                 summary = None
-                if len(intent.controls) == 2 and b.timings and not b._stopping() and _accepted(b.timings[-1]):
+                if len(intent.controls) == 2 and b.timings and not b._stopping() and b.timings[-1].accepted:
                     # A retry could append the same term twice. Submit only once,
                     # on a new table that shows exactly the acknowledged value.
                     current = table if b.cfg.dry_run else await self.after_typing(b, table, frame)
@@ -2174,7 +2169,7 @@ class Session:
                     await b.raw(lines[-1:])
                     if not b.cfg.dry_run and not b._stopping() and b._last_mutating_cmd.verb == "el_press":
                         summary = await verify_search(b, table)
-            count = next((i for i, step in enumerate(b.timings) if not _accepted(step)), len(b.timings))
+            count = next((i for i, step in enumerate(b.timings) if not step.accepted), len(b.timings))
             typing = intent.kind in ("element", "type") and bool(intent.text)
             if intent.site:
                 self.tasks.note("Browser search", t.id)
@@ -2419,7 +2414,7 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines, *, aim=None):
+    async def live_act(self, lines, *, aim=None) -> LiveResult:
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
         Takes the one acting turn before the first await. Otherwise a typed
@@ -2429,31 +2424,43 @@ class Session:
         """
         with self.live_turn() as held:
             if not held:
-                return ["busy: another action is running (task stop to cancel it)"]
+                return LiveResult("error", ["busy: another action is running (task stop to cancel it)"])
             self.validate_mode(self.mode)
             self.break_continuity()
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-                return ["denied: " + DryRunOnly.MESSAGE]
+                return LiveResult("denied", ["denied: " + DryRunOnly.MESSAGE])
             if self.frames_held is not None:
                 # The last frame may be stale: nothing acts on it.
-                return [self.held_message()]
+                return LiveResult("error", [self.held_message()])
+            lines = command_batch(lines)
             live = self.live
             scope = self.input_scope()
             await self.fresh()
             await self.wait_layout()
             if live is not self.live:
-                return ["denied: Live session changed"]
+                return LiveResult("denied", ["denied: Live session changed"])
             if aim and not aim.current():
-                return ["denied: Live target changed"]
+                return LiveResult("denied", ["denied: Live target changed"])
             brain, target = self.brain(), self.instant_target()
             brain.gate.live_aim = brain.executor.live_aim = aim
             completed = False
             try:
                 result = await brain.raw(lines, scope=scope)
                 if brain.delivery_warning == UNVERIFIED_INPUT:
-                    return [f"unverified: {UNVERIFIED_INPUT} Do not retry. Wait for a new request."]
-                completed = not brain._stopping()
-                return result
+                    return LiveResult(
+                        "unverified", [f"unverified: {UNVERIFIED_INPUT} Do not retry. Wait for a new request."]
+                    )
+                steps = brain.timings
+                completed = (
+                    not brain._stopping() and len(steps) == len(result) >= len(lines) and all(t.accepted for t in steps)
+                )
+                if completed:
+                    return LiveResult("ok", result)
+                denied = any(t.denied for t in steps)
+                if len(lines) == 1 and len(result) > 1:
+                    # A point summary or cleanup receipt can follow a failed step.
+                    result = ["denied: a step was refused" if denied else "error: a step failed. Check the app."]
+                return LiveResult("denied" if denied else "error", result)
             finally:
                 if live and live is self.live and (not completed or brain.last_input):
                     # A lost receipt cannot authorize a check against the preceding action.
@@ -2496,7 +2503,7 @@ class Session:
                 await self.emit("error", code=acting_code(exc), message=str(exc))
                 return result
             finally:
-                if not (result and result[-1].endswith(" (ok)")):
+                if not (result and len(b.timings) == 1 and b.timings[0].accepted):
                     # Denied, blocked, refused (Guide mode), stopped or failed:
                     # the app replaces its "Inserting" note.
                     await self.emit("error", code="insert", message=(b and b.delivery_warning) or "Insert did not run")

@@ -10,6 +10,14 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
+class LiveResult(list[str]):
+    """Keep the dispatch outcome local. Only the printable lines cross the wire."""
+
+    def __init__(self, status: Literal["ok", "error", "denied", "unverified"], lines: list[str]):
+        super().__init__(lines)
+        self.status = status
+
+
 @dataclass
 class Message:
     """One chat message. `content` is plain text; images travel separately."""

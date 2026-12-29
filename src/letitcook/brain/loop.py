@@ -421,7 +421,6 @@ class Brain:
         self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
         self._model_failed = False  # the last turn ended because the model call failed
         self._deadline = float("inf")
-        self.last_point = None  # PointResult of the last `point` line
         self._refused_turn = False  # never verify a broken plan as complete
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
@@ -1241,6 +1240,8 @@ class Brain:
         self._turn_verbs.add(cmd.verb)
         if cmd.verb == "point":
             await self._point(cmd, timing, frame)
+            # A following key may submit the old field if the pointer never arrived.
+            self._refused_turn |= not timing.accepted
             return
         await self._dispatch_checked(cmd, timing, frame, assessment, plan)
 
@@ -1505,7 +1506,7 @@ class Brain:
                     self.killswitch.trigger(f"{sub.summary()} inside point failed with an error")
                 raise
             last = self.timings[-1] if self.timings else None
-            ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
+            ok = last is t and t.accepted
             if not ok and self.stops_on_refused_line:
                 self.killswitch.trigger(f"{sub.summary()} inside point was denied or failed")
             return ok
@@ -1525,8 +1526,10 @@ class Brain:
         self.confirmed.append(f"{cmd.raw} ({summary})")
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
-        if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
+            if (sub_index or result.status == "stopped") and not self._stopping():
+                # Another plan could replay a click that already reached the app.
+                self.killswitch.trigger(f"pointer {result.status}")
         self._log(
             "point",
             status=result.status,
@@ -1536,7 +1539,6 @@ class Brain:
             setup_ms=round(result.setup_ms, 1),
             first_press_ms=result.first_press_ms,
         )
-        self.last_point = result
         self.timings.append(timing)
 
     def _report(self, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
