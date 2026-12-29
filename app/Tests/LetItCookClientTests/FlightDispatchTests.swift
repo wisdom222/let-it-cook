@@ -279,12 +279,18 @@ import Testing
         #expect(ready == [true])
     }
 
-    @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release", "type", "hold"])
+    @MainActor @Test(arguments: ["current", "process", "replaced", "lost", "return", "release", "type", "hold",
+                                 "click", "double", "move", "drag", "scroll"])
     func queuedInputChecksTheForegroundAgainOnTheWorker(change: String) async throws {
         let poster = RecordingPoster()
         let s = foregroundSession(poster)
-        let lines = ["type": #"type "draft""#, "hold": "hold shift", "release": "release shift"]
-        var cmd = WireCommand(cmdID: "once", line: lines[change] ?? "press cmd+r", mode: "drive")
+        let lines = ["type": #"type "draft""#, "hold": "hold shift", "release": "release shift",
+                     "move": "move 20 40", "click": "click 20 40", "double": "double 20 40",
+                     "drag": "drag 20 40 55 90", "scroll": "scroll 20 40 0 12"]
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: s.clock.now(), changedRect: nil)
+        s.executor.preferAX = false
+        var cmd = WireCommand(cmdID: "once", line: lines[change] ?? "press cmd+r", frameSeq: 1, mode: "drive")
         cmd.front_revision = try #require(s.lastState?.front_revision)
         var result: ExecOutcome?
         s.events.commandDone = { _, out in result = out }
@@ -292,7 +298,7 @@ import Testing
         s.work.suspend()
         s.queue = [cmd]
         s.pump()
-        if ["process", "type", "hold"].contains(change) { s.executor.frontmostPID = { -1 } }
+        if change == "process" || (lines[change] != nil && change != "release") { s.executor.frontmostPID = { -1 } }
         if change == "replaced" { s.executor.targetAlive = { _ in false } }
         if change == "return" || change == "lost" || change == "release" {
             s.executor.frontmostPID = { nil }

@@ -3,7 +3,7 @@ from io import BytesIO
 import pytest
 from PIL import Image, ImageDraw
 
-from letitcook.privacy import FrameGuard, box_around, check, lit_outside
+from letitcook.privacy import FrameGuard, box_around, check, lit_outside, lit_outside_rects
 
 
 def jpeg(draw):
@@ -105,6 +105,18 @@ def test_session_drops_guarded_frames_before_the_ring():
     s.media(HEADER.pack(1, 0.0, 3) + jpeg(app_only))
     assert s.ring.newest().seq == 1  # the leaking frame and everything after it never stored
     assert s.frame_guard.blocked == 2 and s.frame_guard.tripped
+
+
+def test_windows_use_the_union_and_count_only_pixels_above_the_threshold():
+    out = BytesIO()
+    image = Image.new("L", (6, 3))
+    image.putdata([24, 25, 255, 0, 24, 25] * 3)
+    image.save(out, "PNG")
+    data = out.getvalue()
+    assert lit_outside(data, (-1, -1, 2, 1)) == 5 / 12
+    assert lit_outside_rects(data, [[-1, -1, 3, 2], [2, 0, 1, 2]], 0) == 4 / 8
+    assert lit_outside_rects(data, [[0, 0, 6, 3]]) == 0
+    assert lit_outside_rects(data, []) == 0.5
 
 
 def test_other_apps_in_frame_fail():

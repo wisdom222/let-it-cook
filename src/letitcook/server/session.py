@@ -1205,9 +1205,9 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         if self.checklist:
             sink.checklist = self.checklist
-            sink.key_scope = self.checklist.scope
+            sink.input_scope = self.checklist.scope
         elif planning and self.mode in ("background", "drive"):
-            sink.key_scope = self.input_scope()  # before scheduling the task or waiting for capture
+            sink.input_scope = self.input_scope()  # before scheduling the task or waiting for capture
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(

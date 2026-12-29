@@ -1,10 +1,12 @@
-"""The Mac may change keyboard recipients during a planner turn or a confirmation."""
+"""The Mac may change input recipients during a planner turn or a confirmation."""
 
 import asyncio
 
 import pytest
 
 from letitcook.providers.fake import FakeProvider
+from letitcook.server.session import HEADER
+from test_protocol_spec import jpeg
 from test_routines import App
 
 
@@ -19,7 +21,10 @@ async def setup(tmp_path, mode="drive", *, bound=False):
         await app.receive("client.state", frontmost_app=name, pointer=dict(x=3, y=8), held=[], **fields)
 
     await state(front_revision=4, keys_front=True)
-    app.frame()
+    if bound:
+        app.frame()
+    else:  # A full display has no private app's numbered controls.
+        s.media(HEADER.pack(1, 1, 1) + jpeg())
     return app, state
 
 
@@ -29,15 +34,28 @@ def planned(app, lines):
     return s.planning
 
 
-@pytest.mark.parametrize("line", ['type "apple"', "press return", "hold shift"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'type "apple"',
+        "press return",
+        "hold shift",
+        "click 34 22",
+        "double 19 35",
+        "drag 12 34 56 78",
+        "scroll 30 20 0 3",
+        "move 25 20",
+    ],
+)
 @pytest.mark.parametrize("change", ["switch", "back", "revision", "recipient", "heartbeat", "private"])
-def test_keys_stay_with_the_reviewed_app(tmp_path, line, change):
+def test_input_stays_with_the_reviewed_app(tmp_path, line, change):
     async def run():
         background = change in ("recipient", "private")
         app, state = await setup(tmp_path, "background" if background else "drive", bound=change == "private")
         s = app.session
         b = planned(app, line + '\ndone "ok"\n')
         b.gate.typed_line = "prior"
+        b.cfg.verify_done = False
         label = s.label
 
         async def before_post(value):
@@ -64,16 +82,17 @@ def test_keys_stay_with_the_reviewed_app(tmp_path, line, change):
     asyncio.run(run())
 
 
-def test_stale_keyboard_receipt_does_not_replan_into_another_app(tmp_path):
+@pytest.mark.parametrize("line", ['type "private"', "click 32 34", "scroll 64 32 0 -2"])
+def test_stale_input_receipt_does_not_replan_into_another_app(tmp_path, line):
     async def run():
         app, _ = await setup(tmp_path)
-        b = planned(app, ['type "private"\n', 'type "private"\ndone "ok"\n'])
+        b = planned(app, [line + "\n", line + '\ndone "ok"\n'])
         app.reply = dict(ok=False, error="stale_target", observed=dict(via="none"))
         app.after = lambda client: client.frame(color="blue")
         try:
             result = await asyncio.wait_for(b.run("Edit the outline"), 1)
             assert result.status == "stopped" and "Target changed" in result.summary
-            assert app.lines == ['type "private"'] and len(b.provider.calls) == 1
+            assert app.lines == [line] and len(b.provider.calls) == 1
             assert not b.gate.typed_line and not b.last_input
         finally:
             await app.session.close()
@@ -149,6 +168,43 @@ def test_only_the_acknowledged_app_can_receive_keys_after_open(tmp_path, mode, s
             assert app.lines == (lines if allowed else lines[:1])
             if scenario == "verified":
                 assert app.commands[1].get("front_revision") == (5 if drive else None)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("entry", ["live", "act"])
+@pytest.mark.parametrize("change", ["switch", "back", "new-frame", "open", "unchanged"])
+def test_even_a_new_batch_cannot_click_a_previous_recipients_frame(tmp_path, entry, change):
+    async def run():
+        app, state = await setup(tmp_path)
+        s = app.session
+        click = "click 30 20"
+        lines = [click]
+        if change == "open":
+            request = s.request
+
+            async def switched(key, kind, timeout, **kw):
+                if kind == "computer.commands" and kw["cmds"][0]["line"].startswith("open"):
+                    await state("Two", front_revision=5, keys_front=True)
+                    app.reply = dict(ok=True, observed=dict(via="workspace", open="app", opened_app="Two"))
+                return await request(key, kind, timeout, **kw)
+
+            s.request = switched
+            lines.insert(0, 'open "Two"')
+        elif change != "unchanged":
+            await state("Two", front_revision=5, keys_front=True)
+            if change == "back":
+                await state(front_revision=6, keys_front=True)
+            if change == "new-frame":
+                s.media(HEADER.pack(1, 2, 2) + jpeg())
+        try:
+            if entry == "live":
+                await s.live_act(lines)
+            else:
+                await s.call("act", lines=lines)
+            assert app.lines == (lines if change in ("new-frame", "unchanged") else lines[:-1])
         finally:
             await s.close()
 

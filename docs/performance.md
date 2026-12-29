@@ -300,7 +300,9 @@ The historical Find and Scroll scenarios above changed internal state without dr
 
 For search, the median interval between first visible feedback and the first action fell from 1,216 ms to 22 ms. This interval is `action_ms - feedback_ms` per trial in the JSON output under `.scratch/perf`. It excludes endpointing, transcription and all later work. That local improvement and these small trials cannot establish a fivefold improvement in overall capability.
 
-### Keeping direct input on the intended Mac app
+### Keeping input on the intended Mac app
+
+We replayed 690 Live and MCP requests through the bundled service with a simulated Mac. Both builds sent all 270 valid commands. The [prior build](https://github.com/wisdom222/let-it-cook/commit/8fa9d0b6d6d2ce80c243feee8090f346e6c1a628) also sent 420 clicks, double clicks, moves, drags and scrolls after a change in foreground, recipient or frame ownership. The new checks sent zero. Median time from the simulated status update to local dispatch rose from 2.92 to 3.62 µs on valid requests. These counts measure dispatch, before any client refusal or physical input.
 
 A local socket connected the service to the Mac client with simulated foreground changes and an event recorder. All 400 current Drive actions and 320 current Background actions reached the recorder. The client rejected 1,200 stale Drive attempts and 1,920 stale Background attempts. In 240 additional Background cases the service already knew the keyboard recipient differed from the foreground browser and sent no shortcut. These tests exclude actual input, app response and macOS permission changes.
 
@@ -461,6 +463,8 @@ A Mac client sent “Click the Search button” as soon as it sent each frame, b
 All 96 requests arrived in that gap. The earlier service requested a planner 48 times. The revised one completed all 48 requests with one native button acknowledgement each, with median latency of 22.5 ms and p95 of 35 ms from sending text to task completion. A separate 12-request trial without warm-up completed 11 actions. It stopped once when the first press changed the result label. A task can wait up to 120 ms for a pending control list, then requires the same table and layout. These trials measure direct execution during a timing conflict. They exclude transcription and cannot measure what a planner would have accomplished.
 
 ### Following the shared window
+
+The optional [frame guard](../src/letitcook/privacy.py) now counts brightness outside one or more windows in one masked histogram. Both builds matched an independent pixel count across 3,312 synthetic checks, including overlaps, clipping and pixels at the threshold. On three 1280 × 800 window layouts, median time per check including JPEG decoding fell from 3.91–4.17 ms to 1.05–1.58 ms. At 1920 × 1080 it fell from 7.88–8.41 ms to 2.09–3.21 ms. This guard supports isolated tests and pointer benchmarks. The Mac masks private windows before encoding.
 
 On a Mac with one active display, the same FixtureApp window moved 80 points horizontally and 60 vertically, then back. Each version ran 12 moves twice, in alternating order with delays of 50 to 1,320 ms between receiving a correct frame and moving again. The timer measured from the Accessibility move to a frame with the correct new crop. The old-frame column counts all intervening frames with the previous crop.
 

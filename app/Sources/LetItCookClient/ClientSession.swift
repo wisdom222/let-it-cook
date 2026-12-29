@@ -1974,7 +1974,7 @@ public final class ClientSession {
         if keys, hidden, password == nil { return finish(cmd, .refused("input_focus_changed")) }
         let sensitive = entry != nil || keys
         let positioned = sensitive || target != nil || bound != nil
-        let expected = command.isMutating ? cmd.front_revision : nil
+        let expected = command.isMutating || command.verb == "move" ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
         let recipient = lastFront, desktop = desktop, source = capturer

@@ -11,8 +11,9 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, sends_keys
+from ..capture.gate import crops
 from ..clock import ActionTiming, client_seconds
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, POINTER, Command
 from ..commands import command_batch, describe_command, parse_line
 from ..elements import _clean_text
 from ..instant import TargetChanged
@@ -59,6 +60,7 @@ def crop_png(frame, a):
 # brain verifies the same pixels before sending the zoom next turn): a
 # screen that changed since cannot make them act on the wrong thing.
 READS_ITS_FRAME = frozenset({"inspect"})
+SCOPED_INPUT = (POINTER - READS_ITS_FRAME) | {"type", "press", "hold"}
 SELECTION_ROLES = ("AXCheckBox", "AXRadioButton")
 
 
@@ -70,19 +72,14 @@ def stale(cmd, frame, latest, now):
     point = target(cmd, frame)
     if not point or latest is frame:
         return False
-    if latest is None or frame.viewport != latest.viewport:
+    if latest is None or not frame.same_view(latest):
         return True
     if now - frame.t <= 1.5 or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    return not any(crops(frame, latest, [box]))
 
 
 def _reported_name(name: str) -> str:
@@ -249,7 +246,7 @@ class WireSink(Executor):
         self.scripted = scripted
         self.clipboard_said = False
         self.instant_target = None  # app and capture layout that matched a direct request
-        self.key_scope = None  # recipient when this plan or raw batch started
+        self.input_scope = None  # recipient when this plan or raw batch started
         self.instant = None
         self.shortcut_verified = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
@@ -267,7 +264,7 @@ class WireSink(Executor):
 
     def _follow_open(self, before, result):
         # The Mac reports the new recipient before acknowledging a verified app launch.
-        # Adopt at most one change. An unrelated switch or a round trip cancels the keys.
+        # Adopt at most one change. An unrelated switch or a round trip cancels pending input.
         s = self.s
         capture, old = before
         current, front = after = s.input_scope()
@@ -278,7 +275,7 @@ class WireSink(Executor):
             return
         behind = s.mode == "background" and s.state.get("keys_front") is False and front[1] == old[1]
         if result.opened_app or behind:
-            self.key_scope = after
+            self.input_scope = after
             if self.checklist and s.same_input(self.checklist.scope, before):
                 self.checklist.scope = after
 
@@ -362,6 +359,14 @@ class WireSink(Executor):
         if self.checklist and cmd.verb in MUTATING and cmd.verb != "release" and not self.releasing():
             if not self.checklist.valid(s, latest):
                 return self._target_changed(cmd)
+        scoped = self.input_scope is not None and cmd.verb in SCOPED_INPUT and not self.releasing()
+        if scoped:
+            current = s.input_scope()
+            front = current[1]
+            # A verified launch can retarget keys. It cannot retarget coordinates from the old screen.
+            old_view = front and front[0] > 1 and frame.meta.get("front") != front[0]
+            if not s.same_input(self.input_scope, current) or (old_view and not sends_keys(cmd)):
+                return self._target_changed(cmd)
         if bound or point:
             if latest is None or latest.layout != frame.layout:
                 return ExecResult(cmd, error="stale_target")
@@ -382,22 +387,17 @@ class WireSink(Executor):
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         direct = self.instant_target and cmd.verb != "release" and not self.releasing()
-        # AX references have their own process and element checks. Plain keys follow focus.
-        keys = self.key_scope is not None and sends_keys(cmd) and cmd.verb not in ELEMENT_REF_VERBS
-        if direct:
-            # A direct request is independent. A new modifier could turn it into another action.
-            if self.instant_target != s.instant_target() or s.state.get("held"):
-                return ExecResult(cmd, error="stale_target")
-        elif keys and not s.same_input(self.key_scope, s.input_scope()):
-            return self._target_changed(cmd)
-        if direct or keys:
+        if direct and (self.instant_target != s.instant_target() or s.state.get("held")):
+            return ExecResult(cmd, error="stale_target")
+        # A click in a bound Drive window can activate its document under the Mac's own checks.
+        if direct or (scoped and (not s.target_app or sends_keys(cmd))):
             revision = s.state.get("front_revision")
             foreground = cmd.verb in ("press", "type") if direct else s.state.get("keys_front") is True
             if revision is not None and (s.mode == "drive" or (not s.target_app and foreground)):
                 item["front_revision"] = revision
         if item.get("find_menu") and (s.state.get("find_menu") is not True or "front_revision" not in item):
             return ExecResult(cmd, error="stale_target")
-        opening = s.input_scope() if self.key_scope and cmd.verb == "open" else None
+        opening = s.input_scope() if self.input_scope and cmd.verb == "open" else None
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
@@ -408,7 +408,7 @@ class WireSink(Executor):
             # A contradictory result or a partial post is never a safe refusal to retry.
             if ok is not False or not isinstance(error, str) or not error or observed.get("via", "none") != "none":
                 return ExecResult(cmd, error="no acknowledgement")
-            if keys and error == "stale_target":
+            if scoped and error == "stale_target":
                 return self._target_changed(cmd)
             return ExecResult(cmd, error=error)
         if self.instant and (effect := self.instant.shortcut_effect):
@@ -453,7 +453,7 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if s.mode == "drive" and isinstance(display, str) and len(display) <= 256 and display.isprintable():
                 result.opened_app = display
-            if opening and verified and s.same_input(self.key_scope, opening):
+            if opening and verified and s.same_input(self.input_scope, opening):
                 self._follow_open(opening, result)
             if verified and s.mode == "drive":
                 self.launch_scope = s.input_scope()
@@ -723,8 +723,8 @@ class SessionBrain(Brain):
     async def _turn(self, turn, ready=None):
         s = self.executor.s
         self._turn_scope = s.input_scope()
-        if turn > 1 and self.executor.key_scope is not None:
-            self.executor.key_scope = self._turn_scope
+        if turn > 1 and self.executor.input_scope is not None:
+            self.executor.input_scope = self._turn_scope
         try:
             if turn == 1 and self.pointed:
                 await s.wait_layout()
@@ -750,7 +750,7 @@ class SessionBrain(Brain):
     async def raw(self, lines, *, scope=None):
         lines = command_batch(lines)
         if not self.cfg.dry_run and not self.executor.instant:
-            self.executor.key_scope = scope or self.executor.s.input_scope()
+            self.executor.input_scope = scope or self.executor.s.input_scope()
         frame = self.ring.newest()
         if not frame:
             raise ValueError("need a frame")
