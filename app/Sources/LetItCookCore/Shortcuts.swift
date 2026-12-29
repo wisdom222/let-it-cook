@@ -56,17 +56,8 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
         flagSets[Int(raw >> 17 & 15)]
     }
 
-    /// "⌃Space", "⌥⌘K".
-    public var display: String {
-        modifiers.sorted().map(\.symbol).joined() + Self.keyName(keyCode)
-    }
-
-    /// For VoiceOver: "Control and Space", "Option, Command and K".
-    public var words: String {
-        let key = Self.keyName(keyCode)
-        if modifiers.isEmpty { return key }
-        return modifiers.sorted().map(\.info.word).joined(separator: ", ") + " and " + key
-    }
+    public var display: String { ShortcutLayout.ansi.display(self) }
+    public var words: String { ShortcutLayout.ansi.words(self) }
 
     public static let escapeKeyCode: UInt16 = Keys.escapeKeyCode
     private static let functionKeys: [UInt16] = [
@@ -86,6 +77,33 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     }()
 
     public static func keyName(_ code: UInt16) -> String { names[code] ?? "Key \(code)" }
+}
+
+/// Labels are a snapshot of the active input source. The saved and registered code stays physical.
+public struct ShortcutLayout: Equatable, Sendable {
+    public static let ansi = ShortcutLayout()
+    public var plain: [UInt16: String]
+    public var command: [UInt16: String]
+
+    public init(plain: [UInt16: String] = [:], command: [UInt16: String] = [:]) {
+        self.plain = plain
+        self.command = command
+    }
+
+    fileprivate func character(_ s: Shortcut) -> String? {
+        (s.modifiers.contains(.cmd) ? command : plain)[s.keyCode]
+    }
+
+    private func key(_ s: Shortcut) -> String {
+        character(s)?.uppercased() ?? Shortcut.keyName(s.keyCode)
+    }
+
+    public func display(_ s: Shortcut) -> String { s.modifiers.sorted().map(\.symbol).joined() + key(s) }
+
+    public func words(_ s: Shortcut) -> String {
+        if s.modifiers.isEmpty { return key(s) }
+        return s.modifiers.sorted().map(\.info.word).joined(separator: ", ") + " and " + key(s)
+    }
 }
 
 /// What macOS itself holds on this Mac. With more than one keyboard input
@@ -145,8 +163,8 @@ public enum SystemShortcuts {
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.
-    public static func note(_ s: Shortcut) -> String {
-        "\(s.display) also switches the keyboard input source on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
+    public static func note(_ s: Shortcut, layout: ShortcutLayout = .ansi) -> String {
+        "\(layout.display(s)) also switches the keyboard input source on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
     }
 }
 
@@ -186,10 +204,14 @@ public enum ShortcutRules {
     }
 
     /// Common macOS system and app shortcuts, indexed once by all their chords.
-    private static let table: [Shortcut: (name: String, blocking: Bool)] = {
-        var index: [Shortcut: (String, Bool)] = [:]
-        func reserve(_ name: String, _ combos: String..., blocking: Bool = true) {
-            for combo in combos { index[Shortcut(combo)!] = (name, blocking) }
+    private static let table: [Shortcut: (name: String, blocking: Bool, physical: Bool)] = {
+        var index: [Shortcut: (String, Bool, Bool)] = [:]
+        let printable = Set(Keys.codes.compactMap { $0.key.count == 1 ? $0.value : nil })
+        func reserve(_ name: String, _ combos: String..., blocking: Bool = true, physical: Bool = false) {
+            for combo in combos {
+                let s = Shortcut(combo)!
+                index[s] = (name, blocking, physical || !printable.contains(s.keyCode))
+            }
         }
         reserve("Spotlight", "cmd+space")
         reserve("Finder search", "option+cmd+space")
@@ -197,8 +219,8 @@ public enum ShortcutRules {
         reserve("the app switcher", "cmd+tab", "shift+cmd+tab")
         reserve("switching windows", "cmd+`")
         reserve("Quit", "cmd+q")
-        reserve("Log Out", "shift+cmd+q")
-        reserve("Lock Screen", "control+cmd+q")
+        reserve("Log Out", "shift+cmd+q", physical: true)
+        reserve("Lock Screen", "control+cmd+q", physical: true)
         reserve("Force Quit", "option+cmd+escape")
         reserve("Close Window", "cmd+w")
         reserve("Hide", "cmd+h")
@@ -218,7 +240,7 @@ public enum ShortcutRules {
         reserve("Open", "cmd+o")
         reserve("Find", "cmd+f")
         reserve("New Tab", "cmd+t")
-        reserve("Screenshot", "shift+cmd+3", "shift+cmd+4", "shift+cmd+5")
+        reserve("Screenshot", "shift+cmd+3", "shift+cmd+4", "shift+cmd+5", physical: true)
         reserve("Help", "shift+cmd+/")
         reserve("Mission Control", "control+up")
         reserve("App Exposé", "control+down")
@@ -229,7 +251,7 @@ public enum ShortcutRules {
     }()
 
     /// Nil when `s` is fine. `other` is the other Let it Cook shortcut (talk vs stop).
-    public static func conflict(_ s: Shortcut, other: Shortcut? = nil) -> Conflict? {
+    public static func conflict(_ s: Shortcut, other: Shortcut? = nil, layout: ShortcutLayout = .ansi) -> Conflict? {
         if s.keyCode == Shortcut.escapeKeyCode {
             return Conflict(message: "Esc is kept for stopping: Esc twice always stops everything.", blocking: true)
         }
@@ -239,8 +261,12 @@ public enum ShortcutRules {
         if s.modifiers.allSatisfy({ $0 == .shift }) && !s.isFunctionKey {
             return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
         }
-        if let k = table[s] {
-            return Conflict(message: "\(s.display) is used by macOS for \(k.name).", blocking: k.blocking)
+        var binding = table[s]
+        if binding?.physical != true, let key = layout.character(s) {
+            binding = Keys.codes[key].flatMap { table[Shortcut(keyCode: $0, modifiers: s.modifiers)] }
+        }
+        if let binding {
+            return Conflict(message: "\(layout.display(s)) is used by macOS for \(binding.name).", blocking: binding.blocking)
         }
         return nil
     }
@@ -251,11 +277,16 @@ public enum ShortcutRules {
     }
 
     /// The same rules against every other Let it Cook shortcut (talk, stop, open).
-    public static func conflict(_ s: Shortcut, others: [Shortcut]) -> Conflict? {
+    public static func conflict(_ s: Shortcut, others: [Shortcut], layout: ShortcutLayout = .ansi) -> Conflict? {
         if s.keyCode != Shortcut.escapeKeyCode, others.contains(s) {
-            return Conflict(message: "\(s.display) is already a Let it Cook shortcut. Each one needs its own keys.", blocking: true)
+            return Conflict(message: "\(layout.display(s)) is already a Let it Cook shortcut. Each one needs its own keys.", blocking: true)
         }
-        return conflict(s, other: nil)
+        return conflict(s, layout: layout)
+    }
+
+    /// A printable key can be reserved on one layout and free on another. Check it at registration.
+    static func restorable(_ s: Shortcut, others: [Shortcut] = []) -> Bool {
+        !others.contains(s) && (table[s]?.physical == false || allowed(s))
     }
 
     public static func allowed(_ s: Shortcut, others: [Shortcut]) -> Bool {

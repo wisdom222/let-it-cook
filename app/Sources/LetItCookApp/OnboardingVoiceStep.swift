@@ -12,19 +12,24 @@ import SwiftUI
 extension OnboardingView {
     @ViewBuilder var voiceStep: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Text("Hold").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
-                if state.companion.talk == .defaultTalk {
-                    OBKeycap(text: "⌃ control")
-                    Text("+").font(.title3).foregroundStyle(OB.ink2)
-                    OBKeycap(text: "space")
-                } else {
-                    OBKeycap(text: state.companion.talk.display)
+            if state.talkAvailable {
+                HStack(spacing: 10) {
+                    Text("Hold").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                    if state.companion.talk == .defaultTalk {
+                        OBKeycap(text: "⌃ control")
+                        Text("+").font(.title3).foregroundStyle(OB.ink2)
+                        OBKeycap(text: "space")
+                    } else {
+                        OBKeycap(text: state.talkDisplay)
+                    }
+                    Text("to talk, in any app.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
                 }
-                Text("to talk, in any app.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                .accessibilityElement(children: .ignore)
+                .obLabel("Hold \(state.talkWords) to talk, in any app. Change it in Settings > Shortcuts.")
+            } else {
+                let hint = "\(state.talkHint) Pick another shortcut in Settings > Shortcuts."
+                Text(hint).font(.body).foregroundStyle(OB.ink).obLabel(hint)
             }
-            .accessibilityElement(children: .ignore)
-            .obLabel("Hold \(state.companion.talk.words) to talk, in any app. Change it in Settings > Shortcuts.")
 
             speechModelList
 

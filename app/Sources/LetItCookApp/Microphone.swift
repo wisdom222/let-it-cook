@@ -1,5 +1,6 @@
 import Foundation
 import LetItCookClient
+import LetItCookCore
 
 /// One open tap. Callback order is preserved even when release on main
 /// races a packet. Only the active take can drain into the session.
@@ -11,6 +12,7 @@ final class MicrophoneTake {
     private var bytes = 0
     private var gap = false
     var warned = false  // main only
+    var shortcut: Shortcut?  // main only, nil for the button and Live
     static let warning: TimeInterval = 2
     static let timeout: TimeInterval = 12
 

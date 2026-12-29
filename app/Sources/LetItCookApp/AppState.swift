@@ -516,8 +516,13 @@ final class AppState: ObservableObject {
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
         }
     }
-    /// Set by the app delegate: re-register the global shortcuts.
+    /// Re-evaluate saved positions whenever the keyboard layout changes.
     var shortcutsChanged: (() -> Void)?
+    @Published var shortcutLayout = ShortcutLayout.ansi
+    @Published var talkAvailable = true
+    var talkDisplay: String { shortcutLayout.display(companion.talk) }
+    var talkWords: String { shortcutLayout.words(companion.talk) }
+    var talkHint: String { talkAvailable ? "Hold \(talkDisplay) to talk." : "Use the microphone button to talk." }
     /// A shortcut another app or macOS already holds, in plain words.
     @Published var shortcutNote: String?
     /// Why the open shortcut does not work on this Mac (set when shortcuts
@@ -1407,8 +1412,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
-    func startListening(pointing: Bool = false) {
+    /// A hotkey take owns the release of the same physical key.
+    func startListening(shortcut: Shortcut? = nil) {
+        if let shortcut, !talkAvailable || shortcut != companion.talk { return }
         guard !listening, !live, quote == nil, checkSharing() else { return }
         discardMemoryCard()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
@@ -1429,8 +1435,15 @@ final class AppState: ObservableObject {
         guard openMicrophone() else { return }
         session.resumeInput()
         session.beginAudio()
-        if pointing { session.beginPointing() }
+        if let shortcut {
+            audioTake?.shortcut = shortcut
+            session.beginPointing()
+        }
         listening = true
+    }
+
+    func releaseTalkKey(_ shortcut: Shortcut) {
+        if audioTake?.shortcut == shortcut { stopListening() }
     }
 
     func stopListening(cancel: Bool = false) {
@@ -1442,6 +1455,7 @@ final class AppState: ObservableObject {
             if status == .connected && overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
         } else {
             session?.cancelAudio()
+            if cancel, overlay.model.state == .listening { overlay.model.set(state: .idle) }
             if !cancel && status == .connected && overlay.model.confirm == nil { overlay.model.showError(Self.talkMicStopped) }
         }
     }

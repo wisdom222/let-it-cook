@@ -93,6 +93,49 @@ let expectedLabels: [OnboardingStep: [String]] = [
 ]
 
 @MainActor
+@Test func aShortcutFollowsLayoutChangesWithoutRewritingItsStoredCode() async throws {
+    let state = onboardingState()
+    state.companion.talk = Shortcut(keyCode: 6, modifiers: [.cmd])
+    state.companion.stop = Shortcut(keyCode: 16, modifiers: [.cmd])
+    state.companion.open = Shortcut(keyCode: 0, modifiers: [.cmd])
+    let saved = state.companion
+    var active: [ShortcutAction: Shortcut] = [:]
+    var busy: ShortcutAction?
+    func apply(_ layout: ShortcutLayout) {
+        state.shortcutLayout = layout
+        state.applyShortcuts(systemHolds: { _ in false }) { action, key in
+            active[action] = action == busy ? nil : key
+            return action != busy
+        }
+    }
+    let other = ShortcutLayout(command: [6: "y", 16: "z", 0: "k"])
+    apply(other)
+    #expect(active[.talk] == saved.talk && active[.stop] == nil && active[.open] == saved.open)
+    #expect(state.talkAvailable && state.talkDisplay == "⌘Y")
+    let available = await spoken(.voice, state).map(\.label)
+    #expect(available.contains { $0.contains("Hold Command and Y") })
+    let practice = await spoken(.practice, state).map(\.label)
+    #expect(practice.contains { $0.contains("Press Command and K") })
+
+    apply(.ansi)
+    #expect(active[.talk] == nil && active[.stop] == saved.stop && active[.open] == nil)
+    #expect(!state.talkAvailable && state.workingOpenShortcut == nil)
+    #expect(state.shortcutNote?.contains("Undo") == true)
+    #expect(state.openShortcutNote?.contains("Select All") == true)
+    let unavailable = await spoken(.voice, state).map(\.label)
+    #expect(unavailable.contains { $0.contains("microphone button") })
+    #expect(!unavailable.contains { $0.contains("Hold Command") })
+
+    busy = .talk
+    apply(other)
+    #expect(!state.talkAvailable && state.shortcutNote?.contains("⌘Y") == true)
+    busy = nil
+    apply(other)
+    #expect(state.talkAvailable && active[.talk] == saved.talk)
+    #expect(state.companion == saved)
+}
+
+@MainActor
 @Test func theAppControlButtonAnnouncesTheSettingsDestination() async {
     let entries = await spoken(.permissions, onboardingState(), controlAllowed: false)
     let button = entries.first { $0.control && $0.label == "Open System Settings for \(AXPermission.settings.name)" }

@@ -399,13 +399,13 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Keys")) {
                 LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                    ShortcutRecorder(layout: state.shortcutLayout, current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                                      clearable: false) { s in
                         if let s { state.companion.talk = s }
                     }
                 }
                 LabeledContent("Open the command box") {
-                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
+                    ShortcutRecorder(layout: state.shortcutLayout, current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in
                         state.companion.open = s
                     }
@@ -413,7 +413,7 @@ struct SettingsView: View {
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
-                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
+                    ShortcutRecorder(layout: state.shortcutLayout, current: state.companion.stop, others: [state.companion.talk, state.companion.open],
                                      clearable: true) { s in
                         state.companion.stop = s
                     }

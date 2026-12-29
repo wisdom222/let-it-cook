@@ -6,6 +6,8 @@ The [Swift app](../app/Sources/LetItCookApp) owns onboarding, consent, shortcuts
 
 The app waits for the child process to report its actual port over a private pipe after the WebSocket and local control socket are listening. If the default port is occupied, macOS can assign a free loopback port. The original address in Settings stays unchanged. A custom port stays fixed. Each connection still needs both owner proofs before capture or input. A changed provider invalidates an unfinished launch. The app creates a fresh owner-only log on each start and reads only its tail for failure messages.
 
+Shortcuts keep physical key codes in settings. On an input-source change, [the app](../app/Sources/LetItCookApp/ShortcutRecorder.swift) labels each key using its current typing or Command layer and pauses registrations that now conflict. Returning to a compatible layout restores them. If the held talk shortcut becomes unavailable, the Mac discards that recording. Its key release cannot submit audio started by the microphone button.
+
 A spoken request goes through a short sequence.
 
 1. At push-to-talk, bind the pointer to an eligible window and display. Recheck the process, window and bounds on release and again before a direct click or scroll. The service echoes the recording ID once. Window identifiers stay on the Mac. The visual marker can switch sides near edges and accounts for displays with negative origins.

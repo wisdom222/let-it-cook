@@ -60,6 +60,38 @@ import Testing
         #expect(state.draft.isEmpty && state.pendingText.isEmpty)
     }
 
+    @Test func aTalkKeyReleaseOnlyEndsTheTakeItStarted() {
+        defer { session.close() }
+        let key = Shortcut(keyCode: 6, modifiers: [.cmd])
+        state.companion.talk = key
+        func apply(_ layout: ShortcutLayout) {
+            state.shortcutLayout = layout
+            state.applyShortcuts(systemHolds: { _ in false }) { _, _ in true }
+        }
+        let german = ShortcutLayout(command: [6: "y"])
+        apply(german)
+        state.startListening(shortcut: key)
+        mic.emit()
+        apply(german)
+        state.releaseTalkKey(.defaultTalk)
+        #expect(state.listening && mic.stops == 0)
+        apply(.ansi)  // the same position becomes Undo
+        #expect(!state.listening && mic.stops == 1 && mic.events == ["input.audio.cancel"])
+        #expect(state.audioSeq == 0 && state.overlay.model.state != .listening)
+        state.startListening(shortcut: key)
+        #expect(!state.listening)
+        state.startListening()  // the microphone button
+        apply(german)
+        state.startListening(shortcut: key)
+        state.releaseTalkKey(key)
+        #expect(state.listening && mic.stops == 1)
+        state.stopListening(cancel: true)
+        state.startListening(shortcut: key)
+        mic.emit()
+        state.releaseTalkKey(key)
+        #expect(!state.listening && mic.events == ["input.audio.cancel", "input.audio.cancel", "input.audio.end"])
+    }
+
     @Test func typedStopDuringStartupCancelsTheOldConnectionAndKeepsLiteralRequests() {
         session.close()
         state.session = nil

@@ -34,13 +34,15 @@ public enum CommandBox {
     /// shortcut, `SystemShortcuts.holds`). `registered`: false when another
     /// app already holds it. Checked every time the shortcuts are registered.
     public static func openShortcutProblem(open: Shortcut?, talk: Shortcut, stop: Shortcut?,
-                                           systemHeld: Bool, registered: Bool = true) -> String? {
+                                           systemHeld: Bool, registered: Bool = true, layout: ShortcutLayout = .ansi) -> String? {
         guard let open else { return nil }
+        let key = layout.display(open)
         let fix = "Pick another in Settings > Shortcuts > Open the command box."
-        if open == talk { return "\(open.display) is your talk shortcut, so it cannot also open the command box. \(fix)" }
-        if open == stop { return "\(open.display) is your stop shortcut, so it cannot also open the command box. \(fix)" }
-        if systemHeld { return "\(open.display) switches the keyboard input source on this Mac. \(fix)" }
-        if !registered { return "\(open.display) is already used by another app. \(fix)" }
+        if open == talk { return "\(key) is your talk shortcut, so it cannot also open the command box. \(fix)" }
+        if open == stop { return "\(key) is your stop shortcut, so it cannot also open the command box. \(fix)" }
+        if systemHeld { return "\(key) switches the keyboard input source on this Mac. \(fix)" }
+        if let conflict = ShortcutRules.conflict(open, layout: layout), conflict.blocking { return conflict.message }
+        if !registered { return "\(key) is already used by another app. \(fix)" }
         return nil
     }
 

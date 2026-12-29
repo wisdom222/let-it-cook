@@ -82,6 +82,42 @@ import Testing
         #expect(Shortcut("rightwin+rightalt+rightctrl+rightshift+k")?.words == "Control, Option, Shift, Command and K")
     }
 
+    @Test func physicalKeyUsesTheActiveLayerForNamesAndConflicts() {
+        let azerty = ShortcutLayout(plain: [0: "q", 12: "a"], command: [0: "q", 12: "a", 20: "\""])
+        let quit = Shortcut(keyCode: 0, modifiers: [.cmd])
+        let selectAll = Shortcut(keyCode: 12, modifiers: [.cmd])
+        #expect(azerty.display(quit) == "⌘Q")
+        #expect(azerty.words(quit) == "Command and Q")
+        #expect(ShortcutRules.conflict(quit, layout: azerty)?.message == "⌘Q is used by macOS for Quit.")
+        #expect(ShortcutRules.conflict(selectAll, layout: azerty)?.message.contains("Select All") == true)
+        #expect(ShortcutRules.conflict(quit, others: [selectAll], layout: azerty)?.message.contains("Quit") == true)
+        #expect(ShortcutRules.conflict(quit, others: [quit], layout: azerty)?.message.contains("⌘Q is already") == true)
+        #expect(ShortcutRules.conflict(Shortcut("cmd+shift+3")!, layout: azerty)?.message.contains("Screenshot") == true)
+        #expect(CommandBox.openShortcutProblem(open: quit, talk: .defaultTalk, stop: nil, systemHeld: false,
+                                             layout: azerty)?.contains("⌘Q") == true)
+        let mixed = ShortcutLayout(plain: [8: "с", 12: "й"], command: [8: "c", 12: "q"])
+        #expect(mixed.display(Shortcut("option+q")!) == "⌥Й")
+        #expect(mixed.words(Shortcut("cmd+c")!) == "Command and C")
+        #expect(mixed.display(.defaultTalk) == "⌃Space")
+        #expect(mixed.display(Shortcut(keyCode: 105, modifiers: [])) == "F13")
+    }
+
+    @Test func layoutChangesNeverRewriteAUserShortcut() throws {
+        let d = freshDefaults()
+        let german = ShortcutLayout(plain: [6: "y", 16: "z"], command: [6: "y", 16: "z"])
+        var saved = CompanionSettings()
+        saved.talk = Shortcut(keyCode: 6, modifiers: [.cmd])
+        saved.stop = Shortcut(keyCode: 16, modifiers: [.cmd])
+        saved.save(to: d)
+        let read = CompanionSettings.load(from: d)
+        #expect(read == saved)
+        #expect(ShortcutRules.conflict(read.talk, layout: german) == nil)
+        #expect(ShortcutRules.conflict(read.talk)?.message.contains("Undo") == true)
+        #expect(ShortcutRules.conflict(try #require(read.stop), layout: german)?.message.contains("Undo") == true)
+        #expect(german.display(read.talk) == "⌘Y")
+        #expect(CompanionSettings.load(from: d) == saved)
+    }
+
     @Test func systemShortcutsAreRefused() {
         for combo in ["cmd+space", "cmd+tab", "shift+cmd+4", "cmd+q", "control+cmd+q", "cmd+c", "cmd+v", "control+up",
                       "control+cmd+space", "cmd+w"] {

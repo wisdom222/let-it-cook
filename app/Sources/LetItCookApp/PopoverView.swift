@@ -302,7 +302,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .disabled(state.sharingPaused)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .help(state.talkHint)
             TextField(Self.prompt, text: $state.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...4)
@@ -332,15 +332,19 @@ struct PopoverView: View {
     /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: state.companion.talk.display)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
+            if state.talkAvailable {
+                Text("Hold").font(T.caption).foregroundStyle(P.ink2)
+                Keycap(text: state.talkDisplay)
+                Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
+            } else {
+                Text(state.talkHint).font(T.caption).foregroundStyle(P.ink2)
+            }
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + LetItCook.instantExamples.joined(separator: ", "))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+        .accessibilityLabel(state.talkAvailable ? "Hold \(state.talkWords) to talk from any app" : state.talkHint)
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the

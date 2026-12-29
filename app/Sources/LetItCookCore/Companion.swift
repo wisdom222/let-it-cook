@@ -62,10 +62,9 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         open = c.contains(.open) ? (try? c.decodeIfPresent(Shortcut.self, forKey: .open)) ?? nil : Shortcut.defaultOpen
         microphoneUID = try? c.decodeIfPresent(String.self, forKey: .microphoneUID)
         memoryEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .memoryEnabled)) ?? false
-        // A saved shortcut that became unsafe (rules tightened) falls back.
-        if !ShortcutRules.allowed(talk) { talk = Shortcut.defaultTalk }
-        if let s = stop, !ShortcutRules.allowed(s, other: talk) { stop = nil }
-        if let o = open, !ShortcutRules.allowed(o, others: [talk, stop].compactMap { $0 }) { open = nil }
+        if !ShortcutRules.restorable(talk) { talk = Shortcut.defaultTalk }
+        if let s = stop, !ShortcutRules.restorable(s, others: [talk]) { stop = nil }
+        if let o = open, !ShortcutRules.restorable(o, others: [talk, stop].compactMap { $0 }) { open = nil }
     }
 
     public func encode(to encoder: Encoder) throws {

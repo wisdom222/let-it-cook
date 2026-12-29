@@ -1,4 +1,5 @@
 import Carbon
+import Combine
 import Foundation
 import LetItCookCore
 
@@ -16,6 +17,7 @@ public struct KeyStroke: Equatable, Sendable {
 public final class KeyboardLayout {
     public static let shared = KeyboardLayout()
 
+    @Published public private(set) var labels = ShortcutLayout.ansi
     private var cache = Table()
     private var layout: (id: String, ascii: String, keyboard: UInt32)?
     private let lock = NSLock()
@@ -72,6 +74,7 @@ public final class KeyboardLayout {
         let kind = UInt32(LMGetKbdType())
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
             lock.withLock { cache = Table(); layout = nil }
+            labels = .ansi
             return
         }
         func id(_ source: TISInputSource) -> String {
@@ -87,12 +90,17 @@ public final class KeyboardLayout {
         if let ascii, !CFEqual(ascii, source) {
             let fallback = Self.table(for: ascii, kbdType: kind)
             next.plain.merge(fallback.plain) { active, _ in active }
-            if next.command.isEmpty { next.command = fallback.command }
+            if next.command.isEmpty {
+                next.command = fallback.command
+                next.labels.command = fallback.labels.command
+            }
         }
         lock.withLock { layout = current; cache = next }
+        labels = next.labels
     }
 
     struct Table {
+        var labels = ShortcutLayout()
         var plain: [String: KeyStroke] = [:]
         var command: [String: KeyStroke] = [:]
 
@@ -112,20 +120,26 @@ public final class KeyboardLayout {
         ]
         // Exclude the keypad decimal on Pinyin. Include both JIS punctuation keys.
         let mainCodes: [UInt16] = Array(0...50) + [93, 94]
-        func strokes(_ base: UInt32) -> [String: KeyStroke] {
+        func strokes(_ base: UInt32, labels: inout [UInt16: String]) -> [String: KeyStroke] {
             var out: [String: KeyStroke] = [:]
             for layer in layers {
                 for code in mainCodes {
                     guard let s = probe(code, base | layer.ucMod)?.lowercased(),
-                          s.count == 1, let u = s.unicodeScalars.first, u.value >= 0x20,
-                          out[s] == nil || (layer.cgFlags == 0 && Keys.codes[s] == code) else { continue }
-                    out[s] = KeyStroke(code: code, flags: layer.cgFlags)
+                          s.count == 1, let u = s.unicodeScalars.first, u.value >= 0x20 else { continue }
+                    if layer.cgFlags == 0, code != 49, !u.properties.isWhitespace, u.properties.generalCategory != .format {
+                        labels[code] = s
+                    }
+                    if out[s] == nil || (layer.cgFlags == 0 && Keys.codes[s] == code) {
+                        out[s] = KeyStroke(code: code, flags: layer.cgFlags)
+                    }
                 }
             }
             return out
         }
         let cmd = UInt32(cmdKey >> 8)
-        var table = Table(plain: strokes(0), command: strokes(cmd))
+        var table = Table()
+        table.plain = strokes(0, labels: &table.labels.plain)
+        table.command = strokes(cmd, labels: &table.labels.command)
         // On US, Command-Shift-= translates to "=". Reuse the Shift layer for "+" only
         // when Command keeps the same base key. On Dvorak-QWERTY it can change the letter.
         for (key, stroke) in table.plain where stroke.flags == shiftFlag && table.command[key] == nil {

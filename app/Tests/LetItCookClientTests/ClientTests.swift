@@ -1338,6 +1338,27 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(spoken.shown(at: 10).split(separator: "\n").count <= 3)
     }
 
+    @Test func keyboardLayoutKeepsPhysicalLabelsSeparateFromThePostingTable() {
+        let labels = KeyboardLayout.buildTable { code, layer in
+            switch (code, layer) {
+            case (0, 0): return "ф"
+            case (0, 1): return "a"
+            case (12, 0): return "'"
+            case (12, 1): return "q"
+            case (10, 1), (50, 1): return "\u{60}"  // duplicate legends on two keys
+            case (49, _): return " "
+            case (20, 0): return "\u{202e}"
+            default: return nil
+            }
+        }.labels
+        #expect(labels.display(Shortcut("option+a")!) == "⌥Ф")
+        #expect(labels.display(Shortcut("cmd+a")!) == "⌘A")
+        #expect(labels.display(Shortcut("control+q")!) == "⌃'")
+        #expect(labels.display(Shortcut.defaultTalk) == "⌃Space")
+        #expect(labels.command[10] == labels.command[50] && labels.command[10] != nil)
+        #expect(labels.plain[20] == nil)
+    }
+
     @Test func keyboardLayoutUsesCommandLayerAndKeepsTheKeyUp() throws {
         let cmd = Keys.modifierFlags["cmd"]!, shift = Keys.modifierFlags["shift"]!
         let layout = KeyboardLayout.buildTable { code, layer in

@@ -555,7 +555,7 @@ struct OnboardingView: View {
         let fallback = "Open Let it Cook any time from its menu-bar icon, or open the app again from Finder."
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                if let open { OBKeycap(text: open.display) }
+                if let open { OBKeycap(text: state.shortcutLayout.display(open)) }
                 Text(open == nil ? fallback : "opens Let it Cook from any app, even when its menu-bar icon is hidden.")
                     .font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -567,7 +567,7 @@ struct OnboardingView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .obLabel((open.map { "Press \($0.words) to open Let it Cook from any app, even when its menu-bar icon is hidden." }
+        .obLabel((open.map { "Press \(state.shortcutLayout.words($0)) to open Let it Cook from any app, even when its menu-bar icon is hidden." }
                   ?? fallback) + (state.openShortcutNote.map { " " + $0 } ?? ""))
     }
 

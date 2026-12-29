@@ -23,9 +23,8 @@ import SwiftUI
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
-    var hotkey: Hotkey?
-    var stopHotkey: Hotkey?
-    var openHotkey: Hotkey?
+    private var hotkeys: [ShortcutAction: Hotkey] = [:]
+    private var layoutObserver: AnyCancellable?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -104,7 +103,12 @@ import SwiftUI
 
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
-        registerShortcuts()
+        let keyboard = KeyboardLayout.shared
+        keyboard.warmUp()
+        layoutObserver = keyboard.$labels.removeDuplicates().sink { [weak self] labels in
+            self?.state.shortcutLayout = labels
+            self?.registerShortcuts()
+        }
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
         // or without a key is offered the ChatGPT plan without opening Settings.
         if state.modelOffer != nil { state.checkChatGPTPlan() }
@@ -284,41 +288,23 @@ import SwiftUI
     /// Talk (hold), open the command box, and the optional extra stop
     /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
     func registerShortcuts() {
-        hotkey = nil
-        stopHotkey = nil
-        openHotkey = nil
-        var taken: [String] = []
-        let talk = state.companion.talk
-        refreshIndicator()  // the tooltip names the chosen talk shortcut
-        let h = Hotkey(id: 1, keyCode: UInt32(talk.keyCode), modifiers: talk.carbonModifiers,
-                       down: { [weak self] in self?.state.startListening(pointing: true) },
-                       up: { [weak self] in self?.state.stopListening() })
-        if h.registered { hotkey = h } else { taken.append(talk.display) }
-        if let stop = state.companion.stop {
-            let s = Hotkey(id: 2, keyCode: UInt32(stop.keyCode), modifiers: stop.carbonModifiers,
-                           down: { [weak self] in self?.state.stop() }, up: {})
-            if s.registered { stopHotkey = s } else { taken.append(stop.display) }
+        state.applyShortcuts(systemHolds: systemHolds) { action, shortcut in
+            if hotkeys[action]?.shortcut == shortcut { return true }
+            hotkeys[action] = nil
+            guard let shortcut else { return true }
+            let binding = Hotkey(id: action.rawValue, shortcut: shortcut, down: { [weak self] in
+                switch action {
+                case .talk: self?.state.startListening(shortcut: shortcut)
+                case .stop: self?.state.stop()
+                case .open: self?.openAtPointer()
+                }
+            }, up: { [weak self] in
+                if action == .talk { self?.state.releaseTalkKey(shortcut) }
+            })
+            if binding.registered { hotkeys[action] = binding }
+            return binding.registered
         }
-        // The open shortcut: refused when it is the talk or stop shortcut, or
-        // one macOS holds itself; said so in Settings and onboarding.
-        let c = state.companion
-        var openProblem = CommandBox.openShortcutProblem(open: c.open, talk: c.talk, stop: c.stop,
-                                                         systemHeld: c.open.map(systemHolds) ?? false)
-        if let open = c.open, openProblem == nil {
-            let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
-                           down: { [weak self] in self?.openAtPointer() }, up: {})
-            if o.registered {
-                openHotkey = o
-            } else {
-                openProblem = CommandBox.openShortcutProblem(open: open, talk: c.talk, stop: c.stop,
-                                                             systemHeld: false, registered: false)
-            }
-        }
-        state.openShortcutNote = openProblem
-        let held = systemHolds(talk)
-        state.shortcutNote = !taken.isEmpty
-            ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
-            : (held ? SystemShortcuts.note(talk) : nil)
+        refreshIndicator()
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -340,13 +326,13 @@ import SwiftUI
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText)  Hold \(state.companion.talk.display) to talk."
+            b.toolTip = "\(state.sendingText)  \(state.talkHint)"
             b.setAccessibilityLabel("Let it Cook\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Let it Cook: hold \(state.companion.talk.display) to talk. Not sending anything."
+            b.toolTip = "Let it Cook. \(state.talkHint) Not sending anything."
             b.setAccessibilityLabel("Let it Cook\(word)")
         }
     }
@@ -485,19 +471,21 @@ final class Hotkey {
     var ref: EventHotKeyRef?
     var handler: EventHandlerRef?
     let id: UInt32
+    let shortcut: Shortcut
     let down: () -> Void
     let up: () -> Void
     /// False when another app already registered the same shortcut.
     private(set) var registered = false
 
-    init(id: UInt32, keyCode: UInt32, modifiers: UInt32, down: @escaping () -> Void, up: @escaping () -> Void) {
+    init(id: UInt32, shortcut: Shortcut, down: @escaping () -> Void, up: @escaping () -> Void) {
         self.id = id
+        self.shortcut = shortcut
         self.down = down
         self.up = up
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
             guard let data, let event else { return OSStatus(eventNotHandledErr) }
             let hk = Unmanaged<Hotkey>.fromOpaque(data).takeUnretainedValue()
             var hid = EventHotKeyID()
@@ -508,9 +496,10 @@ final class Hotkey {
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: id),
-                                         GetApplicationEventTarget(), 0, &ref)
-        registered = status == noErr
+        guard installed == noErr, handler != nil else { return }
+        let hotkey = EventHotKeyID(signature: OSType(0x4646_4C4C), id: id)
+        registered = RegisterEventHotKey(UInt32(shortcut.keyCode), shortcut.carbonModifiers, hotkey,
+                                         GetApplicationEventTarget(), 0, &ref) == noErr && ref != nil
     }
 
     deinit {
