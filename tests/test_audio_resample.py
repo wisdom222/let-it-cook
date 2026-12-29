@@ -6,7 +6,7 @@ import math
 import pytest
 
 from letitcook.audio.sources import resample
-from letitcook.audio.vad import rms_dbfs
+from letitcook.audio.vad import rms, rms_dbfs
 from letitcook.live.agent import voiced
 from letitcook.live.base import resample_pcm16
 
@@ -30,6 +30,22 @@ def test_downsample_pcm16_prefixes(src, dst, expected):
         assert resample_pcm16(pcm, src, dst) == (result or pcm[:2])
 
 
+@pytest.mark.parametrize("length", [1, 2, 6143, 6144, 6145, 6146, 12289, 24581, 43010])
+def test_mac_audio_at_block_boundaries(length):
+    # Cross the last interpolation pair and the next block with unequal neighbors.
+    samples = ([-32768, 32767, -325, 58, -1, 0, 470, 32767, -1564, -4096, -17] * (length // 11 + 1))[:length]
+    pcm = array.array("h", samples).tobytes()
+    expected = array.array("h")
+    for index in range(length * 2 // 3):
+        i = index * 3 // 2
+        expected.append(int((samples[i] + samples[i + 1]) / 2) if index % 2 else samples[i])
+    assert resample(pcm, 24000, 16000) == expected.tobytes()
+    assert resample_pcm16(pcm + b"\xff", 24000, 16000) == (expected.tobytes() or pcm[:2])
+    for step in (1, 4, 7):
+        picked = samples[::step]
+        assert rms(pcm + b"\0", step) == math.sqrt(sum(x * x for x in picked) / len(picked)) / 32768
+
+
 def test_live_packet_and_file_keep_their_respective_interpolation_rounding():
     pcm = memoryview(array.array("h", [0, 32766, 0, 32766, 0]).tobytes())
     assert list(array.array("h", resample_pcm16(pcm, 16000, 24000))) == [0, 21844, 21844, 0, 21843, 21844, 0]
@@ -42,9 +58,19 @@ def test_level_and_live_activity_preserve_the_pcm_sample_boundaries(buffer):
     pcm = buffer(array.array("h", samples).tobytes() + b"\xff")
     level = math.sqrt(sum(x * x for x in samples) / len(samples)) / 32768
     assert rms_dbfs(pcm) == 20 * math.log10(level)
-    assert not voiced(pcm)  # every fourth sample in the first 100 ms is quiet
-    assert voiced(pcm[2:])
+    assert rms(pcm[:4800], 4) == 0
+    assert voiced(pcm) and voiced(pcm[2:])
     assert rms_dbfs(pcm[-1:]) == -120.0
+
+
+@pytest.mark.parametrize("offset", range(4))
+def test_live_frame_pacing_uses_the_whole_signal(offset):
+    # Shifting the sampling phase must not change the measured energy.
+    for values, active in (([0, 440, 440, 440], True), ([440, 0, 0, 0], False)):
+        pcm = array.array("h", (values[offset:] + values[:offset]) * 240).tobytes()
+        assert voiced(pcm) is active
+        assert voiced(bytes(9600) + pcm * 3) is active
+    assert not voiced(bytes(4800) + b"\x00\x04")  # an isolated quiet tail
 
 
 @pytest.mark.parametrize("src", [24_000, 48_000])

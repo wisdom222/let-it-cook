@@ -233,6 +233,26 @@ These measurements cover conversion only. The largest savings are in temporary a
 
 For Live PCM16, a separate converter produced identical bytes for 12,030 packets across six rate pairs. Median time for a 40 ms packet at 24 kHz converted to 16 kHz fell from 97 to 26 µs.
 
+### Audio processing with macOS Accelerate
+
+The [native converter](../src/letitcook/audio/_pcm.py) works in blocks of at most 6,144 samples. We compared it with [Freefall 07f9462](https://github.com/walidboulanouar/freefall/commit/07f9462) and [61bc3a3](https://github.com/wisdom222/let-it-cook/commit/61bc3a3) on bundled Python 3.13.18. Across 13,500 buffers, including 1,500 tested on five threads, PCM output and levels matched the previous implementation. Cases included extreme samples, partial triples, odd final bytes in Live and lengths around block boundaries.
+
+Median microseconds per call over 24 rotating batches after warm-up were as follows.
+
+| Operation at 24 kHz | Freefall | 61bc3a3 | Accelerate |
+|---|---:|---:|---:|
+| RMS level in dBFS, 30 ms | 19.29 | 9.65 | 1.72 |
+| Live conversion to 16 kHz, 40 ms | 77.46 | 21.44 | 2.88 |
+| File conversion to 16 kHz, 40 ms | 21.15 | 20.88 | 2.81 |
+| File conversion to 16 kHz, 15 s | 7,912 | 7,834 | 319 |
+| Live conversion to 16 kHz, 1 ms | 2.26 | 1.16 | 2.13 |
+
+Native call overhead costs time on tiny inputs. With a 120-second file, peak traced Python allocations above the input fell from 13.8 MB to 8.1 MB for file conversion and from 6.12 MB to 0.12 MB for the level check. The framework loads on first use. These figures exclude device I/O, transcription and model latency.
+
+The [CLI detector](../tests/test_voice_snapshots.py) now retains up to 210 ms before the first voiced packet, plus the whole onset. In 528 synthetic cases over four rates, 22 packet durations and six lengths of leading silence, both baselines clipped the start of 192 recordings. All 528 kept the complete sound after the change. After a flush, 50 ms of fresh sound triggered a premature restart in 176 of 176 trials before and zero after.
+
+For [Live frame pacing](../src/letitcook/live/agent.py), measuring every sample took 1.71 µs per 40 ms packet compared with 7.20 and 3.74 µs for the older estimates. The reference checks RMS above 1% of full scale over windows up to 100 ms. On 3,675 packets from 160 synthesized English and Mandarin clips at 155 and 215 words per minute, the older estimates flagged three extra packets. On 3,840 shifted packets near the threshold, they missed four and flagged five extra. When sound began after at least 100 ms of silence, both missed all 320 above-threshold bursts. The current check matched the reference throughout, including 320 quieter controls. These results measure when to refresh the shared screen. They do not measure recognition of human speech.
+
 ### Spoken captions
 
 Advancing through the text once preserved all 63,719 visible updates across 3,000 generated replies. With simulated immediate playback, processing a long English reply in 2,500 chunks took 43.5 ms before and 0.73 ms after. For a Mandarin reply in 945 chunks the times were 6.1 and 0.39 ms. These timings exclude screen rendering and playback. An offline Mac audio engine also reproduced 4.8 million samples over 5,000 restarts without sending audio to speakers.

@@ -1590,7 +1590,7 @@ def test_live_skips_only_whole_zero_packets_after_the_end_of_speech(samples, end
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("activity", ["voice", "tool"])
+@pytest.mark.parametrize("activity", ["voice", "tool", "late_voice", "between_samples"])
 def test_frame_gap_wakes_on_activity_and_reads_only_the_newest_frame(activity):
     async def run():
         s = Session(Config(provider="fake", decider="fake"))
@@ -1626,10 +1626,16 @@ def test_frame_gap_wakes_on_activity_and_reads_only_the_newest_frame(activity):
         try:
             await waiting.wait()
             agent.feed_audio(bytes(1920))
+            agent.feed_audio(b"\x58\x02\0\0\0\0\0\0" * 240)  # RMS 300, below the threshold
             await asyncio.sleep(0.16)
+            assert sent == [64]
             push(96)
             if activity == "voice":
                 agent.feed_audio(b"\x00\x20" * 960)
+            elif activity == "late_voice":
+                agent.feed_audio(bytes(4800) + b"\x00\x20" * 960)
+            elif activity == "between_samples":
+                agent.feed_audio((b"\0\0" + b"\x00\x20" * 3) * 240)
             else:
                 await agent._tool(LiveEvent("tool_call", name="unknown", call_id="fixture"))
             with pytest.raises(StopAsyncIteration):

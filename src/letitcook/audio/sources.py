@@ -58,23 +58,24 @@ def resample(pcm: bytes, src: int, dst: int, *, packet: bool = False) -> bytes:
     """Mono PCM16. Live preserves its rounding and keeps the first sample of short packets."""
     if src == dst or not pcm:
         return pcm
-    s = array.array("h")
-    s.frombytes(pcm[:-1] if packet and len(pcm) % 2 else pcm)
-    n = len(s) * dst // src
+    if len(pcm) % 2:
+        if not packet:
+            raise ValueError("PCM16 audio must contain whole samples")
+        pcm = pcm[:-1]
+    n = len(pcm) // 2 * dst // src
     if packet and not n:
-        return s[:1].tobytes()
+        return bytes(pcm[:2])
+    if 2 * src == 3 * dst:
+        from . import _pcm
+
+        return _pcm.downsample_3_2(pcm)
+    s = array.array("h")
+    s.frombytes(pcm)
     if src > dst > 0 and src % dst == 0:
         # Every output lands on an input sample. Keep the same floor length.
         step = src // dst
         return s[: n * step : step].tobytes()
     out = array.array("h", [0]) * n
-    if 2 * src == 3 * dst:
-        # 24 kHz to 16 kHz: each triple yields its first sample and the midpoint
-        # of the other two. A trailing pair contributes only its first sample.
-        out[::2] = s[:-1:3]
-        for i, a, b in zip(range(1, n, 2), s[1::3], s[2::3]):
-            out[i] = int((a + b) / 2)  # truncate toward zero, including negative halves
-        return out.tobytes()
     ratio = src / dst
     for i in range(n):
         pos = i * ratio if packet else i * src / dst

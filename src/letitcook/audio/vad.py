@@ -1,4 +1,4 @@
-"""Energy VAD with adaptive noise floor and hangover. Pure Python.
+"""Energy VAD with adaptive noise floor and hangover.
 
 The utterance ends after `hangover_ms` of silence. A steady sound below the
 speech level (a fan or a hum close to the mic) is not silence to an energy
@@ -14,21 +14,16 @@ said after a short pause (docs/benchmarks.md, end-of-speech replay).
 
 from __future__ import annotations
 
-import array
 import math
 from dataclasses import dataclass, field
 
 
 def rms(pcm: bytes, step: int = 1) -> float:
-    """Root mean square relative to full scale, optionally sampling every nth value."""
-    s = array.array("h")
-    s.frombytes(pcm[: len(pcm) // 2 * 2])
-    if not s:
-        return 0.0
+    from . import _pcm
+
     if step != 1:
-        s = s[::step]
-    energy = math.sumprod(s, s) if hasattr(math, "sumprod") else sum(x * x for x in s)
-    return math.sqrt(energy / len(s)) / 32768.0
+        pcm = memoryview(pcm)[: len(pcm) // 2 * 2].cast("h")[::step]
+    return _pcm.rms(pcm)
 
 
 def rms_dbfs(pcm: bytes) -> float:
@@ -63,7 +58,6 @@ class EnergyVAD:
     _peak_db: float = -120.0  # loudest chunk of this utterance
     _active: bool = False
     _buf: bytearray = field(default_factory=bytearray)
-    _pre: list[bytes] = field(default_factory=list)
     _total_samples: int = 0
 
     @property
@@ -79,21 +73,19 @@ class EnergyVAD:
         self._total_samples += samples
         db = rms_dbfs(pcm)
         voiced = db > max(self.min_db, self.noise_db + self.margin_db)
-        if not voiced and not self._active:
-            self.noise_db = 0.95 * self.noise_db + 0.05 * db
+        self._buf.extend(pcm)
         out: list[VADEvent] = []
         if not self._active:
-            self._pre = (self._pre + [pcm])[-10:]
+            if not voiced:
+                self.noise_db = 0.95 * self.noise_db + 0.05 * db
+                # Keep the usual seven 30 ms windows before speech, independent of packet size.
+                del self._buf[: -2 * max(1, self.rate * 210 // 1000)]
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
             self._peak_db = max(self._peak_db, db) if voiced else -120.0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
                 self._active = True
-                self._silent_samples = 0
-                self._steady_samples = 0
-                self._buf = bytearray(b"".join(self._pre))
                 out.append(VADEvent("start", t=self._t))
             return out
-        self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
         self._silent_samples = 0 if voiced else self._silent_samples + samples
@@ -111,11 +103,7 @@ class EnergyVAD:
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
             out.append(VADEvent("end", out[0].pcm if emit_speech else bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._peak_db = -120.0
-            self._buf = bytearray()
-            self._pre = []
+            self._reset()
         return out
 
     def utterance(self) -> bytes:
@@ -138,9 +126,13 @@ class EnergyVAD:
             self._steady_lo = self._steady_hi = db
             self._steady_samples = samples
 
+    def _reset(self):
+        self._active = False
+        self._voiced_samples = self._silent_samples = self._steady_samples = 0
+        self._peak_db = -120.0
+        self._buf.clear()
+
     def flush(self) -> list[VADEvent]:
-        if self._active and self._buf:
-            self._active = False
-            pcm, self._buf = bytes(self._buf), bytearray()
-            return [VADEvent("end", pcm, self._t)]
-        return []
+        events = [VADEvent("end", bytes(self._buf), self._t)] if self._active else []
+        self._reset()
+        return events

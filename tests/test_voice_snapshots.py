@@ -13,6 +13,32 @@ SPEECH = b"\x00\x20" * 1600
 SILENCE = bytes(RATE)  # half a second
 
 
+@pytest.mark.parametrize("packet", [16, 80, 160, 320, 480, 1024, 3200])
+def test_vad_retains_the_same_lead_in_and_words_for_different_packet_sizes(packet):
+    vad = EnergyVAD(rate=RATE)
+    quiet = bytes(RATE)
+    recording = SPEECH * 10
+    for data in (quiet, recording):
+        for i in range(0, len(data), 2 * packet):
+            vad.feed(data[i : i + 2 * packet], emit_speech=False)
+    (end,) = vad.flush()
+    assert end.pcm == quiet[-2 * (RATE * 210 // 1000) :] + recording
+    assert end.t == 1.5
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_vad_flush_forgets_even_an_incomplete_start(started):
+    vad = EnergyVAD(rate=RATE)
+    vad.feed(SPEECH if started else SPEECH[:1600])
+    assert bool(vad.flush()) is started
+    assert not vad.flush()
+    fresh = b"\x01\x10" * 800
+    assert not vad.feed(fresh)
+    (start,) = vad.feed(fresh)
+    assert start.kind == "start"
+    assert vad.utterance() == fresh * 2
+
+
 def test_direct_vad_callers_still_receive_immutable_speech_snapshots():
     vad = EnergyVAD(rate=RATE)
     assert [e.kind for e in vad.feed(SPEECH)] == ["start"]

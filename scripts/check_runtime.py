@@ -15,6 +15,8 @@ def check_runtime():
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from google.protobuf.timestamp_pb2 import Timestamp
     from letitcook.audio.local_speech import _wave
+    from letitcook.audio.sources import resample
+    from letitcook.audio.vad import rms
     from letitcook.capture.gate import thumbnail
     from letitcook.privacy import lit_outside_rects
     from onnxruntime.datasets import get_example
@@ -54,10 +56,13 @@ def check_runtime():
     # The optional speech stack is present in every image. Test extreme
     # samples, fractional midpoints, incomplete triples and an odd byte.
     pcm = np.array([1, 32767, 32767, 0, -32768, -32768, 3, -1, 0, 4, 5], np.int16)
+    assert rms(pcm.tobytes(), 4) == np.sqrt((1 + 32768**2) / 3) / 32768
     for n in range(len(pcm) + 1):
-        wave = _wave(np, pcm[:n].tobytes() + b"\0", 24000)
+        raw = pcm[:n].tobytes()
+        wave = _wave(np, raw + b"\0", 24000)
         expected = np.array([1, 32767, 0, -32768, 3, -0.5, 4], np.float32)[: n * 2 // 3] / 32768
         assert wave.dtype == np.float32 and np.array_equal(wave, expected)
+        assert resample(raw, 24000, 16000) == (expected * 32768).astype(np.int16).tobytes()
     session = ort.InferenceSession(get_example("mul_1.onnx"), providers=["CPUExecutionProvider"])
     x = np.arange(6, dtype=np.float32).reshape(3, 2)
     (y,) = session.run(None, {"X": x})

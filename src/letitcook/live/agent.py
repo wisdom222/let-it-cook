@@ -158,8 +158,15 @@ class LiveMetrics:
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
-    """Sample every fourth value in the first 100 ms of 24 kHz audio."""
-    return rms(pcm[:4800], step=4) > threshold
+    """Check all samples in windows of up to 100 ms, including late speech in a batch."""
+    size = 2 * (TALK_RATE // 10)
+    if len(pcm) <= size:
+        return rms(pcm) > threshold
+    end = len(pcm) // 2 * 2
+    for i in range(0, end - size, size):
+        if rms(pcm[i : i + size]) > threshold:
+            return True
+    return rms(pcm[end - size : end]) > threshold  # don't judge a short tail alone
 
 
 INTERRUPTED = {
