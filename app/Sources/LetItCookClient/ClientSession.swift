@@ -392,7 +392,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = LetItCook.capabilities
-        c.append("point.window")
+        c += ["point.window", "ax.empty"]
         if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final", "save.json"] }
         if offersSettings {
             c.append("open.settings")
@@ -1890,6 +1890,10 @@ public final class ClientSession {
         if cmd.point_id != nil, !["click", "double", "scroll", "release"].contains(command.verb) {
             return finish(cmd, .staleTarget)
         }
+        if let empty = cmd.element?.empty {
+            guard empty, case .typeElement = command, cmd.element?.search == nil, cmd.ax_only == true,
+                  cmd.password_field != true, cmd.frame_seq != nil else { return finish(cmd, .staleTarget) }
+        }
         if let action = cmd.tab_action, TabAction(rawValue: action)?.command != command
             || (action == "new") != (cmd.browser_only == true)
             || (cmd.mode != "dry-run" && (config.mode == .drive || trackBackgroundKeys) && cmd.front_revision == nil) {
@@ -1943,7 +1947,8 @@ public final class ClientSession {
             }
         }
         if let n = command.element {
-            guard share, let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true) else {
+            guard share, let ref = cmd.element, ref.n == n,
+                  let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true, empty: ref.empty == true) else {
                 return finish(cmd, .staleTarget)
             }
             let field = ref.search == nil ? nil : tables.searchField(ref, button: entry, sameRef: ==)
@@ -2084,7 +2089,8 @@ public final class ClientSession {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true, searchField: field, window: entry.window)
+                                             axOnly: cmd.ax_only == true, searchField: field, window: entry.window,
+                                             empty: cmd.element?.empty == true)
             } else {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
                                       menu: menu, settings: cmd.settings_pane == true)

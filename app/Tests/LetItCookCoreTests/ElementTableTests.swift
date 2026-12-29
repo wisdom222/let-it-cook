@@ -172,6 +172,25 @@ import Testing
         #expect(check(current) == nil) // original evicted
     }
 
+    @Test func reviewedFillsRequireAnExactEmptyFieldInTheLatestWindow() throws {
+        let wire = try JSONDecoder().decode(WireCommand.self, from: Data(
+            ##"{"cmd_id":"c","line":"type #1 \"maple\"","element":{"table":"a","n":1,"empty":true},"ax_only":true}"##.utf8))
+        #expect(wire.element?.empty == true)
+        for change in ["none", "search", "old", "cut", "draft", "inexact", "window", "button", "keys", "disabled"] {
+            let role = change == "search" ? "AXSearchField" : change == "button" ? "AXButton" : "AXTextField"
+            var s = ElementTableStore<Int>()
+            var row = entry(role, 10, 0, actionable: true, enabled: change != "disabled", ref: 1)
+            if change == "draft" { row.info.value = " " }
+            if change == "inexact" { row.info.inexact = true }
+            if change == "window" { row.window = nil }
+            let id = s.add(ElementOrdering.numbered([row]).0, truncated: change == "cut")
+            if change == "old" { _ = s.add([]) }
+            let match = s.lookup(table: id, n: 1, axOnly: change != "keys", empty: true)
+            #expect((match != nil) == (change == "none" || change == "search"))
+            #expect(s.lookup(table: id, n: 1) != nil)
+        }
+    }
+
     @Test func searchRejectsPartialOriginalFieldOrButton() {
         let field = entry("AXTextField", 10, 0, actionable: true, ref: 1)
         let button = entry("AXButton", 70, 0, actionable: true, ref: 2)

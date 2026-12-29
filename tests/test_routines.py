@@ -682,6 +682,35 @@ def test_replay_resolves_its_first_step_on_a_frame_from_after_the_hold(tmp_path,
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("path", ["field", "search", "reviewed"])
+@pytest.mark.parametrize("receipt", ["ax-insert", "ax-value", "keys", "missing", "ax_focus_failed", "input_unverified"])
+def test_reviewed_empty_field_needs_local_readback_before_success_or_submit(tmp_path, monkeypatch, path, receipt):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.session.capabilities.add("ax.empty")
+            if receipt in ("ax_focus_failed", "input_unverified"):
+                client.reply = dict(ok=False, error=receipt)
+            else:
+                via = {"missing": "ax-insert", "keys": "pid-events"}.get(receipt, receipt)
+                client.reply = dict(ok=True, observed=dict(via=via, field="" if receipt == "missing" else "matched"))
+            # A fresh screenshot alone is insufficient, even when the field happens to match.
+            client.after = lambda sim: sim.typed(dict(FIELD, value="Jev"), BUTTON)
+            if path == "reviewed":
+                await client.register()
+                result = await client.ask(routine_only=True)
+            else:
+                suffix = ", then press the Search button" if path == "search" else ""
+                result = await client.ask('Type "Jev" into the search field' + suffix)
+            ok = receipt in ("ax-insert", "ax-value")
+            assert (result["state"] == "done") == ok
+            assert client.lines == ['type #1 "Jev"'] + (["press #2"] if ok and path != "field" else [])
+            cmd = client.commands[0]
+            assert cmd["ax_only"] is True and cmd["element"] == dict(table="table1", n=1, empty=True)
+            assert all("empty" not in c["element"] for c in client.commands[1:])
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("value,success", [("Jev", True), ("Jevon", False), ("", False)])
 def test_reviewed_plan_is_consumed_once_and_rechecks_field(tmp_path, monkeypatch, value, success):
     async def run():

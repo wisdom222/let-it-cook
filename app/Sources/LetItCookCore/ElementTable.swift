@@ -125,13 +125,17 @@ public struct ElementTableStore<Ref> {
         return id
     }
 
-    public func lookup(table: String, n: Int, axOnly: Bool = false) -> ElementEntry<Ref>? {
+    public func lookup(table: String, n: Int, axOnly: Bool = false, empty: Bool = false) -> ElementEntry<Ref>? {
         guard n > 0, let t = tables.last(where: { $0.id == table }) else { return nil }
         let rows = t.entries
         let row = n <= rows.count && rows[n - 1].info.n == n ? rows[n - 1] : rows.last { $0.info.n == n }
-        if axOnly, let row, row.info.role == "AXButton" {
-            guard latest == table, row.snapshot.enabled, !t.truncated || row.info.unique_button == true,
+        if let row, empty || (axOnly && row.info.role == "AXButton") {
+            guard latest == table, row.snapshot.enabled, !t.truncated || (!empty && row.info.unique_button == true),
                   row.info.inexact != true, row.window != nil else { return nil }
+            if empty {
+                guard axOnly, row.info.role == "AXTextField" || row.info.role == "AXSearchField",
+                      row.info.value?.isEmpty != false else { return nil }
+            }
         }
         return row
     }

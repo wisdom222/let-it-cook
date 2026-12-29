@@ -147,6 +147,40 @@ import Testing
         #expect(input.reads == 0)
     }
 
+    @Test func reviewedFillChecksTheDraftAgainAndReportsOnlyAnExactMatch() {
+        for attr in [kAXSelectedTextAttribute, kAXValueAttribute] {
+            for change in ["none", "draft", "caret", "secure", "late", "autofill", "focus", "after", "ignored", "normalized", "unavailable"] {
+                let ex = executor(), input = Field(), text = "新 月"
+                input.value = change == "draft" ? "old" : ""
+                input.range = NSRange(location: change == "caret" ? 1 : 0, length: 0)
+                var field = input.field()
+                field.isSecure = change == "secure"
+                field.isSettable = { key in
+                    if change == "late" { input.value = "other" }
+                    return key == attr && change != "unavailable"
+                }
+                if change == "ignored" || change == "normalized" {
+                    field.set = { key, _ in
+                        input.writes.append(key)
+                        input.value = change == "ignored" ? "" : "新\u{00a0}月"
+                        return true
+                    }
+                }
+                let out = ex.fillEmpty(text, field: field) {
+                    if change == "autofill" { input.value = "draft" }
+                    return change != "focus" && (change != "after" || input.writes.isEmpty)
+                }
+                let posted = ["none", "after", "ignored", "normalized"].contains(change)
+                #expect(input.writes == (posted ? [attr] : []) && ex.postedCount == 0)
+                #expect(out.ok == (change == "none"))
+                #expect(out.observed == (out.ok ? ["field": "matched"] : [:]))
+                if out.ok { #expect(input.value == text) }
+                if change == "secure" { #expect(input.reads == 0) }
+                if change == "after" { #expect(out.error == "action_unverified") }
+            }
+        }
+    }
+
     @Test func bothSettersRespectTheUTF16SelectionAndKeepOtherTextLocal() {
         let ex = executor()
         for attr in [kAXSelectedTextAttribute, kAXValueAttribute] {

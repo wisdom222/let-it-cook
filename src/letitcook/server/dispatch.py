@@ -20,7 +20,7 @@ from ..elements import _clean_text
 from ..instant import SAVE_DOCUMENT, TargetChanged
 from ..mac_apps import open_kind
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
+from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
 from ..tasks.routines import Recording
 
 
@@ -320,6 +320,7 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="bad_command: nothing to copy in that region")
             item["image"] = image
         button = cmd.verb == "el_press" and self.instant and not self.instant.text
+        empty = cmd.verb == "el_type" and self.bound_table is not None and "ax.empty" in s.capabilities
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
                 return ExecResult(cmd, error="no element table")
@@ -327,8 +328,10 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
             if self.search and cmd.verb == "el_press":
                 item["element"]["search"] = self.search
-            if cmd.args.get("ax_only") or button:
-                # A named press must never turn into a click at the element's centre.
+            if empty:
+                item["element"]["empty"] = True
+            if cmd.args.get("ax_only") or button or empty:
+                # Never turn a reviewed field or a named press into a coordinate click.
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
@@ -426,14 +429,17 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no acknowledgement")
             if scoped and error == "stale_target":
                 return self._target_changed(cmd)
+            if empty and error == AX_FOCUS_FAILED:
+                return ExecResult(cmd, error="stale_target")  # no fallback to unverified typing
             return ExecResult(cmd, error=error)
+        via = observed.get("via")
         keys_via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
         if shortcut and (effect := shortcut.shortcut_effect):
             self.shortcut_verified = (
                 (not menu or s.state.get(menu) is True)
                 and observed.get(effect[0]) == effect[1]
                 and (not self.json_edit or observed.get("json") == "matched")
-                and observed.get("via") == ("ax-press" if menu else keys_via)
+                and via == ("ax-press" if menu else keys_via)
             )
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -459,16 +465,21 @@ class WireSink(Executor):
                 result.error = "action_unverified"
             # A click or Select All can leave an unrelated, pre-existing edit in the document.
             if cmd.verb == "type" or keys in {("cmd", "v"), ("cmd", "x"), ("delete",), ("forwarddelete",)}:
-                via = observed.get("via")
                 self.edit_sent = via == keys_via or (
                     s.mode == "background" and cmd.verb == "type" and via in ("ax-insert", "ax-value")
                 )
                 if not self.edit_sent:
                     result.error = "action_unverified"
-        if button and s.mode != "dry-run" and observed.get("via") != "ax-press":
+        if button and s.mode != "dry-run" and via != "ax-press":
+            result.error = "action_unverified"
+        if (
+            empty
+            and s.mode != "dry-run"
+            and (via not in ("ax-insert", "ax-value") or observed.get("field") != "matched")
+        ):
             result.error = "action_unverified"
         if cmd.verb == "open":
-            kind, workspace = observed.get("open"), observed.get("via") == "workspace"
+            kind, workspace = observed.get("open"), via == "workspace"
             expected = "settings" if item.get("settings_pane") else open_kind(cmd.args["text"])
             matched = expected not in ("url", "settings") or observed.get("destination") == "matched"
             if (

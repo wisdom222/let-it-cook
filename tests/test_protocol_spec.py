@@ -128,6 +128,10 @@ def test_envelope_enum_and_dispatch_cover_every_event_once():
 def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
+    fill = dict(cmd_id="c", line='type #1 "Maple"', element=dict(table="t", n=1, empty=True), frame_seq=1, ax_only=True)
+    assert not errors(envelope("computer.commands", {"cmds": [fill]}))
+    for change in [dict(ax_only=False), dict(password_field=True), dict(line="press #1"), dict(frame_seq=None)]:
+        assert errors(envelope("computer.commands", {"cmds": [fill | change]}))
     for action, keys in (("next", "control+shift+tab"), ("previous", "control+tab"), ("new", "cmd+t")):
         cmd = dict(cmd_id="c", tab_action=action, line="press " + keys)
         assert errors(envelope("computer.commands", {"cmds": [cmd]}))  # wrong direction or no browser check

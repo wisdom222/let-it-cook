@@ -898,18 +898,20 @@ public final class Executor {
     /// timeout or stale read-back cannot prove the app did not receive it.
     private func write(_ text: String, expected: String, field: AXTextField, planned: [OSEvent],
                        before: AXTextField.Draft? = nil, emptyBlock: Bool = false, failure: String = "input_unverified",
-                       current: () -> Bool) -> ExecOutcome? {
+                       exact: Bool = false, current: () -> Bool) -> ExecOutcome? {
         guard let attr = [kAXSelectedTextAttribute, kAXValueAttribute].first(where: field.isSettable) else { return nil }
         let insert = attr == kAXSelectedTextAttribute
         if field.isSecure && !insert { return nil }
+        // Focusing a search field can start autofill. Check its contents last.
+        if exact && !current() { return .staleTarget }
         if let before {
             guard let now = field.read(), now.range == before.range, now.value.utf8.elementsEqual(before.value.utf8) else { return .staleTarget }
         }
-        guard current() else { return .staleTarget }
+        if !exact && !current() { return .staleTarget }
         guard !interrupted else { return .interrupted }
         let t = clock.now()
         if field.set(attr, insert ? text : expected) {
-            let result = ExecOutcome(ok: true, via: insert ? "ax-insert" : "ax-value", postedAt: t, planned: planned)
+            var result = ExecOutcome(ok: true, via: insert ? "ax-insert" : "ax-value", postedAt: t, planned: planned)
             if field.isSecure { return result }
             lazy var normalized = Self.normalizeAXText(expected)
             let polls = max(0, Int((axTypeSettleTimeout * 100).rounded()))
@@ -917,12 +919,25 @@ public final class Executor {
                 guard !interrupted else { return .interrupted }
                 if attempt > 0 { axTypeSleep(10_000) }
                 guard let after = field.read()?.value else { continue }
+                if exact {
+                    guard after.utf8.elementsEqual(expected.utf8) else { continue }
+                    guard current(), !interrupted else { return .interrupted }
+                    result.observed["field"] = "matched"
+                    return result
+                }
                 if after == expected { return result }
                 let actual = Self.normalizeAXText(after)
                 if actual == normalized || (emptyBlock && actual == normalized + "\n") { return result }
             }
         }
         return ExecOutcome(ok: false, error: failure, via: "none", planned: planned)
+    }
+
+    /// A named field was empty during review. Never append to a newer draft or fall back to keys.
+    func fillEmpty(_ text: String, field: AXTextField, current: () -> Bool) -> ExecOutcome {
+        guard !text.isEmpty, !field.isSecure, let draft = field.read(), draft.value.isEmpty,
+              draft.range == nil || draft.range == NSRange(location: 0, length: 0) else { return .staleTarget }
+        return write(text, expected: text, field: field, planned: [], before: draft, exact: true, current: current) ?? .staleTarget
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent], current: () -> Bool = { true }) -> ExecOutcome? {
@@ -1190,7 +1205,8 @@ public final class Executor {
     /// With `axOnly`, refuse with `ax_focus_failed` if the action requires
     /// a click or keys at the element's centre. Direct buttons never retry.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false, searchField: ElementEntry<AXNode>? = nil, window: AXNode? = nil) -> ExecOutcome {
+                               axOnly: Bool = false, searchField: ElementEntry<AXNode>? = nil, window: AXNode? = nil,
+                               empty: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -1258,12 +1274,19 @@ public final class Executor {
             guard !shortcutModifierHeld else { return .refused(Self.modifiedTypeRefused) }
             guard let fields = node.read(InputFocus.keys), let target = InputFocus.identify(node, fields),
                   target.kind == .text, window == nil || target.window == window else { return .staleTarget }
+            if empty && (!axOnly || window == nil || !held.isEmpty || selection != nil) { return .staleTarget }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
                 return out
             }
             let set = node.isSettable(kAXFocusedAttribute) ? !interrupted && node.set(kAXFocusedAttribute, kCFBooleanTrue) : nil
+            if empty {
+                guard set != false, !interrupted else { return .staleTarget }
+                var out = fillEmpty(text, field: .live(target)) { self.inputFocus(pid) == target }
+                if out.ok { out.cursor = center }
+                return out
+            }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focusSet: set, axOnly: axOnly, input: target,
                                       matchesFocus: { app.matchesFocus(node) },
                                       axInsert: {

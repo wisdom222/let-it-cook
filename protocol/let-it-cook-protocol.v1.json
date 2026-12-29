@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "open.settings", "point.window", "point.read"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.empty", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "open.settings", "point.window", "point.read"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "ax-read", "ax-select-all", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "clipboard", "none"],
   "x-draw": {
@@ -554,6 +554,7 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1},
+                      "empty": {"const": true, "description": "With ax.empty, fill a still-empty named field in its original window. Require an exact read-back via ax-insert or ax-value with observed.field = matched. Never retry with keys."},
                       "search": {"type": "object", "required": ["table", "field", "button", "current_field"], "additionalProperties": false,
                                  "properties": {"table": {"type": "string"}, "field": {"type": "integer", "minimum": 1},
                                                 "button": {"type": "integer", "minimum": 1}, "current_field": {"type": "integer", "minimum": 1}}}}},
@@ -574,6 +575,11 @@
           {"required": ["save_menu"], "properties": {"save_menu": {"const": true}, "find_menu": {"const": false}, "line": {"const": "press cmd+s"}}}
         ]},
       "dependentSchemas": {
+        "element": {"if": {"properties": {"element": {"required": ["empty"]}}},
+                    "then": {"required": ["ax_only", "frame_seq"], "properties": {
+                      "ax_only": {"const": true}, "element": {"properties": {"search": false}},
+                      "password_field": {"const": false}, "line": {"pattern": "^type #[1-9][0-9]* \""}
+                    }}},
         "settings_pane": {"required": ["mode", "frame_seq"], "properties": {
           "line": {"pattern": "^open \"(Accessibility|Appearance|Bluetooth|Displays|Keyboard|Mouse|Notifications|Privacy & Security|Sound|Trackpad|Wallpaper|Wi-Fi) Settings\"$"},
           "mode": {"enum": ["drive", "background", "dry-run"]}, "target": false, "element": false, "image": false,

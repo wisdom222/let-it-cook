@@ -641,6 +641,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
         public var table: String
         public var n: Int
         public var search: Search?
+        public var empty: Bool?
         public init(table: String, n: Int) {
             self.table = table
             self.n = n
