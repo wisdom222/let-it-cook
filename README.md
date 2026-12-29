@@ -112,6 +112,8 @@ If the planner is briefly unavailable before its first output, the built-in serv
 
 In **Settings → Voice**, choose a downloaded model or connect your own Whisper server at `http://127.0.0.1:8178/v1`. Local recognition turns off Live. Whisper and SenseVoice accept a language hint for short commands.
 
+After five minutes without a voice request, the built-in service releases the downloaded model from memory. It starts loading again as you speak. A short first request can take a little longer.
+
 When the selected recognizer is unavailable, the built-in service can try one compatible model already installed on your Mac for recordings up to 25 seconds. Automatic language detection uses a multilingual Whisper backup. Choose Chinese, English, Japanese or Korean to make an installed SenseVoice model eligible. The original service may already have received the audio. Recovery uses no additional upload or download and leaves your selection unchanged. Turning off push-to-talk disables recovery.
 
 For an optional last attempt, turn on **Settings → Voice → Retry with Apple Speech on this Mac** and grant Speech Recognition access. This requires a language that macOS can recognize on device. Automatic uses the Mac’s locale for this attempt. If a backup returns silence, retries end and the app shows the original error. The original target and confirmation checks still apply.

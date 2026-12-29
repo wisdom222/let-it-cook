@@ -31,6 +31,7 @@ from ..audio.stt import (
     voice_stays_local,
 )
 from ..audio.utterance import MAX_TALK_BYTES, MAX_TALK_S, TALK_RATE, clean_transcript, heard_speech, is_stop
+from ..audio.worker import prepare_speech
 from ..brain import BrainConfig
 from ..brain.loop import ALL_REFUSED, RETYPE, UNVERIFIED_INPUT
 from ..brain.prompt import BACKGROUND_HINT
@@ -551,6 +552,7 @@ class Session:
                 return
             self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
             if not self.audio:
+                prepare_speech(self.cfg.stt)
                 self.prepare_planner()
             self.audio.extend(payload)
             self.feed_early(payload)

@@ -59,6 +59,20 @@ These are control acknowledgements while loading models. No screen, physical inp
 
 Push-to-talk now checks 30 ms windows as audio arrives. A probe fed 40 ms packets with speech only in the final 100 ms of a two-minute recording. Across five trials with early transcription enabled, median release handling fell from 27.7 ms at [e22c32a](https://github.com/wisdom222/let-it-cook/commit/e22c32a) to 0.2 ms on bundled Python 3.13.18. The recognizer was a stub. With early transcription off, the same check moves work into packet handling. A separate test with the installed SenseVoice model preserved all 96 synthetic English and Mandarin transcripts, including 64 correctly recognized stops and 32 other phrases.
 
+### Releasing idle speech models
+
+After 26 short recordings and two longer ones (7.6 and 14.5 seconds), the helper at [d6d9adf](https://github.com/wisdom222/let-it-cook/commit/d6d9adf) kept 679 MiB for SenseVoice Small and 1,250 MiB for Whisper Small. These are macOS physical footprint readings for the helper alone. With [idle expiry](../tests/test_speech_process.py), both children exited. All 28 transcripts per model matched the previous build, including misses. This comparison shortened the idle period to 400 ms. A separate SenseVoice run with the normal timeout released a 620 MiB helper after 300.01 seconds. The main service stayed open. A new helper recognized “打开备忘录” in 37 ms after release.
+
+We also replayed 20 synthetic recordings at conversational speed in 40 ms packets, using SenseVoice Small, four voices and two speaking rates. We rotated the order of three conditions for each recording and timed release to transcript. The first-packet test began without a loaded model. The release-only test disabled the first-packet preparation. Early recognition was enabled throughout.
+
+| Model preparation | Ready by release | Median wait (ms) | Longest wait (ms) |
+|---|---:|---:|---:|
+| Already loaded | 20/20 | 34.0 | 40.9 |
+| First packet | 17/20 | 35.8 | 126.5 |
+| At release | 0/20 | 520.6 | 626.5 |
+
+All three produced identical transcripts. Three fast stop or cancel requests finished before loading completed. The direct keyboard stop remains available. This test excludes microphone startup, planning and app control.
+
 ### Switching Mac apps by voice
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --switches --auto` with the [listed voices](../tests/fixtures/voice-bench/switches.json) installed. This test generates 24 kHz audio and feeds 40 ms packets to the push-to-talk recognizer, including its early transcription path. It scores the exact app proposed by the direct command parser, without controlling the Mac.

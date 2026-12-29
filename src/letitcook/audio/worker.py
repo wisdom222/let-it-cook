@@ -18,6 +18,7 @@ _REQUEST = struct.Struct("!I4p")  # PCM byte count and optional 2-3 letter langu
 _SIZE = struct.Struct("!I")
 _TEXT = 1 << 20
 _TIMEOUT = 180
+_IDLE_S = 300  # longer than a complete push-to-talk recording
 _ENV = ("HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LET_IT_COOK_SPEECH_LANGUAGE")
 
 
@@ -45,6 +46,13 @@ class _Worker:
         self.proc = None
         self.closed = False
         self.active = None
+        self.warming = self.idle = None
+
+    async def _expire(self):
+        await asyncio.sleep(_IDLE_S)
+        async with self.lock:
+            self.idle = None
+            await self.stop()
 
     async def stop(self):
         proc, self.proc = self.proc, None
@@ -83,6 +91,8 @@ class _Worker:
         async with self.lock:
             if self.closed or not speech.is_local(spec):
                 raise speech.LocalSpeechError("Local speech unavailable")
+            if self.idle:
+                self.idle.cancel()
             self.active = asyncio.current_task()
             sent = False
             try:
@@ -111,6 +121,17 @@ class _Worker:
                 raise
             finally:
                 self.active = None
+                self.idle = asyncio.create_task(self._expire()) if self.proc and not self.closed else None
+
+
+def prepare_speech(spec):
+    """Overlap a cold load with recording. Never send audio or start a network recognizer."""
+    worker = speech._service.get()
+    if not worker or worker.closed or worker.active or not speech.is_local(spec):
+        return
+    if not worker.warming or worker.warming.done():
+        worker.warming = asyncio.create_task(worker.run(spec))
+        worker.warming.add_done_callback(lambda t: None if t.cancelled() else t.exception())
 
 
 @asynccontextmanager
@@ -118,7 +139,7 @@ async def server_speech(spec):
     """One model across connections, including on-demand offline retries."""
     worker = _Worker()
     token = speech._service.set(worker)
-    warm = asyncio.create_task(worker.run(spec)) if speech.is_local(spec) else None
+    prepare_speech(spec)
     try:
         yield worker
     finally:
@@ -126,9 +147,11 @@ async def server_speech(spec):
         worker.closed = True
         if worker.active:
             worker.active.cancel()
-        if warm:
-            await asyncio.gather(warm, return_exceptions=True)
+        if worker.warming:
+            await asyncio.gather(worker.warming, return_exceptions=True)
         async with worker.lock:
+            if worker.idle:
+                worker.idle.cancel()
             await worker.stop()
 
 

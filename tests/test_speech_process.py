@@ -80,6 +80,72 @@ def test_service_reuses_one_isolated_model_and_reaps_it_on_change_and_exit(stub)
     asyncio.run(run())
 
 
+def test_idle_weights_are_released_and_the_first_packet_reloads_without_waiting_for_release(stub, monkeypatch):
+    from letitcook.config import Config
+    from letitcook.server.session import HEADER, Session
+
+    async def run():
+        monkeypatch.setattr(worker, "_IDLE_S", 0.03)
+        async with worker.server_speech(MODEL) as service:
+            await speech.LocalTranscription(MODEL).warm()
+            first = service.proc
+            await asyncio.wait_for(first.wait(), 2)
+            assert service.proc is None
+            monkeypatch.setattr(worker, "_IDLE_S", 60)
+            session = Session(Config(stt=MODEL, stt_early="off", provider="fake:demo"))
+            with pytest.raises(ValueError):
+                session.media(HEADER.pack(2, 0.1, 1) + b"x")
+            session.drop_audio()
+            session.media(HEADER.pack(4, 0.1, 1) + b"OK")
+            assert service.warming.done() and service.proc is None
+            session.media(HEADER.pack(2, 0.1, 1) + b"OK")
+            loading = service.warming
+            session.media(HEADER.pack(2, 0.2, 2) + b"OK")
+            assert service.warming is loading and not loading.done()
+            await asyncio.wait_for(loading, 3)
+            second = service.proc
+            assert second is not None and second is not first
+            assert await service.run(MODEL, bytes(session.audio)) == f"听到/{MODEL}//24000/4"
+            assert service.proc is second
+        assert second.returncode is not None
+
+    asyncio.run(run())
+
+
+def test_idle_deadline_never_terminates_an_in_flight_utterance(stub, monkeypatch):
+    async def run():
+        monkeypatch.setattr(worker, "_IDLE_S", 0.01)
+        async with worker.server_speech("off") as service:
+            await service.run(MODEL)
+            proc = service.proc
+            assert await service.run(MODEL, b"late") == f"听到/{MODEL}//24000/4"
+            assert service.proc is proc
+            await asyncio.wait_for(proc.wait(), 2)
+            assert service.proc is None
+
+    asyncio.run(run())
+
+
+def test_only_local_models_warm_and_concurrent_recordings_share_one_load(stub):
+    async def run():
+        async with worker.server_speech("off") as service:
+            for spec in ("off", "fake:demo", "openai:whisper-1", "local:whisper"):
+                worker.prepare_speech(spec)
+            assert not service.warming and not service.proc
+            worker.prepare_speech(MODEL)
+            loading = service.warming
+            worker.prepare_speech(MODEL)
+            assert service.warming is loading
+            await loading
+            proc, idle = service.proc, service.idle
+            worker.prepare_speech(MODEL)
+            await service.warming
+            assert service.proc is proc and service.idle is not idle and idle.cancelled()
+        assert proc.returncode is not None
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("data", [b"fail", b"half", b"long", b"wait", b"utf8"])
 def test_unavailable_or_invalid_worker_never_supplies_a_partial_reply(stub, monkeypatch, data):
     from letitcook.audio.stt import can_retry_locally
