@@ -50,7 +50,6 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         await self._send({"type": "input_image_buffer.append", "image": frame.b64()})
-        self.frames_sent += 1
         return True
 
 

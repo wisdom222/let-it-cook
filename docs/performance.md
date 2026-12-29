@@ -755,6 +755,16 @@ In 450 further trials, a tone triggered Live over a local socket. A recording ev
 
 ### Interrupting Live input
 
+We simulated Gemini Live with 12 English and Mandarin phrases, four packet orders and three scheduling patterns, repeated 12 times. Each run replayed the same call ID. We counted entries into a recording action handler. The cases included a final transcript before the call, a delayed ending, missing speech events and a model reply ending between fragments. Spoken output was off.
+
+| Build | Calls before the final words / 1,728 | Actions on stops, corrections, noise or negations / 1,152 | Ordinary actions delivered once / 576 |
+|---|---:|---:|---:|
+| [Freefall 0.5.0](https://github.com/walidboulanouar/freefall/commit/548a009) | 864 | 1,152 | 576 |
+| [Let it Cook 9f38748](https://github.com/wisdom222/let-it-cook/commit/9f38748) | 864 | 720 | 576 |
+| [With the transcript check](../tests/test_live.py) | 0 | 0 | 576 |
+
+Another 288 trials used the Background dispatch path with simulated Mac buttons, key events and acknowledgements. In 192 cases requiring no input, the previous build sent 128 commands and the new build sent none. Both delivered all 96 intended actions exactly once. When the words arrived first, median time from the tool call to dispatch was 0.48 and 0.51 ms respectively. With 3 or 25 ms of injected delay, the revised path took a further 0.56 ms after a final marker or 0.57 ms after matching audio timestamps. These simulations exclude recognition, provider latency, physical input and visible results. A separate comparison of 3,960 Gemini chat, computer use and Live requests found identical serialized payloads after sharing the request builder.
+
 A separate Realtime simulation delivered final transcripts before and after a tool call, with stale and unidentified packets mixed in. Both builds dispatched all 320 ordinary requests. In 560 cases with a stop, correction, noise or recognition failure, the [earlier build](https://github.com/wisdom222/let-it-cook/commit/6fc88f554f2a818503111ef8da807b7c8f2bd3b0) dispatched 432 calls. Waiting for the matching transcript reduced this to zero. If the transcript arrived first, median local dispatch took 21 µs before and 24 µs afterward over 516 runs on the bundled Python 3.13.18. When a transcript arrived late, the wait added its delivery time. There was no network or actual keyboard input.
 
 We replayed 192 Live confirmations through the bundled Python 3.13.18 with a simulated Mac, a scripted provider and a gate that reviewed typing but allowed Tab. Half the prompts were approved and half declined. Extra Tab presses were in the same batch, already queued, received while the prompt was open or delivered as the answer arrived. Half the runs also replayed calls by ID.

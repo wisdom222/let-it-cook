@@ -38,8 +38,6 @@ class FakeLiveBackend:
         self.silence_s = silence_ms / 1000
         self.think_s = think_s
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
-        self.frames_sent = 0
-        self.reconnects = 0
         self.results: list[tuple[str, dict]] = []
         self.system = ""
         self.tools: list[str] = []
@@ -80,7 +78,6 @@ class FakeLiveBackend:
         await self.q.put(LiveEvent("turn_complete"))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
-        self.frames_sent += 1
         return True
 
     async def send_text(self, text: str) -> None:

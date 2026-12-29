@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
+from ..config import DEFAULT_BASE_URLS
 from ..redact import redact_provider_text
 from ._http import SSEProvider, first_choice, sse_json
 from .base import Frame, Message, ProviderError, ReplyCut
+
+DEFAULT_BASE_URL = DEFAULT_BASE_URLS["gemini"]
 
 
 def default_thinking(model: str) -> dict | None:
@@ -51,15 +54,32 @@ def _conversation(messages, images, *, camel=False):
     return system, contents
 
 
+def _request(system, generation, *, functions=(), level=None, non_blocking=False, **body):
+    """Shared Gemini instructions and functions. Keep any native computerUse tool first."""
+    if level:
+        generation["thinkingConfig"] = {"thinkingLevel": level}
+    body["generationConfig"] = generation
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    if functions:
+        declarations = []
+        for tool in functions:
+            item = {"name": tool.name, "description": tool.description}
+            if tool.parameters:
+                item["parameters"] = tool.parameters
+            if non_blocking:
+                item["behavior"] = "NON_BLOCKING"
+            declarations.append(item)
+        body.setdefault("tools", []).append({"functionDeclarations": declarations})
+    return body
+
+
 def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
     system, contents = _conversation(messages, images)
     gen: dict = {"maxOutputTokens": max_tokens, "temperature": 0.2}
     if thinking:
         gen["thinkingConfig"] = dict(thinking)
-    payload: dict = {"contents": contents, "generationConfig": gen}
-    if system:
-        payload["systemInstruction"] = {"parts": [{"text": system}]}
-    return payload
+    return _request(system, gen, contents=contents)
 
 
 def visible_parts(event: dict):

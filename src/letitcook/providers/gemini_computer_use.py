@@ -18,10 +18,9 @@ from ..act.keys import format_combo, normalize_key
 from ..act.mapping import coordinates
 from ..commands import GRID, MAX_TYPE_CHARS, MAX_WAIT_MS, grid_len_to_px, grid_to_px, quote
 from .base import Frame, Message, ToolSpec
-from .gemini import GeminiProvider, _conversation
+from .gemini import DEFAULT_BASE_URL, GeminiProvider, _conversation, _request
 
 DEFAULT_MODEL = "gemini-4-neon"
-DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_ENVIRONMENT = "ENVIRONMENT_DESKTOP"
 DEFAULT_SCROLL_MAGNITUDE = 300
 
@@ -279,30 +278,14 @@ def build_payload(
     if enable_prompt_injection_detection is not None:
         cu_cfg["enablePromptInjectionDetection"] = bool(enable_prompt_injection_detection)
 
-    request_tools: list[dict[str, Any]] = [{"computerUse": cu_cfg}]
-    if tools:
-        decls = [
-            {
-                "name": t.name,
-                "description": t.description,
-                **({"parameters": t.parameters} if t.parameters else {}),
-            }
-            for t in tools
-        ]
-        request_tools.append({"functionDeclarations": decls})
-
-    gen_cfg: dict[str, Any] = {"maxOutputTokens": max_tokens}
-    if thinking_level:
-        gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
-
-    payload: dict[str, Any] = {
-        "contents": contents,
-        "tools": request_tools,
-        "generationConfig": gen_cfg,
-    }
-    if system:
-        payload["systemInstruction"] = {"parts": [{"text": system}]}
-    return payload
+    return _request(
+        system,
+        {"maxOutputTokens": max_tokens},
+        contents=contents,
+        tools=[{"computerUse": cu_cfg}],
+        functions=tools,
+        level=thinking_level,
+    )
 
 
 class GeminiComputerUseProvider(GeminiProvider):

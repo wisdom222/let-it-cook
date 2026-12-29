@@ -2825,6 +2825,7 @@ def test_gemini_assembles_the_full_utterance_before_classifying_a_stop():
                 ("止", True),
                 ("stop", False),
                 ("", True),
+                ("", True),  # replayed end marker must not erase the preceding sentence
                 ("don't ", False),
                 ("stop", True),
                 ("请", False),
@@ -2837,6 +2838,118 @@ def test_gemini_assembles_the_full_utterance_before_classifying_a_stop():
         return [e.text async for e in b.events() if e.kind == "transcript_in" and e.final]
 
     assert asyncio.run(run()) == ["停止", "stop", "don't stop", "请停止"]
+
+
+@pytest.mark.parametrize("vad", [False, True])
+@pytest.mark.parametrize(
+    ("prefix", "last", "ok"),
+    [
+        ("", "请停止", False),
+        ("停", "止", False),
+        ("不要", "打开日历", False),
+        ("Press Tab", ", actually no", False),
+        ("[BLANK_AUDIO]", "", False),
+        ("Press ", "Tab", True),
+        ("按", "按下回车", True),
+    ],
+)
+def test_gemini_holds_a_call_until_the_request_is_complete(vad, prefix, last, ok):
+    async def run():
+        backend = GeminiLiveBackend(api_key="fixture")
+        backend.send_tool_result = AsyncMock()
+        packets = [{"voiceActivity": {"type": "ACTIVITY_START"}}] if vad else []
+        if prefix or not vad:
+            packets.append({"serverContent": {"inputTranscription": {"text": prefix, "finished": False}}})
+        if vad:
+            packets.append({"voiceActivity": {"type": "ACTIVITY_END"}})
+        call = {"toolCall": {"functionCalls": [{"id": "a", "name": "act"}]}}
+        backend.session = StubGeminiSession(
+            [*packets, call, {"serverContent": {"inputTranscription": {"text": last, "finished": True}}}, call]
+        )
+        backend.close = AsyncMock()
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        s.live = a = LiveAgent(s, backend, None, None)
+        a.tool_act = AsyncMock(return_value={"ok": True})
+        try:
+            async for ev in backend.events():
+                await a._on_event(ev)
+                await asyncio.sleep(0)
+                if ev.kind == "tool_call" and not a.repeated_calls:
+                    a.tool_act.assert_not_awaited()
+                if ev.kind == "transcript_in" and ev.final:
+                    await asyncio.gather(*a.tasks, return_exceptions=True)
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert a.tool_act.await_count == int(ok) and a._answered["a"]["ok"] is ok
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "blocked"),
+    [
+        ("Do not type ", "a" * 500, True),
+        ("Don't" + " " * 500, "stop", False),
+        ("Type ", "a" * 500, False),
+        ("a" * 70_000, "Press Tab", True),
+        ("", "a" * 70_000, True),
+    ],
+)
+def test_gemini_caption_length_does_not_decide_what_to_run(first, last, blocked):
+    async def run():
+        b = GeminiLiveBackend(api_key="fixture")
+        b.session = StubGeminiSession(
+            [
+                {"serverContent": {"inputTranscription": {"text": first}}},
+                {"serverContent": {"inputTranscription": {"text": last, "finished": True}}},
+            ]
+        )
+        s, _ = local_session()
+        s.emit, s.stop = AsyncMock(), AsyncMock()
+        a = LiveAgent(s, b, None, None)
+        async for ev in b.events():
+            await a._on_event(ev)
+        assert a.restate is blocked
+        s.stop.assert_not_awaited()
+        assert all(len(c.kwargs["text"]) <= 400 for c in s.emit.await_args_list)
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words_first", [True, False])
+@pytest.mark.parametrize(
+    ("last", "expected"),
+    [
+        ({"text": "Tab", "endOffset": "1.500s"}, ["Press Tab"]),
+        ({"text": "Tab", "end_offset": "1.5s"}, ["Press Tab"]),
+        ({"text": "Tab", "endOffset": "1.500s", "finished": False}, []),
+        ({"text": "Tab", "endOffset": "1.490s"}, []),
+        ({"text": "Tab"}, []),
+        ({"text": "Tab", "finished": True}, ["Press Tab"]),
+    ],
+)
+def test_gemini_can_match_the_audio_boundary_in_either_order(words_first, last, expected):
+    async def run():
+        def words(**kw):
+            return {"serverContent": {"inputTranscription": kw}}
+
+        end = {"voice_activity": {"type": "ACTIVITY_END", "audio_offset": "1.500s"}}
+        b = GeminiLiveBackend(api_key="fixture")
+        b.session = StubGeminiSession(
+            [
+                {"voiceActivity": {"type": "ACTIVITY_START", "audioOffset": "1s"}},
+                words(text="Press ", endOffset="1.200s"),
+                words(text="old", endOffset="0.9s", finished=True),
+                {"serverContent": {"turnComplete": True}},
+                *([words(**last), end] if words_first else [end, words(**last)]),
+            ]
+        )
+        return [e.text async for e in b.events() if e.kind == "transcript_in" and e.final]
+
+    assert asyncio.run(run()) == expected
 
 
 @pytest.mark.parametrize(
@@ -3202,18 +3315,26 @@ def test_realtime_waits_for_the_matching_transcript_before_input(outcome, after)
     asyncio.run(asyncio.wait_for(run(), 3))
 
 
-@pytest.mark.parametrize("case", ["timeout", "speak", "status", "stop", "disabled", "first"])
-def test_realtime_never_reuses_a_delayed_action_for_a_different_request(monkeypatch, case):
+@pytest.mark.parametrize(
+    "provider,case",
+    [(OpenAIRealtimeBackend, "disabled")]
+    + [
+        (provider, case)
+        for provider in (OpenAIRealtimeBackend, GeminiLiveBackend)
+        for case in ("timeout", "speak", "status", "stop", "first", "unprompted", "window", "app")
+    ],
+)
+def test_realtime_never_reuses_a_delayed_action_for_a_different_request(monkeypatch, provider, case):
     from letitcook.live import agent
 
     async def run():
         s, _ = local_session()
         s.emit = AsyncMock()
-        backend = OpenAIRealtimeBackend(api_key="fixture", transcribe=None if case == "disabled" else "fixture")
+        backend = provider(api_key="fixture", **({"transcribe": None} if case == "disabled" else {}))
         backend.send_tool_result = AsyncMock()
         s.live = a = LiveAgent(s, backend, None, None)
         a.tool_act = AsyncMock(return_value={"ok": True})
-        if case == "timeout":
+        if case in ("timeout", "unprompted"):
             monkeypatch.setattr(agent, "TRANSCRIPT_WAIT_S", 0.001)
 
         async def speech():
@@ -3222,30 +3343,46 @@ def test_realtime_never_reuses_a_delayed_action_for_a_different_request(monkeypa
 
         words = LiveEvent("transcript_in", text="Press Tab", final=True)
         try:
-            await speech()
+            if case != "unprompted":
+                await speech()
             if case == "first":
                 await a._on_event(words)
             await a._on_event(LiveEvent("tool_call", call_id="pending", name="act"))
+            if case == "window":  # changed before the call's task even starts
+                s.ring.newest().meta["window_revision"] = 2
             await asyncio.sleep(0)
             if case in ("disabled", "first"):
                 a.tool_act.assert_awaited_once()
                 return
             a.tool_act.assert_not_awaited()
-            if case == "timeout":
+            if case in ("timeout", "unprompted"):
                 await asyncio.gather(*a.tasks)
                 assert not a._answered["pending"]["ok"]
+                errors = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "error"]
+                assert len(errors) == int(case == "timeout")
             if case in ("status", "stop"):
                 await a._on_event(LiveEvent("tool_call", call_id="control", name="task", args={"op": case}))
                 await a._tool_tasks["control"]
                 assert a._answered["control"]["ok"]
             if case == "speak":
                 await speech()
+            if case == "app":
+                s.state["frontmost_app"] = "Calendar"
             await a._on_event(words)
             await asyncio.gather(*a.tasks, return_exceptions=True)
             assert a.tool_act.await_count == int(case == "status")
             await a._on_event(LiveEvent("tool_call", call_id="pending", name="act"))
             await asyncio.gather(*a.tasks)
             assert a.tool_act.await_count == int(case == "status")
+            if case in ("timeout", "window", "app"):
+                await a._on_event(LiveEvent("tool_call", call_id="retry", name="act"))
+                await asyncio.gather(*a.tasks)
+                a.tool_act.assert_not_awaited()
+                await speech()
+                await a._on_event(words)
+                await a._on_event(LiveEvent("tool_call", call_id="fresh", name="act"))
+                await asyncio.gather(*a.tasks)
+                a.tool_act.assert_awaited_once()
         finally:
             await s.close()
 

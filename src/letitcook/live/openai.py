@@ -94,8 +94,6 @@ class OpenAIRealtimeBackend(LiveSocket):
         self._images: list[str] = []
         self._crops_since_full = 0
         self._seq = 0
-        self.frames_sent = 0
-        self.reconnects = 0
         self._interruptions = 0
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
@@ -156,7 +154,6 @@ class OpenAIRealtimeBackend(LiveSocket):
         self._images.append(item_id)
         self._crops_since_full = self._crops_since_full + 1 if crop else 0
         self.prefers_crops = self._crops_since_full + 1 < self.keep_images
-        self.frames_sent += 1
         return True
 
     async def send_text(self, text: str) -> None:

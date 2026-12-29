@@ -24,11 +24,10 @@ from websockets.exceptions import ConnectionClosed
 from ..redact import redact_provider_text
 from ._ws import LiveSocket, connect
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, require_key
-from .gemini import _conversation
+from .gemini import DEFAULT_BASE_URL, _conversation, _request
 
 DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_PROMPT = "Describe what is on screen and suggest the next step."
-DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_AUDIO_SAMPLE_RATE = 16_000
 MAX_VIDEO_FPS = 1.0
 RESUMPTION_HANDLE_TTL_S = 2 * 60 * 60  # 2 hours per Gemini Live API docs
@@ -128,24 +127,14 @@ def build_setup_message(
         gen_cfg["maxOutputTokens"] = max_tokens
     if cfg.media_resolution:
         gen_cfg["mediaResolution"] = cfg.media_resolution
-    if cfg.thinking_level:
-        gen_cfg["thinkingConfig"] = {"thinkingLevel": cfg.thinking_level}
-
-    setup = {"model": "models/" + model.removeprefix("models/"), "generationConfig": gen_cfg}
-    if system_instruction:
-        setup["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-    if tools:
-        # Deeper thinking on gemini-4-live (LOW/MEDIUM/HIGH) requires NON_BLOCKING declarations.
-        non_blocking = (cfg.thinking_level or "").strip().upper() in {"LOW", "MEDIUM", "HIGH"}
-        declarations = []
-        for tool in tools:
-            item = {"name": tool.name, "description": tool.description}
-            if tool.parameters:
-                item["parameters"] = tool.parameters
-            if non_blocking:
-                item["behavior"] = "NON_BLOCKING"
-            declarations.append(item)
-        setup["tools"] = [{"functionDeclarations": declarations}]
+    setup = _request(
+        system_instruction,
+        gen_cfg,
+        model="models/" + model.removeprefix("models/"),
+        functions=tools,
+        level=cfg.thinking_level,
+        non_blocking=(cfg.thinking_level or "").strip().upper() in {"LOW", "MEDIUM", "HIGH"},
+    )
     if cfg.output_audio_transcription:
         setup["outputAudioTranscription"] = {}
     if cfg.input_audio_transcription:

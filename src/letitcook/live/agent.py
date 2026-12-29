@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import math
 import re
 import time
@@ -35,7 +34,7 @@ from ..capture.gate import change_box, encode_jpeg
 from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, command_line, parse_line
 from ..decide.base import Question
 from ..decide.structured import screen_answer
-from ..instant import needs_restatement
+from ..instant import TargetChanged, needs_restatement
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -152,7 +151,6 @@ class LiveMetrics:
     tool_calls: int = 0
     usage: Usage = field(default_factory=Usage)
     decisions: int = 0
-    decision_tokens: int = 0
     interrupts: int = 0
     errors: deque[str] = field(default_factory=lambda: deque(maxlen=5))
 
@@ -286,7 +284,8 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self._turn_tools: set[asyncio.Task] = set()
         self._turn = 0  # Capture at arrival, before a call can wait for a screen or a lock.
-        self.restate = False
+        self._transcribes = bool(getattr(backend, "transcribe", None))
+        self.restate = self._transcribes  # no action before the first request
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
@@ -321,6 +320,13 @@ class LiveAgent:
         for tool in self._turn_tools:
             if tool is not keep and not tool.cancelling():
                 tool.cancel()
+
+    def _speech_start(self):
+        self._interrupt()
+        if self._transcribes:
+            self._words_due = asyncio.Event()
+            self.restate = False  # a tool still needs the complete request
+        self.user_text = ""
 
     def _pause_screen(self):
         self.refs.clear()
@@ -584,7 +590,8 @@ class LiveAgent:
                     return  # Keep any completed receipt for reconnect, without restarting speech.
                 reply = INTERRUPTED
             turn = None if control else self._turn
-            t = asyncio.create_task(self._reply(ev, reply) if reply is not None else self._tool(ev, turn))
+            target = s.instant_target() if self._words_due and not control and reply is None else None
+            t = asyncio.create_task(self._reply(ev, reply) if reply is not None else self._tool(ev, turn, target))
             self.tasks.add(t)
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
@@ -610,13 +617,17 @@ class LiveAgent:
                 elif cid_str and cid_str not in self._answered:
                     self._remember(cid_str, {"ok": False, "error": "cancelled"})
         elif ev.kind == "transcript_in":
-            text = (ev.text if ev.final else self.user_text + ev.text)[-400:]
+            # A transcript may be the first (or only) evidence of speech.
+            if not ev.final and self._transcribes and not self._words_due:
+                self._speech_start()
+            text = (ev.text if ev.final else self.user_text + ev.text[-400:])[-400:]
             self.user_text = "" if ev.final else text
             words = clean_transcript(ev.text) if ev.final else ""
             if ev.final:
                 self.user_speaking = False
-                if words or self._words_due:
-                    self.restate = not words or needs_restatement(words)
+                if words or self._transcribes:
+                    expired = self._words_due is not None and self.restate
+                    self.restate = expired or not words or needs_restatement(words)
                 if self._words_due:
                     self._words_due.set()
                     self._words_due = None
@@ -657,13 +668,8 @@ class LiveAgent:
             self.user_speaking = ev.active
             if ev.active:
                 # The Mac flushes on speech start, before a provider confirms cancellation.
-                self._interrupt()
-                # Realtime may finish a tool call before transcribing "stop".
-                if getattr(self.backend, "transcribe", None):
-                    self._words_due = asyncio.Event()
-                    self.restate = False  # pending speech still requires a clear final
+                self._speech_start()
                 self.last_action = None  # a late transcript alone cannot clear the previous input
-                self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
@@ -692,7 +698,7 @@ class LiveAgent:
             self.metrics.errors.append(ev.text[:200])
 
     # ------------------------------------------------------------------- tools
-    async def _tool(self, ev: LiveEvent, turn=None) -> None:
+    async def _tool(self, ev: LiveEvent, turn=None, target=None) -> None:
         if turn is not None:
             if turn != self._turn or self.restate:
                 return await self._reply(ev, INTERRUPTED)
@@ -701,11 +707,19 @@ class LiveAgent:
         self.last_tool_t = t0
         self._activity.set()
         try:
-            if turn is not None and self._words_due:
+            if target is not None:
                 try:
-                    async with asyncio.timeout(TRANSCRIPT_WAIT_S):
-                        await self._words_due.wait()
-                except TimeoutError:
+                    if self._words_due:
+                        async with asyncio.timeout(TRANSCRIPT_WAIT_S):
+                            await self._words_due.wait()
+                    self.s.check_target(target)
+                except (TimeoutError, TargetChanged) as exc:
+                    if not self.restate and turn == self._turn:
+                        self.restate = True
+                        self._interrupt(asyncio.current_task())
+                        await self.s.emit(
+                            "error", code="audio", message=str(exc) or "Speech incomplete. Please repeat."
+                        )
                     return await self._reply(ev, INTERRUPTED)
                 if turn != self._turn or self.restate or self.share_after == math.inf:
                     return await self._reply(ev, INTERRUPTED)
@@ -1014,7 +1028,7 @@ class LiveAgent:
             "crops_sent": m.crops_sent,
             "audio_s": round(m.audio_s, 1),
             "tool_calls": m.tool_calls,
-            "usage": json.loads(json.dumps(m.usage.__dict__)),
+            "usage": vars(m.usage).copy(),
             "cost_usd": round(m.usage.cost(self.backend.model), 5),
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
