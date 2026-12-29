@@ -1369,6 +1369,7 @@ public final class ClientSession {
     }
 
     private func beginDriveRequest(recording: Bool) {
+        work.async { [executor] in executor.clearTextTarget() }
         guard privateDrive else { return }
         generationLock.withLock { driveFocus.cancel() }
         guard brainVerified, !stopped, framesHeld == nil, let target = executor.capturedApp,
@@ -1563,7 +1564,10 @@ public final class ClientSession {
             events.selectionAnswer(s.text)
         case let s as SayEvent: say(s.text)
         case let t as TaskUpdated:
-            if t.state == "stopped" || t.state == "done" { submittedSearch = nil }
+            if t.state == "stopped" || t.state == "done" {
+                submittedSearch = nil
+                work.async { [executor] in executor.clearTextTarget() }
+            }
             if t.runState == "done", let m = overlay?.model, m.state != .error, m.labelText == m.state.word {
                 m.set(state: .done)
             }

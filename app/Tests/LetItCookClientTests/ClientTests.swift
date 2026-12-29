@@ -592,10 +592,13 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let hit = ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m)
         #expect(hit.ok && hit.via == "hid-events")
         #expect(poster.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
-        // Typing has no point: no window check, only that the target is in front.
+        // The click preceded capture binding and had no identifiable document.
         ex.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         ex.targetAlive = { _ in true }
         ex.frontmostPID = { 42 }
+        #expect(ex.execute(.press(keys: ["a"]), mapping: m).error == "input_focus_changed")
+        #expect(poster.log.count == 3)
+        // A new independent key can use the verified foreground field.
         #expect(ex.execute(.press(keys: ["a"]), mapping: m).ok)
 
         // Another app's window on top of the target's: the visible part

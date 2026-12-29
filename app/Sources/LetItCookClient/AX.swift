@@ -170,7 +170,8 @@ public struct AXNode: CustomStringConvertible, Equatable {
 
     /// Frame in Quartz global points (top-left origin).
     public var frame: CGRect? {
-        Self.rect(attr(kAXPositionAttribute), attr(kAXSizeAttribute))
+        guard let data = read([kAXPositionAttribute, kAXSizeAttribute]) else { return nil }
+        return Self.rect(data[kAXPositionAttribute], data[kAXSizeAttribute])
     }
 
     static func rect(_ p: CFTypeRef?, _ s: CFTypeRef?) -> CGRect? {

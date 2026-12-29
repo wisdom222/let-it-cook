@@ -46,6 +46,22 @@ struct InputFocus: Equatable {
         if editOnly { return kind == .text && approved == nil }
         return kind == .password ? self == approved : approved == nil
     }
+
+    /// A click may fall on a passive label inside a field.
+    func contains(_ hit: AXNode?, parent: (AXNode) -> AXNode?) -> Bool {
+        var item = hit
+        for _ in 0..<4 {
+            guard let node = item, node != window else { return false }
+            if node == field { return true }
+            item = parent(node)
+        }
+        return false
+    }
+
+    static func passiveParent(_ child: AXNode, _ data: AXNode.Attributes) -> AXNode? {
+        guard let kind = AXNode.readableKind(data), ["AXStaticText", "AXImage", "AXGroup"].contains(kind.role) else { return nil }
+        return try? child.link(data[kAXParentAttribute])
+    }
 }
 
 /// What happened when one command ran.
@@ -147,6 +163,62 @@ public final class Executor {
     public private(set) var postedCount = 0
     /// Only the next command can use a verified background Cmd+A.
     private(set) var selectedAll: SelectedAll?
+    private enum TextTarget {
+        case click(CGPoint, AppWindow?)
+        case focus(InputFocus)
+    }
+    private var textTarget: TextTarget?
+    var inputWindow: (CGPoint, pid_t?) -> AppWindow? = { point, pid in
+        AppWindow.visible(pid: pid).first { $0.pid != getpid() && $0.frame.contains(point) }
+    }
+    var inputBounds: (AXNode) -> CGRect? = { $0.frame }
+    var inputHit: (InputFocus, CGPoint) -> Bool = { focus, point in
+        let app = AXNode.application(pid: focus.field.pid)
+        return app.limitShortcutWait() && focus.contains(app.element(at: point)) { child in
+            guard child.limitShortcutWait(), let data = child.read(AXNode.roleKeys + [kAXParentAttribute]) else { return nil }
+            return InputFocus.passiveParent(child, data)
+        }
+    }
+
+    func clearTextTarget() {
+        textTarget = nil
+        selectedAll = nil
+    }
+
+    private func rememberClick(_ command: Command, at point: CGPoint?, pid: pid_t?) {
+        guard let point, held.isEmpty else { return }
+        switch command {
+        case .click(_, _, .left, _), .double:
+            textTarget = .click(point, inputWindow(point, pid))
+        default: break
+        }
+    }
+
+    private static func edits(_ key: String, flags: UInt64) -> Bool {
+        key == "v" || key == "delete" || key == "forwarddelete" || key == "space" || key.count == 1 && flags & shortcutFlags == 0
+    }
+
+    /// A missed click can leave a perfectly valid field (such as the address bar) focused.
+    /// Allow a short focus transition. Never repeat the click.
+    private func afterClick(_ point: CGPoint, in window: AppWindow?, pid: pid_t) -> InputFocus? {
+        guard let window, window.pid == pid else { return nil }
+        let start = clock.now()
+        // Skip elapsed slots instead of stacking a delay on top of each AX call.
+        for ms in [0, 6, 19, 32, 45, 58, 71, 84] {
+            guard !interrupted else { return nil }
+            let wait = Double(ms) - clock.ms(since: start)
+            if ms > 0, wait <= 0 { continue }
+            if wait > 0 { axTypeSleep(useconds_t(wait * 1_000)) }
+            guard !interrupted, clock.ms(since: start) < 100 else { return nil }
+            if let focus = inputFocus(pid), inputBounds(focus.field)?.contains(point) == true {
+                guard !interrupted, inputHit(focus, point), inputWindow(point, mode == .background ? pid : nil) == window,
+                      inputFocus(pid) == focus, clock.ms(since: start) < 100 else { return nil }
+                return focus
+            }
+        }
+        return nil
+    }
+
     /// Drive mode with a target app refuses clicks that would land on another
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
@@ -282,7 +354,14 @@ public final class Executor {
             guard let keyPID else { return nil }
             pid = keyPID
         }
-        guard let focus = inputFocus(pid), focus.matches(approvedPassword, editOnly: editOnly) else { return nil }
+        let candidate: InputFocus?
+        switch textTarget {
+        case .click(let point, let window): candidate = afterClick(point, in: window, pid: pid)
+        case .focus(let expected): candidate = inputFocus(pid) == expected ? expected : nil
+        case nil: candidate = inputFocus(pid)
+        }
+        textTarget = nil
+        guard let focus = candidate, focus.matches(approvedPassword, editOnly: editOnly) else { return nil }
         // A system password panel can take input without becoming frontmost.
         if case .system = target, poster is CGEventPoster, SecureFieldMask.liveAX.secureInput() { return nil }
         return focus
@@ -305,6 +384,8 @@ public final class Executor {
         if self.poster is RecordingPoster {
             let token = AXNode.application(pid: .max)
             inputFocus = { _ in InputFocus(field: token, window: token, kind: .text) }
+            inputWindow = { _, _ in nil }
+            inputHit = { _, _ in false }
         } else { inputFocus = InputFocus.read }
         self.clock = clock
     }
@@ -367,6 +448,16 @@ public final class Executor {
         defer { injected.end() }
         let selection = selectedAll
         selectedAll = nil
+        if textTarget != nil {
+            switch cmd {
+            case .type where input == nil, .wait, .inspect, .say, .note: break
+            case .hold(let key) where Keys.isModifier(key) || Self.edits(key, flags: held.flags): break
+            case .press(let keys):
+                let flags = held.flags | Keys.flags(for: keys)
+                if !Self.isSelectAll(keys, held: held) && !keys.contains(where: { Self.edits($0, flags: flags) }) { textTarget = nil }
+            default: textTarget = nil
+            }
+        }
         if let findWindow {
             guard cmd == .press(keys: ["cmd", "f"]), !browserOnly, held.isEmpty,
                   mode == .drive || mode == .background, targetApp == nil, boundTarget == nil else { return .staleTarget }
@@ -491,6 +582,7 @@ public final class Executor {
                 if let failure = checkShortcut(keyPID, browserOnly) { return failure }
             }
             let keysTo = driveKeys  // Private keys bypass system panels. Releases follow the same route.
+            rememberClick(cmd, at: cursor, pid: nil)
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard, beforePress: beforePress, input: input)
@@ -534,15 +626,15 @@ public final class Executor {
                 }
                 // A prompt or a previous chunk can have moved focus within the same app.
                 let key = e.key ?? ""
-                if e.kind == .unicode || e.kind == .keyDown && (key == "return" || key == "space" || key == "v"
-                    || input != nil && !Keys.isModifier(key)
-                    || key == "delete" || key == "forwarddelete"
-                    || (key.count == 1 && e.flags & Self.shortcutFlags == 0)) {
+                let selecting = key == "a" && textTarget != nil && e.flags & Self.shortcutFlags != 0
+                if e.kind == .unicode || e.kind == .keyDown && (key == "return" || Self.edits(key, flags: e.flags)
+                    || selecting || input != nil && !Keys.isModifier(key)) {
                     guard let focus = checkedFocus(keysTo ?? target),
                           e.kind != .unicode || focus.kind != .ordinary, insertion == nil || insertion == focus else {
                         throw RefusedInput(message: sentInput ? "action_unverified" : "input_focus_changed")
                     }
                     if e.kind == .unicode { insertion = focus }
+                    if selecting { textTarget = .focus(focus) }
                     sentInput = true
                 }
                 // The AX read may outlast a foreground change.
@@ -663,6 +755,7 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
+        rememberClick(cmd, at: cursor, pid: pid)
         let t = clock.now(), before = postedCount
         do {
             let guardLaunch: (() -> Bool)? = launch == nil ? nil : { [unowned self] in self.targetPID(at: nil) == pid }
@@ -692,8 +785,11 @@ public final class Executor {
 
     private func axFocus(_ node: AXNode, app: AXNode, planned: [OSEvent] = [], cursor: CGPoint?) -> ExecOutcome? {
         guard node.isSettable(kAXFocusedAttribute) else { return nil }
-        return axAction(node.set(kAXFocusedAttribute, kCFBooleanTrue) && app.matchesFocus(node) == true,
-                        via: "ax-focus", planned: planned, cursor: cursor)
+        let out = axAction(node.set(kAXFocusedAttribute, kCFBooleanTrue), via: "ax-focus", planned: planned, cursor: cursor)
+        guard out.ok else { return out }
+        guard let focus = inputFocus(app.pid), focus.field == node else { return .interrupted }
+        textTarget = .focus(focus)
+        return out
     }
 
     /// Press a button-like element, or focus a text element.
@@ -1072,7 +1168,7 @@ public final class Executor {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
-        selectedAll = nil
+        clearTextTarget()
         if mode == .guide && !cmd.isGuideSafe { return .refused(Self.guideRefusal) }
         guard let pid = appPID else { return .refused("no_target_app") }
         guard expected.pid == pid, node.pid == pid, CredentialWindows.readable(pid) else { return .refused("off_target_element") }
@@ -1211,7 +1307,7 @@ public final class Executor {
     /// (for `computer.input.nack.released`).
     @discardableResult
     public func releaseAll() -> [String] {
-        selectedAll = nil
+        clearTextTarget()
         heldWindow = nil
         let names = held.names
         guard !names.isEmpty else { return [] }

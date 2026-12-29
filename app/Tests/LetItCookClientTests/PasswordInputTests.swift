@@ -102,7 +102,142 @@ struct PasswordInputTests {
         backend.frontmostPID = { 999_991 }
         backend.pointPID = 999_991
         backend.preferAX = false
+        backend.inputHit = { _, _ in true }
         return (backend, log)
+    }
+
+    let screen = Mapping(shotW: 800, shotH: 600, display: DisplayGeometry(id: 1, x: -500, y: 20, widthPt: 400, heightPt: 300, scale: 2))
+    let click = Command.click(x: 200, y: 280, button: .left, count: 1)
+
+    @Test(arguments: [InputMode.drive, .background])
+    func missedClickCannotTypeInTheOldField(_ mode: InputMode) {
+        let (backend, log) = fixture(mode)
+        backend.inputWindow = { _, _ in self.document }
+        backend.inputFocus = { _ in .text(field) }
+        backend.inputBounds = { _ in CGRect(x: -490, y: 30, width: 380, height: 30) }
+        backend.axTypeSleep = { _ in }
+        #expect(backend.execute(click, mapping: screen).ok)
+        let posted = log.log.count
+        let out = backend.execute(.type(text: "draft"), mapping: nil)
+        #expect(!out.ok && out.error == "input_focus_changed")
+        #expect(log.log.count == posted && backend.held.isEmpty)
+    }
+
+    let document = AppWindow(id: 77, pid: 999_991, frame: CGRect(x: -500, y: 20, width: 400, height: 300))
+    let box = CGRect(x: -415, y: 148, width: 72, height: 20)
+
+    @Test(arguments: [InputMode.drive, .background])
+    func firstKeyStaysWithTheClickedDocument(_ mode: InputMode) {
+        for state in ["ready", "delayed", "missing", "adjacent", "covered", "window", "app", "moved", "gone", "lost", "stopped", "password"] {
+            let (backend, log) = fixture(mode)
+            var window: AppWindow? = document
+            var waits = 0, reads = 0
+            backend.inputWindow = { point, owner in
+                #expect(self.box.contains(point) && owner == (mode == .background ? self.field.pid : nil))
+                return window
+            }
+            backend.axTypeSleep = { _ in waits += 1 }
+            backend.inputHit = { _, _ in state != "covered" }
+            backend.interruption = { state == "stopped" && waits == 1 ? .moved : nil }
+            backend.inputBounds = { node in
+                if state == "missing" { return nil }
+                return node == field ? self.box : self.box.offsetBy(dx: 0, dy: 21)
+            }
+            backend.inputFocus = { _ in
+                reads += 1
+                if state == "lost" && reads > 1 { return .text(other) }
+                if state == "password" { return .password(field) }
+                if state == "adjacent" || state == "stopped" || state == "delayed" && waits < 2 { return .text(other) }
+                return .text(field)
+            }
+            #expect(backend.execute(click, mapping: screen).ok)
+            #expect(backend.execute(.wait(ms: 0), mapping: nil).ok)
+            switch state {
+            case "window": window = AppWindow(id: 78, pid: field.pid, frame: document.frame)
+            case "app": window = AppWindow(id: 77, pid: other.pid, frame: document.frame)
+            case "moved": window = AppWindow(id: 77, pid: field.pid, frame: document.frame.offsetBy(dx: 1, dy: 0))
+            case "gone": window = nil
+            default: break
+            }
+            let ok = state == "ready" || state == "delayed"
+            let out = backend.execute(.type(text: "草稿"), mapping: nil)
+            #expect(out.ok == ok)
+            #expect(log.log.filter { $0.0.kind == .mouseDown }.count == 1)
+            #expect(log.log.compactMap { $0.0.text } == (ok ? ["草稿"] : []))
+            #expect(backend.held.isEmpty && waits <= 7)
+            if ok { #expect(waits == (state == "ready" ? 0 : 2)) }
+        }
+    }
+
+    @Test func theClickedControlCanOwnTheTextUnderThePointer() {
+        let window = AXNode.application(pid: 999_993), child = AXNode.application(pid: 999_994)
+        let target = InputFocus.text(field, window: window)
+        #expect(target.contains(field) { _ in nil })
+        #expect(target.contains(child) { _ in field })
+        #expect(!target.contains(other) { _ in window })
+        #expect(!target.contains(nil) { _ in field })
+        var reads = 0
+        #expect(!target.contains(child) { node in reads += 1; return node })
+        #expect(reads <= 4)
+        var data: AXNode.Attributes = [kAXParentAttribute: field.element]
+        for role in ["AXStaticText", "AXImage", "AXGroup", "AXLink", "AXButton", "AXTextField", "AXUnknown"] {
+            data[kAXRoleAttribute] = role as NSString
+            let passive = ["AXStaticText", "AXImage", "AXGroup"].contains(role)
+            #expect((InputFocus.passiveParent(field, data) == field) == passive)
+        }
+        data[kAXRoleAttribute] = "AXGroup" as NSString
+        #expect(InputFocus.passiveParent(other, data) == nil)
+        data["AXProtectedContent"] = kCFBooleanTrue
+        #expect(InputFocus.passiveParent(field, data) == nil)
+    }
+
+    @Test(arguments: [InputMode.drive, .background])
+    func aSelectionKeepsTheClickedControlUntilTheEdit(_ mode: InputMode) {
+        let (backend, log) = fixture(mode)
+        backend.inputWindow = { _, _ in self.document }
+        backend.inputBounds = { _ in self.box }
+        backend.inputFocus = { _ in .text(field) }
+        #expect(backend.execute(.double(x: 200, y: 280), mapping: screen).ok)
+        #expect(backend.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+        backend.inputFocus = { _ in .text(other) }
+        #expect(backend.execute(.type(text: "draft"), mapping: nil).error == "input_focus_changed")
+        #expect(log.log.allSatisfy { $0.0.kind != .unicode } && backend.held.isEmpty)
+        #expect(backend.execute(.type(text: "new"), mapping: nil).ok)
+    }
+
+    @Test(arguments: [InputMode.drive, .background])
+    func pasteAndEditsCannotUseANeighbouringField(_ mode: InputMode) {
+        for keys in [["cmd", "v"], ["rightcmd", "v"], ["cmd", "shift", "v"], ["delete"], ["forwarddelete"], ["shift", "x"]] {
+            let (backend, log) = fixture(mode)
+            backend.inputWindow = { _, _ in self.document }
+            backend.inputBounds = { _ in self.box.offsetBy(dx: 0, dy: 21) }
+            backend.inputFocus = { _ in .text(field) }
+            backend.axTypeSleep = { _ in }
+            #expect(backend.execute(click, mapping: screen).ok)
+            backend.editOnly = keys[0].hasSuffix("delete")
+            let result = backend.execute(.press(keys: keys), mapping: nil)
+            #expect(result.error == "input_focus_changed" && backend.held.isEmpty)
+            #expect(log.log.allSatisfy { $0.0.key.map(Keys.isModifier) ?? true })
+        }
+    }
+
+    @Test(arguments: [InputMode.drive, .background])
+    func stoppingOrNavigatingDiscardsTheClick(_ mode: InputMode) {
+        for reset in ["stop", "tab", "request", "done", "other-click"] {
+            let (backend, log) = fixture(mode)
+            backend.inputWindow = { _, _ in self.document }
+            backend.inputFocus = { _ in .text(field) }
+            backend.inputBounds = { _ in Issue.record("old click was reused"); return nil }
+            #expect(backend.execute(click, mapping: screen).ok)
+            switch reset {
+            case "stop": backend.releaseAll()
+            case "request": backend.clearTextTarget()
+            case "done": _ = backend.execute(.done(text: "done"), mapping: nil)
+            case "tab": _ = backend.execute(.press(keys: ["tab"]), mapping: nil)
+            default: _ = backend.execute(.click(x: 100, y: 80, button: .right, count: 1), mapping: screen)
+            }
+            #expect(backend.execute(.type(text: "fresh"), mapping: nil).ok && log.log.last?.0.text == "fresh")
+        }
     }
 
     @Test(arguments: [InputMode.drive, .background])
