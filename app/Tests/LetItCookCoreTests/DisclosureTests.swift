@@ -47,7 +47,7 @@ import Testing
         let stream = Disclosure.Sharing(services, brain: nil, live: "openai-realtime:test", cloudReply: false)
         #expect(stream.screen.contains("Google") && !stream.voice.contains("Google"))
         #expect(stream.voice.contains("the OpenAI server at voice.example"))
-        #expect(!stream.summary.contains("unused"))
+        #expect(!stream.summary().contains("unused"))
     }
 
     @Test func onlyTheRemoteHostIsShown() {
@@ -61,27 +61,25 @@ import Testing
         #expect(Disclosure.localServer(baseURL: "invalid private url")?.contains("private") == false)
     }
 
-    @Test func firstRunTextNamesTheProvider() {
-        #expect(Disclosure.firstRun(recipients: ["OpenAI"])
-            == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
-        #expect(Disclosure.firstRun(recipients: ["OpenRouter", "Google", "OpenAI"])
-            == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenRouter, Google and OpenAI, while it is running.")
-        #expect(Disclosure.firstRun(recipients: []).contains("on this Mac only"))
+    @Test func firstRunTextNamesTheProviderAndScope() {
+        let report = Disclosure.Sharing(provider: "OpenAI", openAIKey: true)
+        #expect(report.summary() == "Your whole display and app text go to OpenAI. Microphone audio goes to OpenAI.")
+        #expect(report.summary(capture: .app, targetApp: "Safari")
+            == "Only the windows and text of Safari go to OpenAI. Microphone audio goes to OpenAI.")
+        #expect(!report.summary(targetApp: "Safari").contains("Safari"))
+        #expect(report.summary(capture: .app).contains("one app you choose"))
+        #expect(Disclosure.Sharing(provider: "Demo").summary()
+            == "Your whole display and app text stay on this Mac. Audio stays on this Mac.")
     }
 
     @Test func voiceThatStaysOnTheMacIsNotListedAsSent() {
-        #expect(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true)
-            == "Let it Cook sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac.")
-        // Live is refused while voice stays local, so its company is not a recipient.
-        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true, voiceLocal: true)
-            == ["Anthropic", "OpenAI"])
-        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true)
-            == ["Anthropic", "Google", "OpenAI"])
-        #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true)
-            == "Sending your screen and app text to OpenAI; your voice stays on this Mac")
-        #expect(Disclosure.indicator(capture: .app, targetApp: "Safari", recipients: ["OpenAI"], active: false, voiceLocal: true)
-            == "Private: Safari only, shared with OpenAI when you ask; your voice stays on this Mac")
-        #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true).contains("voice and"))
+        let local = Disclosure.Sharing(provider: "Anthropic", liveProvider: "gemini-live:x", openAIKey: true, voiceLocal: true)
+        #expect(local.recipients == ["Anthropic", "OpenAI"] && local.voice.isEmpty)
+        #expect(local.summary().hasSuffix("Audio stays on this Mac."))
+        #expect(!local.summary().contains("Microphone audio goes"))
+        let live = Disclosure.Sharing(provider: "Anthropic", liveProvider: "gemini-live:x", openAIKey: true)
+        #expect(live.screen == ["Anthropic", "Google", "OpenAI"])
+        #expect(live.voice == ["Google", "OpenAI"])
     }
 
     @Test func localVoiceWorksWithConsentAndNamedCompanies() {
@@ -102,37 +100,22 @@ import Testing
         #expect(consent.covers(local))
         let cloud = Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:x", openAIKey: false)
         #expect(!consent.covers(cloud) && consent.unaccepted(cloud) == ["Google"])
-        // The setup-level first run passes it through.
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
-                                    openAIKey: false, voiceLocal: true)
-            == "Let it Cook sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac.")
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true, openAIKey: false)
-            .contains("to Anthropic and Google"))
     }
 
     @Test func localVoiceAndMemoryBothShow() {
-        let both = Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true, memoryOn: true)
-        #expect(both == "Let it Cook sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
-        #expect(!both.contains("your voice and"))
-        // The setup-level overload passes both through.
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
-                                    openAIKey: false, voiceLocal: true, memoryOn: true)
-            == "Let it Cook sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
+        let report = Disclosure.Sharing(provider: "Anthropic", liveProvider: "gemini-live:x", voiceLocal: true)
+        #expect(report.summary(memory: Disclosure.memorySent)
+            == "Your whole display and app text go to Anthropic. Audio stays on this Mac. " + Disclosure.memorySent)
     }
 
     @Test func firstRunMentionsMemoryOnlyWhenOn() {
-        let off = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: false)
-        let on = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: true)
-        #expect(off == Disclosure.firstRun(recipients: ["OpenAI"]))  // unchanged when off
-        #expect(!off.contains("Memory"))
-        #expect(on == off + " " + Disclosure.memorySent)
+        let report = Disclosure.Sharing(provider: "OpenAI")
+        let on = report.summary(memory: Disclosure.memorySent)
+        #expect(!report.summary().contains("Memory"))
+        #expect(on == report.summary() + " " + Disclosure.memorySent)
         #expect(on.contains("recent tasks and stated preferences") && on.contains("~/.letitcook"))
-        // A model on this Mac: memory stays there too.
-        let local = Disclosure.firstRun(recipients: [], memoryOn: true)
-        #expect(local.hasSuffix(Disclosure.memoryLocal))
-        #expect(local.contains("stay on this Mac"))
+        let local = Disclosure.Sharing(provider: "Demo").summary(memory: Disclosure.memoryLocal)
+        #expect(local.hasSuffix(Disclosure.memoryLocal) && local.contains("stay on this Mac"))
     }
 
     @Test func recipientsAreEveryCompanyThatGetsData() {
@@ -151,16 +134,12 @@ import Testing
     /// The Live model's company is named only while Live is on: the Demo model
     /// with Live off must not say the screen goes to Google.
     @Test func firstRunNamesTheLiveModelOnlyWhileLiveIsOn() {
-        let demoLiveOff = Disclosure.firstRun(provider: "Demo", model: "demo", liveProvider: "gemini-live:gemini-4-live",
-                                              liveOn: false, openAIKey: false)
-        #expect(!demoLiveOff.contains("Google") && demoLiveOff.contains("on this Mac only"))
-        #expect(Disclosure.firstRun(provider: "Demo", model: "demo", liveProvider: "gemini-live:gemini-4-live",
-                                    liveOn: true, openAIKey: false).contains("to Google,"))
-        #expect(Disclosure.firstRun(provider: "OpenAI", model: "gpt-6-luna", liveProvider: "gemini-live:gemini-4-live",
-                                    liveOn: false, openAIKey: true)
-            == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:gemini-4-live",
-                                    liveOn: true, openAIKey: false).contains("to Anthropic and Google,"))
+        let demo = Disclosure.Sharing(provider: "Demo")
+        #expect(!demo.summary().contains("Google") && demo.summary().contains("stay on this Mac"))
+        let live = Disclosure.Sharing(provider: "Demo", liveProvider: "gemini-live:gemini-4-live")
+        #expect(live.screen == ["Google"] && live.voice == ["Google"])
+        #expect(Disclosure.Sharing(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live")
+            .summary().contains("to Anthropic and Google."))
     }
 
     /// The ChatGPT plan sends screenshots to OpenAI through the Codex CLI, with
@@ -168,9 +147,8 @@ import Testing
     @Test func chatGPTPlanNamesOpenAIWithoutAKey() {
         #expect(Disclosure.company(vendor: "chatgpt") == "OpenAI" && Disclosure.company(vendor: "codex") == "OpenAI")
         #expect(Disclosure.recipients(provider: ChatGPTPlan.providerName, liveProvider: nil, openAIKey: false) == ["OpenAI"])
-        let text = Disclosure.firstRun(provider: ChatGPTPlan.providerName, model: nil, liveProvider: "gemini-live:gemini-4-live",
-                                       liveOn: false, openAIKey: false)
-        #expect(text == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
+        let text = Disclosure.Sharing(provider: ChatGPTPlan.providerName).summary()
+        #expect(text.hasPrefix("Your whole display and app text go to OpenAI."))
         #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil,
                                         recipients: Disclosure.recipients(provider: ChatGPTPlan.providerName, liveProvider: nil,
                                                                           openAIKey: false)) == "Screen → OpenAI")
@@ -227,7 +205,7 @@ import Testing
         consent.accept(anthropic)
         #expect(consent.covers(openAI))  // back to OpenAI: no new disclosure
         #expect(consent.covers(anthropic))
-        #expect(consent.stored == ["Anthropic", "OpenAI"])
+        #expect(consent.accepted == ["Anthropic", "OpenAI"])
     }
 
     /// Accepted "on this Mac only" with the Demo model, then switched to
@@ -251,8 +229,8 @@ import Testing
         let remote = Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
                                            localBaseURL: "https://gpu-box.example.net/v1")
         #expect(remote == ["the Ollama server at gpu-box.example.net"])
-        #expect(Disclosure.firstRun(recipients: remote).contains("to the Ollama server at gpu-box.example.net,"))
-        #expect(!Disclosure.firstRun(recipients: remote).contains("this Mac"))
+        let report = Disclosure.Sharing(provider: "Local", localBaseURL: "https://gpu-box.example.net/v1")
+        #expect(report.summary().hasPrefix("Your whole display and app text go to the Ollama server at gpu-box.example.net."))
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
                                       localBaseURL: "http://192.168.1.20:11434/v1") == ["the Ollama server at 192.168.1.20"])
         #expect(!Disclosure.isLoopback(host: "127.example.com") && Disclosure.isLoopback(host: "127.0.0.2"))
@@ -270,15 +248,39 @@ import Testing
         #expect(Disclosure.ollamaBaseURL(env: [:], configText: nil) == nil)
     }
 
-    /// Stored as the accepted set; an install that accepted the old plain
-    /// flag counts as accepted for the current recipients (Live off).
     @Test func consentLoadsTheSetOrMigratesTheOldFlag() {
-        #expect(Disclosure.Consent.load(stored: ["OpenAI"], legacyAccepted: true, legacyRecipients: { ["X"] }).stored == ["OpenAI"])
-        let migrated = Disclosure.Consent.load(stored: nil, legacyAccepted: true, legacyRecipients: { ["OpenAI"] })
-        #expect(migrated.covers(["OpenAI"]))
-        #expect(!migrated.covers(["OpenAI", "Google"]))  // Live on still asks
+        for old in [Disclosure.Consent.load(stored: ["OpenAI"], legacyAccepted: true, legacyRecipients: { ["X"] }),
+                    Disclosure.Consent.load(stored: nil, legacyAccepted: true, legacyRecipients: { ["OpenAI"] })] {
+            #expect(old.accepted == ["OpenAI"])
+            #expect(old.covers(["OpenAI"], capture: .app))
+            #expect(!old.covers(["OpenAI"]) && !old.covers([]))
+            #expect(!old.covers(["OpenAI", "Google"], capture: .app))
+            #expect(!old.covers([], capture: .app, voice: ["OpenAI"]))
+        }
         #expect(Disclosure.Consent.load(stored: nil, legacyAccepted: false, legacyRecipients: { ["OpenAI"] }).accepted == nil)
-        #expect(Disclosure.Consent.load(stored: [], legacyAccepted: false, legacyRecipients: { [] }).covers([]))
+        #expect(Disclosure.Consent.load(stored: [], legacyAccepted: false, legacyRecipients: { [] }).covers([], capture: .app))
+    }
+
+    @Test func consentSurvivesRelaunchWithoutMixingScopesOrRoles() throws {
+        var consent = Disclosure.Consent()
+        consent.accept([], capture: .app)
+        #expect(consent.covers([], capture: .app) && !consent.covers([]))
+        consent.accept([], voice: ["DeepSeek"], replies: ["OpenAI"])
+        #expect(consent.covers([]) && !consent.covers(["DeepSeek"], capture: .app))
+        consent.accept(["Google"])
+        consent.accept(["OpenAI"], capture: .app)
+        let data = try #require(consent.stored)
+        let saved = Disclosure.Consent.load(grants: data, stored: ["X"], legacyAccepted: true, legacyRecipients: { ["Y"] })
+        #expect(saved == consent)
+        #expect(saved.covers(["Google"], voice: ["DeepSeek"], replies: ["OpenAI"]))
+        #expect(saved.covers(["Google", "OpenAI"], capture: .app))
+        #expect(!saved.covers(["OpenAI"]) && !saved.covers(["DeepSeek"]))
+        #expect(!saved.covers([], voice: ["Google"]) && !saved.covers([], replies: ["DeepSeek"]))
+        let broken = Disclosure.Consent.load(grants: Data([1]), stored: ["X"], legacyAccepted: true, legacyRecipients: { ["Y"] })
+        #expect(!broken.covers([], capture: .app))
+        let invalid = try PropertyListEncoder().encode(["windows": [], "display": ["X"], "audio": [], "speech": []])
+        let partial = Disclosure.Consent.load(grants: invalid, stored: nil, legacyAccepted: false, legacyRecipients: { [] })
+        #expect(!partial.covers(["X"]))
     }
 
     /// A router passes the request to another company: name both.
@@ -291,8 +293,8 @@ import Testing
         #expect(Disclosure.plannerName(provider: "OpenRouter", model: "someone-new/model") == "OpenRouter")
         #expect(Disclosure.plannerName(provider: "OpenAI", model: "gpt-6-luna") == "OpenAI")
         #expect(Disclosure.plannerName(provider: "Local", model: "qwen/qwen2.5vl") == nil)  // stays on the Mac
-        #expect(Disclosure.firstRun(recipients: ["OpenRouter (Google model)", "OpenAI"])
-            == "Let it Cook sends your screen, your voice and the text of the app you are using to OpenRouter (Google model) and OpenAI, while it is running.")
+        let report = Disclosure.Sharing(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite", openAIKey: true)
+        #expect(report.summary().contains("to OpenRouter (Google model) and OpenAI."))
     }
 
     /// Idle: frames stay with the brain on this Mac until you ask.
@@ -301,20 +303,15 @@ import Testing
             == "Shared with OpenAI when you ask")
         #expect(Disclosure.menuBarTitle(capture: .app, targetApp: "Safari", recipients: ["OpenAI", "Google"], active: false)
             == "Shared with OpenAI and Google when you ask")
-        #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false)
-            .hasPrefix("Shared with OpenAI when you ask"))
-        #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false).contains("Sending"))
+        #expect(!Disclosure.Sharing(provider: "OpenAI").summary().contains("Sending"))
         #expect(Disclosure.menuBarTitle(capture: .app, targetApp: nil, recipients: ["OpenAI"]) == "Private: no app picked")
         #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: []) == "Stays on this Mac")
     }
 
     @Test func indicatorSaysWhatAndToWhom() {
-        #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"])
-            == "Sending your screen, voice and app text to OpenAI")
-        #expect(Disclosure.indicator(capture: .app, targetApp: "Safari", recipients: ["OpenAI", "Google"])
-            == "Private: sending only Safari to OpenAI and Google")
-        #expect(Disclosure.indicator(capture: .app, targetApp: nil, recipients: ["OpenAI"]).contains("pick an app"))
-        #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: []) == "Your screen, voice and app text stay on this Mac")
+        let report = Disclosure.Sharing(provider: "OpenAI", liveProvider: "gemini-live:x", cloudReply: true)
+        #expect(report.summary(capture: .app, targetApp: "Safari")
+            == "Only the windows and text of Safari go to OpenAI and Google. Microphone audio goes to Google. OpenAI receives spoken replies as text.")
         #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: ["OpenAI", "Google"]) == "Screen → OpenAI, Google")
         #expect(Disclosure.menuBarTitle(capture: .app, targetApp: "Safari", recipients: ["OpenAI"]) == "Safari → OpenAI")
     }

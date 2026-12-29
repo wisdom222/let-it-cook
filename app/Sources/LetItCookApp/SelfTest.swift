@@ -10,7 +10,7 @@ import SwiftUI
 /// It walks the onboarding to the model page, picks the Demo model the way
 /// the "Use the Demo model" button does, then shows the disclosure page and
 /// asks for the dry run before accepting it: the gate must hold (no brain, no
-/// session, so no frame). It then accepts the way "I understand" does, and the
+/// session, so no frame). It then accepts the selected sharing scope, and the
 /// waiting first-run dry run starts: the app starts its own brain (the bundled
 /// one in a DMG build) on a free loopback port and waits for the scripted plan
 /// to finish. Settings live in a
@@ -68,7 +68,7 @@ enum SelfTest {
                 let held = !state.disclosureAccepted && state.session == nil && !state.brain.running
                     && state.brain.lastCommand == nil && state.needsDisclosure && disclosureRequests > 0
                 result["disclosure_gate_held"] = held
-                // "I understand" (ShareConsent) calls acceptDisclosure(); the
+                // ShareConsent calls acceptDisclosure(); the
                 // waiting dry run then connects. Onboarding, dry-run page.
                 started = Date()
                 state.acceptDisclosure()

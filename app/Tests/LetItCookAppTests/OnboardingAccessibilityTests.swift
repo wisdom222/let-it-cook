@@ -79,8 +79,8 @@ func spoken(_ step: OnboardingStep, _ state: AppState, controlAllowed: Bool = tr
 let expectedLabels: [OnboardingStep: [String]] = [
     .agent: ["Step 1 of 3: Agent", "Pick your agent", "Signed in on this Mac", "Use ChatGPT", "Check again",
              "Configure manually", "Just looking? Use the Demo model", "Skip", "Continue"],
-    .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Let it Cook sends your screen",
-             "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
+    .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Your whole display and app text",
+             "Share: Whole display", "Share: Private mode: one app", "Back", "Allow Whole Display"],
     .permissions: ["Step 2 of 3: Permissions", "Choose what Let it Cook can access", "\(AXPermission.settings.name): ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
@@ -129,8 +129,32 @@ let expectedLabels: [OnboardingStep: [String]] = [
 @MainActor
 @Test func theDisclosureShownIsTheDisclosureTextWordForWord() async {
     let state = onboardingState()
-    let entries = await spoken(.share, state)
-    #expect(entries.contains { $0.label == state.disclosureText })
+    for (scope, action) in [(CaptureMode.screen, "Allow Whole Display"), (.app, "Allow One App")] {
+        state.captureMode = scope
+        state.privateApp = "Preview"
+        let entries = await spoken(.share, state)
+        #expect(entries.contains { $0.label == state.disclosureText })
+        #expect(entries.contains { $0.control && $0.label == action })
+        #expect(state.disclosureText.contains("Preview") == (scope == .app))
+    }
+}
+
+@MainActor @Test func newSpeechRecipientsHaveARouteBackToSharing() async {
+    let state = onboardingState()
+    state.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+    state.consent = Disclosure.Consent()
+    state.acceptDisclosure()
+    state.voiceEngine = .openai
+    #expect(!state.disclosureAccepted)
+    for step in [OnboardingStep.voice, .practice] {
+        let controls = await spoken(step, state).filter(\.control)
+        #expect(controls.contains { $0.label == "Review Sharing" })
+        #expect(!controls.contains { ["Skip", "Done"].contains($0.label) })
+    }
+    #expect(state.disclosureAction == "Allow Reply Text")
+    state.acceptDisclosure()
+    #expect(state.disclosureAccepted)
+    #expect(await spoken(.voice, state).contains { $0.control && $0.label == "Continue" })
 }
 
 @MainActor

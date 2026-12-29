@@ -36,6 +36,133 @@ import Testing
     #expect(preview.copy(to: board, injected: nil) && board.writes == [preview.text])
 }
 
+@MainActor @Test func privateConsentDoesNotAuthorizeTheDisplay() {
+    let state = onboardingState(mic: MicrophoneTests.Input())
+    var launches = 0, reviews = 0
+    state.ensureBrain = { _, _ in launches += 1 }
+    state.showDisclosure = { reviews += 1 }
+    state.consent = Disclosure.Consent()
+    state.captureMode = .app
+    state.privateApp = "Preview"
+    state.acceptDisclosure()
+    #expect(state.disclosureAccepted && state.disclosureText.contains("Preview"))
+    state.captureMode = .screen
+    #expect(!state.disclosureAccepted && state.disclosureText.contains("whole display"))
+    #expect(state.disclosureNewLine == "Review access to the whole display.")
+    state.connect()
+    #expect(launches == 0 && reviews == 1 && state.needsDisclosure)
+    #expect(state.session == nil && !state.listening)
+    state.acceptDisclosure()
+    #expect(launches == 1 && reviews == 1 && state.disclosureAccepted)
+    state.captureMode = .app
+    state.provider = "Gemini"
+    #expect(!state.disclosureAccepted)
+    state.acceptDisclosure()
+    #expect(state.disclosureAccepted)
+    state.captureMode = .screen
+    #expect(!state.disclosureAccepted)
+    state.provider = "OpenAI"
+    #expect(state.disclosureAccepted)
+}
+
+@MainActor @Test func privateScopeSurvivesRelaunchAndNeverStartsAnEmptyTarget() throws {
+    let suite = "let-it-cook.scopes." + UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set("OpenAI", forKey: "provider")
+    store.set(["OpenAI"], forKey: "disclosureRecipients")
+    store.set("app", forKey: "captureMode")
+    let state = AppState(store: store)
+    state.keyIsSaved = { _ in false }
+    #expect(!state.disclosureAccepted)
+    state.privateApp = "Preview"
+    #expect(state.disclosureAccepted)
+    #expect(store.data(forKey: "disclosureGrants") != nil && store.object(forKey: "disclosureRecipients") == nil)
+    state.captureMode = .screen
+    #expect(!state.disclosureAccepted)
+    state.acceptDisclosure()
+    let next = AppState(store: store)
+    next.keyIsSaved = { _ in false }
+    #expect(next.disclosureAccepted && next.consent == state.consent)
+    next.captureMode = .app
+    #expect(next.disclosureAccepted)
+    next.privateApp = ""
+    #expect(!next.disclosureAccepted)
+}
+
+@MainActor @Test func changedScopeInvalidatesAPendingLaunch() {
+    let state = onboardingState()
+    state.captureMode = .app
+    state.privateApp = "Preview"
+    state.consent = Disclosure.Consent()
+    state.acceptDisclosure()
+    var completion: ((BrainProcess.Outcome) -> Void)?
+    state.ensureBrain = { _, done in completion = done }
+    var prompts = 0
+    state.showDisclosure = { prompts += 1 }
+    state.connect()
+    #expect(completion != nil && state.status == .connecting)
+    state.captureMode = .screen
+    completion?(.failed("stale launch"))
+    #expect(prompts == 1 && state.status == .off && state.needsDisclosure && state.session == nil)
+}
+
+@MainActor @Test func liveAndSpeechChangesCheckWhatTheRecipientCanReceive() {
+    let mic = MicrophoneTests.Input()
+    let state = onboardingState(mic: mic)
+    state.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+    state.consent = Disclosure.Consent()
+    state.acceptDisclosure()
+    state.liveProvider = "gemini-live:test"
+    state.consent.accept(["Google"], capture: .app, voice: ["Google"])
+    var cfg = SessionConfig()
+    cfg.captureEnabled = false
+    cfg.inputTap = false
+    let s = ClientSession(config: cfg)
+    defer { s.close() }
+    state.session = s
+    state.wire(s)
+    s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: [
+        "session": "s", "services": ["planner": ["vendor": "openai"]]
+    ]))
+    s.stateTimer?.invalidate()
+    var prompts = 0
+    state.showDisclosure = { prompts += 1 }
+    state.ensureBrain = { _, _ in Issue.record("unapproved launch") }
+    state.setLive(true)
+    #expect(prompts == 1 && state.wantsLive && !state.live && mic.onChunk == nil)
+    #expect(state.disclosureText.contains("Google") && s.connection.sentFrames == 0)
+    state.setLive(false)
+    state.voiceEngine = .openai
+    #expect(prompts == 2 && state.needsDisclosure && !state.disclosureAccepted)
+    #expect(s.speaker == nil && s.stopped && state.session == nil)
+    #expect(state.disclosureText.contains("spoken replies as text"))
+}
+
+@MainActor @Test func aSpeechRecipientCannotReceiveImagesWithoutReview() {
+    let state = onboardingState()
+    state.consent = Disclosure.Consent()
+    state.consent.accept(["OpenAI"], voice: ["Google"])
+    var config = SessionConfig()
+    config.captureEnabled = false
+    config.inputTap = false
+    let s = ClientSession(config: config)
+    defer { s.close() }
+    state.session = s
+    state.wire(s)
+    state.pendingText = ["draft"]
+    var prompts = 0
+    state.showDisclosure = { prompts += 1 }
+    s.opened()
+    s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: [
+        "session": "s", "services": ["planner": ["vendor": "gemini"]]
+    ]))
+    #expect(prompts == 1 && state.needsDisclosure && state.status == .off)
+    #expect(state.disclosureAction == "Allow Whole Display" && state.disclosureText.contains("Google"))
+    #expect(s.stopped && s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
+    #expect(state.pendingText.isEmpty && state.draft == "draft")
+}
+
 @MainActor @Test func reviewActualServicesBeforeStartingTheSession() {
     let state = onboardingState()
     var config = SessionConfig()
@@ -61,13 +188,14 @@ import Testing
     #expect(s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
     #expect(s.stopped && s.stateTimer == nil && state.session == nil)
     #expect(state.pendingText.isEmpty && state.draft == "a private draft")
-    state.consent.accept(state.shownRecipients)
+    state.ensureBrain = { _, _ in }
+    state.acceptDisclosure()
     let next = ClientSession(config: config)
     defer { next.close() }
     state.session = next
     state.wire(next)
     s.handle(hello)
-    #expect(state.session === next && state.status == .off)
+    #expect(state.session === next && state.status == .connecting && !next.brainVerified)
     next.handle(hello)
     #expect(state.status == .connected && next.brainVerified && prompts == 1)
     #expect(!state.sendingText.contains("OpenAI"))
@@ -111,7 +239,7 @@ import Testing
     state.speechModel = "sensevoice:small"
     state.brainURL = "wss://brain.example/v1/session"
     #expect(!state.disclosureAccepted)
-    state.consent.accept(state.shownRecipients)
+    state.acceptDisclosure()
     var config = SessionConfig()
     config.brainURL = BrainLaunch.sessionURL(state.brainURL)!
     config.captureEnabled = false

@@ -63,25 +63,10 @@ public enum Disclosure {
         return "\(company) (\(routed) model)"
     }
 
-    /// Who receives data while Let it Cook runs: the planner's company (with the
-    /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: name the Ollama server if remote and disclose cloud relays.
-    /// `voiceLocal`: the connected brain reported that speech-to-text runs on
-    /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
-    /// goes to the Live model's company and it is not named. OpenAI stays
-    /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
-        var out: [String] = []
-        func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model, localBaseURL: localBaseURL))
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
-            add(company(vendor: String(vendor)))
-        }
-        if openAIKey { add("OpenAI") }
-        return out
+        Sharing(provider: provider, model: model, liveProvider: liveProvider, openAIKey: openAIKey,
+                localBaseURL: localBaseURL, voiceLocal: voiceLocal).recipients
     }
 
     /// Match the service's loopback rule, including IPv4-mapped IPv6.
@@ -115,6 +100,20 @@ public enum Disclosure {
         public let screen, voice, replies: [String]
         public var recipients: [String] { unique(screen + voice + replies) }
 
+        /// Before the service identifies the actual routes, show the configured ones.
+        /// A remote connection itself receives both frames and microphone data.
+        public init(provider: String, model: String? = nil, liveProvider: String? = nil, openAIKey: Bool = false,
+                    localBaseURL: String? = nil, voiceLocal: Bool = false, brain: String? = nil,
+                    unverified: Bool = false, cloudReply: Bool = false) {
+            let planner = plannerName(provider: provider, model: model, localBaseURL: localBaseURL)
+            let stream = voiceLocal ? nil : liveProvider?.split(separator: ":").first.flatMap { company(vendor: String($0)) }
+            let openAI = openAIKey ? "OpenAI" : nil
+            let unknown = unverified ? "services this older connection cannot identify" : nil
+            screen = unique([planner, stream, openAI, brain, unknown].compactMap { $0 })
+            voice = unique([brain, stream, voiceLocal ? nil : openAI, unknown].compactMap { $0 })
+            replies = cloudReply ? ["OpenAI"] : []
+        }
+
         public init(_ services: [String: ServiceDestination], brain: String?, live: String?, cloudReply: Bool) {
             let company = live.flatMap { $0.split(separator: ":").first }.flatMap { Disclosure.company(vendor: String($0)) }
             let liveName = company.map { services[$0 == "Google" ? "live_gemini" : "live_openai"]?.name ?? $0 }
@@ -124,10 +123,13 @@ public enum Disclosure {
             replies = cloudReply ? ["OpenAI"] : []
         }
 
-        public var summary: String {
-            let image = screen.isEmpty ? "Screen and app text stay on this Mac." : "Screen and app text go to \(list(screen))."
+        public func summary(capture: CaptureMode = .screen, targetApp: String? = nil, memory: String? = nil) -> String {
+            let subject = capture == .screen ? "Your whole display and app text"
+                : "Only the windows and text of \(targetApp ?? "one app you choose")"
+            let image = screen.isEmpty ? "\(subject) stay on this Mac." : "\(subject) go to \(list(screen))."
             let mic = voice.isEmpty ? "Audio stays on this Mac." : "Microphone audio goes to \(list(voice))."
-            return image + " " + mic + (replies.isEmpty ? "" : "OpenAI receives spoken replies as text.")
+            let speech = replies.isEmpty ? nil : "OpenAI receives spoken replies as text."
+            return [image, mic, speech, memory].compactMap { $0 }.joined(separator: " ")
         }
     }
 
@@ -176,22 +178,6 @@ public enum Disclosure {
         }
     }
 
-    /// The first-run screen, shown once before any frame is sent. With
-    /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
-    /// With memory on it also says what memory sends.
-    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
-        guard !recipients.isEmpty else {
-            let base = "Let it Cook reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-            return memoryOn ? base + " " + memoryLocal : base
-        }
-        let base = voiceLocal
-            ? "Let it Cook sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Let it Cook sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-        return memoryOn ? base + " " + memorySent : base
-    }
-
-    static let voiceStays = "; your voice stays on this Mac"
-
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
@@ -212,55 +198,54 @@ public enum Disclosure {
     /// Memory with a model on this Mac: nothing leaves it.
     public static let memoryLocal = "Memory is on. Your recent requests and preferences stay on this Mac with a local model."
 
-    /// The first-run screen for the current setup. The Live model's company
-    /// is named only while Live is on: with Live off nothing goes to it, so
-    /// the Demo model with Live off and no OpenAI key stays on this Mac.
-    /// Turning Live on later asks again with it named (`Consent`).
-    public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
-        firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
-                 voiceLocal: voiceLocal, memoryOn: memoryOn)
-    }
+    /// An empty grant allows local processing. A missing grant still needs review.
+    /// A display grant includes one app. Microphone and reply grants never include images.
+    public struct Consent: Equatable, Sendable, Codable {
+        private var windows, display: Set<String>?
+        private var audio = Set<String>(), speech = Set<String>()
 
-    /// What the user agreed to: the set of companies named in the disclosure
-    /// they accepted (nil before the first acceptance). Turning Live on or
-    /// switching the model can add a company; nothing goes to it until the
-    /// user accepts a disclosure that names it.
-    public struct Consent: Equatable, Sendable {
-        public private(set) var accepted: Set<String>?
+        public init(accepted: Set<String>? = nil) {
+            windows = accepted
+            display = accepted
+            audio = accepted ?? []
+            speech = audio
+        }
 
-        public init(accepted: Set<String>? = nil) { self.accepted = accepted }
+        public var accepted: Set<String>? { windows.map { $0.union(audio).union(speech) } }
 
-        /// Companies in `recipients` not accepted yet (all of them before the
-        /// first acceptance), in the order given.
         public func unaccepted(_ recipients: [String]) -> [String] {
-            recipients.filter { !(accepted ?? []).contains($0) }
+            let known = accepted ?? []
+            return recipients.filter { !known.contains($0) }
         }
 
-        /// True when the disclosure was accepted once and covers everyone in
-        /// `recipients`. An empty list (everything stays on this Mac) still
-        /// needs the first acceptance.
-        public func covers(_ recipients: [String]) -> Bool {
-            accepted != nil && unaccepted(recipients).isEmpty
+        public func covers(_ screen: [String], capture: CaptureMode = .screen,
+                           voice: [String] = [], replies: [String] = []) -> Bool {
+            let images = capture == .screen ? display : windows
+            return images?.isSuperset(of: screen) == true && audio.isSuperset(of: voice) && speech.isSuperset(of: replies)
         }
 
-        /// "I understand": the accepted set grows to include `recipients`.
-        public mutating func accept(_ recipients: [String]) {
-            accepted = (accepted ?? []).union(recipients)
+        public mutating func accept(_ screen: [String], capture: CaptureMode = .screen,
+                                    voice: [String] = [], replies: [String] = []) {
+            windows = (windows ?? []).union(screen)
+            if capture == .screen { display = (display ?? []).union(screen) }
+            audio.formUnion(voice)
+            speech.formUnion(replies)
         }
 
-        /// The stored form (sorted names), nil before the first acceptance.
-        public var stored: [String]? { accepted.map { $0.sorted() } }
-
-        /// From UserDefaults. `legacyAccepted` is the old plain flag: an
-        /// install that accepted before the set existed agreed to what that
-        /// screen named, `legacyRecipients`.
-        public static func load(stored: [String]?, legacyAccepted: Bool, legacyRecipients: () -> [String]) -> Consent {
-            if let stored { return Consent(accepted: Set(stored)) }
-            return legacyAccepted ? Consent(accepted: Set(legacyRecipients())) : Consent()
+        /// Older lists identify recipients but cannot establish display, microphone or reply scope.
+        public static func load(grants: Data? = nil, stored: [String]?, legacyAccepted: Bool,
+                                legacyRecipients: () -> [String]) -> Consent {
+            if let grants {
+                guard let saved = try? PropertyListDecoder().decode(Self.self, from: grants),
+                      let windows = saved.windows, windows.isSuperset(of: saved.display ?? []) else { return Consent() }
+                return saved
+            }
+            var consent = Consent()
+            if let old = stored ?? (legacyAccepted ? legacyRecipients() : nil) { consent.windows = Set(old) }
+            return consent
         }
+
+        public var stored: Data? { try? PropertyListEncoder().encode(self) }
     }
 
     /// The extra line when the disclosure is shown again: who is new.
@@ -281,28 +266,6 @@ public enum Disclosure {
         if recipients.isEmpty { return "Stays on this Mac" }
         guard active else { return "Shared with \(list(recipients)) when you ask" }
         return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
-    }
-
-    /// The indicator sentence (tooltip, popover, Settings): what is sent, and
-    /// to whom; while idle, that it is shared only when you ask.
-    public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
-                                 voiceLocal: Bool = false) -> String {
-        let stays = voiceLocal ? voiceStays : ""
-        switch capture {
-        case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
-            if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
-            }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
-        case .app:
-            guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
-            if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
-        }
     }
 }
 

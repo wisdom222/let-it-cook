@@ -113,7 +113,13 @@ struct OnboardingView: View {
         withAnimation(pageAnimation) { flow = f }
     }
 
+    var reviewSharing: Bool { flow.step > .share && !facts.consentCovered }
+
     func primary() {
+        if reviewSharing {
+            move { $0 = .resume(saved: $0.step.key, facts); return true }
+            return
+        }
         if flow.step == .agent, !brainDraft.apply(state) { return }
         if flow.step == .share { state.acceptDisclosure() }
         move { $0.next(facts) }
@@ -128,8 +134,9 @@ struct OnboardingView: View {
     }
 
     var primaryTitle: String {
+        if reviewSharing { return "Review Sharing" }
         switch flow.step {
-        case .share: return "I understand"
+        case .share: return state.disclosureAction
         case .practice: return "Done"
         default: return "Continue"
         }
@@ -137,13 +144,14 @@ struct OnboardingView: View {
 
     var primaryEnabled: Bool {
         switch flow.step {
-        case .share: return !(state.captureMode == .app && state.sharedApp == nil)
-        case .practice: return flow.canFinish(facts)
+        case .share: return state.hasCaptureTarget
+        case .practice: return reviewSharing || flow.canFinish(facts)
         default: return true
         }
     }
 
     var primaryHint: String {
+        if reviewSharing { return "Review who receives data with the new settings" }
         switch flow.step {
         case .share: return "Agrees to what is sent and to whom, then goes on. Nothing is sent before this."
         case .practice: return "Finishes setup. You can change all of this in Settings."
@@ -266,7 +274,7 @@ struct OnboardingView: View {
             if let note = footerNote {
                 Text(note).font(.system(.callout, weight: .medium)).foregroundStyle(OB.ink2)
             }
-            if flow.canSkip {
+            if flow.canSkip && !reviewSharing {
                 Button("Skip") { move { $0.skip(facts) } }
                     .buttonStyle(OBTextButton())
                     .obControl("Skip", hint: skipHint)
@@ -287,7 +295,6 @@ struct OnboardingView: View {
     var footerNote: String? {
         switch flow.step {
         case .permissions: return "\(grantedCount) of 3 allowed"
-        case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil
         }
     }
@@ -323,7 +330,6 @@ struct OnboardingView: View {
 
     @ViewBuilder var shareStep: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // The disclosure itself, word for word (Disclosure.firstRun).
             Text(state.disclosureText)
                 .font(.system(.title3, weight: .medium)).foregroundStyle(OB.ink)
                 .fixedSize(horizontal: false, vertical: true)
@@ -342,12 +348,11 @@ struct OnboardingView: View {
             }
             HStack(spacing: 12) {
                 Text("Share").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Share", options: [(CaptureMode.screen, "Whole screen"), (CaptureMode.app, "Private mode: one app")],
+                OBSegments(label: "Share", options: [(CaptureMode.screen, "Whole display"), (CaptureMode.app, "Private mode: one app")],
                            selection: $state.captureMode)
             }
             if state.captureMode == .app {
                 privateAppRow
-                Text(state.sendingText).font(.callout).foregroundStyle(OB.ink2)
             } else {
                 Text(Disclosure.privateModeHint + " Turn it on here or later in Settings > Privacy.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
@@ -594,7 +599,7 @@ struct OnboardingView: View {
             OB.sky(scheme)
             switch flow.step {
             case .agent, .voice: EmptyView()
-            case .share: ShareArt(recipients: state.shownRecipients, privateApp: state.captureMode == .app ? (state.sharedApp ?? "One app") : nil)
+            case .share: ShareArt(recipients: state.shownSharing.screen, privateApp: state.captureMode == .app ? (state.sharedApp ?? "One app") : nil)
             case .permissions: PermissionsArt(granted: grants)
             case .practice: PracticeStage(phase: guide)
             }

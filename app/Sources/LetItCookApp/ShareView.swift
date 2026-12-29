@@ -30,18 +30,17 @@ struct ShareConsent: View {
                     .accessibilityLabel("App to share in Private mode")
                 }
                 .padding(.bottom, 6)
-                Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             } else {
                 Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             }
             HStack(spacing: 10) {
-                Button("I understand") {
+                Button(state.disclosureAction) {
                     state.acceptDisclosure()
                     accepted()
                 }
                 .buttonStyle(PrimaryButton())
-                .disabled(state.captureMode == .app && state.sharedApp == nil)
-                Button(state.captureMode == .screen ? "Use Private mode instead" : "Share the whole screen") {
+                .disabled(!state.hasCaptureTarget)
+                Button(state.captureMode == .screen ? "Use Private Mode" : "Choose Whole Display") {
                     state.captureMode = state.captureMode == .screen ? .app : .screen
                 }
                 .buttonStyle(LinkButton())

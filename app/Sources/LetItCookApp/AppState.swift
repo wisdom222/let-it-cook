@@ -400,21 +400,29 @@ final class AppState: ObservableObject {
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
-    /// The companies the user accepted in the disclosure (what Let it Cook
-    /// sends, and to whom). Stored as a set, so turning Live on or switching
-    /// the model to a company not in it asks again before any frame or audio
-    /// goes there.
     @Published var consent: Disclosure.Consent {
-        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
+        didSet { defaults.set(consent.stored, forKey: "disclosureGrants") }
     }
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
     @Published var wantsLive = false
-    /// Who receives data right now (with the Live model while Live is on or asked for).
-    var shownRecipients: [String] { recipients(includeLive: live || wantsLive) }
-    /// Accepted, and the acceptance covers everyone who would receive data now.
-    /// No frame is sent before this (connect() waits for it).
-    var disclosureAccepted: Bool { consent.covers(shownRecipients) }
+    var shownSharing: Disclosure.Sharing { sharing(includeLive: live || wantsLive) }
+    var shownRecipients: [String] { shownSharing.recipients }
+    var hasCaptureTarget: Bool { captureMode == .screen || sharedApp != nil }
+    var disclosureAccepted: Bool { covers(shownSharing) }
+    var disclosureAction: String {
+        let report = shownSharing
+        if hasCaptureTarget && consent.covers(report.screen, capture: captureMode), !covers(report) {
+            let mic = !consent.covers([], capture: captureMode, voice: report.voice)
+            let text = !consent.covers([], capture: captureMode, replies: report.replies)
+            return mic ? (text ? "Allow Audio and Replies" : "Allow Microphone Audio") : "Allow Reply Text"
+        }
+        return captureMode == .app ? "Allow One App" : "Allow Whole Display"
+    }
+
+    private func covers(_ report: Disclosure.Sharing) -> Bool {
+        hasCaptureTarget && consent.covers(report.screen, capture: captureMode, voice: report.voice, replies: report.replies)
+    }
     /// Set when something wanted to connect before the disclosure was accepted.
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
@@ -467,10 +475,18 @@ final class AppState: ObservableObject {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
-    /// The running session keeps its engine; swap it for the new settings.
+    private var cloudReply: Bool { liveVoice && voiceEngine == .openai && keyIsSaved("OPENAI_API_KEY") }
+
+    private var replyKey: () -> String? {
+        guard cloudReply && disclosureAccepted else { return { nil } }
+        return { KeychainStore.read(account: "OPENAI_API_KEY") }
+    }
+
     func speechChanged() {
+        guard session != nil || status == .connecting else { return }
+        if cloudReply && !disclosureAccepted { captureChanged(true); return }
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(quietSessions ? nil : speechSettings, key: replyKey)
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -697,15 +713,14 @@ final class AppState: ObservableObject {
         suggestRoutines = d.bool(forKey: "suggestRoutines")
         tasks = history.load()
         if !suggestRoutines { TaskBook.forgetPlans(&tasks) }
-        // Before the set existed a plain flag was stored. An old `true`
-        // counts as accepted for the current recipients (Live off): turning
-        // Live on, or a new company, asks again.
-        consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
+        consent = Disclosure.Consent.load(grants: d.data(forKey: "disclosureGrants"),
+                                          stored: d.stringArray(forKey: "disclosureRecipients"),
                                           legacyAccepted: d.bool(forKey: "disclosureAccepted") &&
                                               !(provider == "Local" && Disclosure.cloudTag(model)),
                                           legacyRecipients: { self.recipients(includeLive: false) })
-        if d.object(forKey: "disclosureAccepted") != nil {
-            d.set(consent.stored, forKey: "disclosureRecipients")
+        if d.object(forKey: "disclosureAccepted") != nil || d.object(forKey: "disclosureRecipients") != nil {
+            d.set(consent.stored, forKey: "disclosureGrants")
+            d.removeObject(forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
@@ -753,24 +768,19 @@ final class AppState: ObservableObject {
         Disclosure.remoteBrain(session?.config.brainURL ?? BrainLaunch.sessionURL(brainURL))
     }
 
-    func sharing(includeLive: Bool) -> Disclosure.Sharing? {
-        guard let services = voiceSession?.services else { return nil }
+    func sharing(includeLive: Bool) -> Disclosure.Sharing {
         let stream = includeLive && voiceSession?.voice_local != true ? LiveProviders.forApp(liveProvider) : nil
-        let reply = liveVoice && voiceEngine == .openai && keyIsSaved("OPENAI_API_KEY")
-        return Disclosure.Sharing(services, brain: remoteBrain, live: stream, cloudReply: reply)
+        if let services = voiceSession?.services {
+            return Disclosure.Sharing(services, brain: remoteBrain, live: stream, cloudReply: cloudReply)
+        }
+        return Disclosure.Sharing(provider: provider, model: model, liveProvider: stream,
+                                  openAIKey: keyIsSaved("OPENAI_API_KEY"),
+                                  localBaseURL: provider == "Local" ? localBaseURL : nil,
+                                  voiceLocal: voiceStaysLocal || voiceKeptLocal, brain: remoteBrain,
+                                  unverified: voiceSession != nil, cloudReply: cloudReply)
     }
 
-    func recipients(includeLive: Bool) -> [String] {
-        if let actual = sharing(includeLive: includeLive) { return actual.recipients }
-        var names = Disclosure.recipients(provider: provider, model: model,
-                                         liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                                         openAIKey: keyIsSaved("OPENAI_API_KEY"),
-                                         localBaseURL: provider == "Local" ? localBaseURL : nil,
-                                         voiceLocal: voiceStaysLocal)
-        if let remoteBrain { names.append(remoteBrain) }
-        if voiceSession != nil { names.append("services this older connection cannot identify") }
-        return names
-    }
+    func recipients(includeLive: Bool) -> [String] { sharing(includeLive: includeLive).recipients }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
     var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
@@ -795,11 +805,8 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        if let report = sharing(includeLive: live || wantsLive) {
-            guard companion.memoryEnabled else { return report.summary }
-            return report.summary + " " + (notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent)
-        }
-        return Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        let memory = companion.memoryEnabled ? (notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent) : nil
+        return shownSharing.summary(capture: captureMode, targetApp: sharedApp, memory: memory)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -811,12 +818,7 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        if let report = sharing(includeLive: live) {
-            let scope = captureMode == .app ? "Private • \(sharedApp ?? "Pick an app"). " : ""
-            return scope + report.summary
-        }
-        return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                    active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+        sharing(includeLive: live).summary(capture: captureMode, targetApp: sharedApp)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Let it Cook.
@@ -833,13 +835,15 @@ final class AppState: ObservableObject {
         guard changed else { return }
         withdrawPending()
         discardMemoryCard()
-        if session != nil { connect() }
+        if session != nil || status == .connecting { connect() }
     }
 
     func acceptDisclosure() {
+        guard hasCaptureTarget else { return }
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive
-        consent.accept(shownRecipients)
+        let report = shownSharing
+        consent.accept(report.screen, capture: captureMode, voice: report.voice, replies: report.replies)
         needsDisclosure = false
         wantsLive = false
         if liveWanted {
@@ -849,24 +853,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Shown under the disclosure when it comes back: the companies added
-    /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
-        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
+        guard hasCaptureTarget && consent.accepted != nil else { return nil }
+        let report = shownSharing
+        if let line = Disclosure.newRecipientsLine(consent.unaccepted(report.recipients)) { return line }
+        guard !covers(report) else { return nil }
+        return captureMode == .screen && !consent.covers(report.screen)
+            ? "Review access to the whole display." : "Review what each service will receive."
     }
 
     var menuBarTitle: String {
         if let remoteBrain { return "Connected to \(remoteBrain)" }
-        if let report = sharing(includeLive: live) {
-            if listening && !report.voice.isEmpty { return "Voice → " + Disclosure.list(report.voice) }
-            if report.screen.isEmpty && !report.recipients.isEmpty {
-                return "Voice services • " + Disclosure.list(report.recipients)
-            }
-            return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: report.screen,
-                                           active: menuBarActivity.isActive)
+        let report = sharing(includeLive: live)
+        if listening && !report.voice.isEmpty { return "Voice → " + Disclosure.list(report.voice) }
+        if report.screen.isEmpty && !report.recipients.isEmpty {
+            return "Voice services • " + Disclosure.list(report.recipients)
         }
-        return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: report.screen,
+                                       active: menuBarActivity.isActive)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -1088,7 +1092,7 @@ final class AppState: ObservableObject {
             cfg.localRetry = { [language = voiceLanguage] in await MacSpeech.recognize($0, language: language) }
         }
         // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        cfg.speechKey = replyKey
         if quietSessions {
             cfg.captureEnabled = false
             cfg.blankFrames = true
@@ -1096,7 +1100,6 @@ final class AppState: ObservableObject {
             cfg.flyToTargets = false
             cfg.speakLive = false
             cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
-            cfg.speechKey = { nil }
         }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
@@ -1358,7 +1361,7 @@ final class AppState: ObservableObject {
         }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
-        guard consent.covers(recipients(includeLive: true)) else {
+        guard covers(sharing(includeLive: true)) else {
             wantsLive = true
             needsDisclosure = true
             showDisclosure()
