@@ -669,11 +669,23 @@ async def _run_async(args, cfg: Config) -> int:
 
 
 async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
+    from .capture.displays import cursor_position, desktop_active, pick_display
+    from .safety.sharing import approve_screen
+
+    try:
+        reviewed = pick_display(cfg.display)
+    except (RuntimeError, ValueError) as exc:
+        print(f"capture unavailable: {exc}")
+        return 2
+    decider_spec = cfg.decider if _vendor_has_key(cfg, cfg.decider) else "local"
+    if not await approve_screen(args, cfg, reviewed, decider_spec):
+        print("Sharing not approved. No screenshot or audio was captured.")
+        return 2
+
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
     from .capture.capturer import Capturer
-    from .capture.displays import cursor_position, desktop_active
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
@@ -693,10 +705,8 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
         out(f"note: {note}")
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
+    if decider_spec != cfg.decider:
+        out("checker key missing, using the offline checker")
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event(
@@ -705,7 +715,7 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
         live=live,
         provider=provider.name,
         decider=decider_spec,
-        config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}},
+        config=cfg.public_dict(),
     )
 
     killswitch = KillSwitch()
@@ -747,6 +757,9 @@ async def _run_session(args, cfg: Config, cleanup: AsyncExitStack) -> int:
         out(f"capture unavailable: {exc}")
         return 2
     display = capturer.display
+    if display != reviewed:
+        out("The display changed during review. Run the command again.")
+        return 2
     out(
         f"capture: {capturer.backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
@@ -1265,6 +1278,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
     r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
+    r.add_argument(
+        "--accept-whole-screen",
+        action="store_true",
+        help="allow whole-display sharing for this run only, including in dry-run",
+    )
     r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")

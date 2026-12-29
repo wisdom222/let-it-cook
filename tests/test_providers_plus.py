@@ -289,6 +289,7 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     code = main(
         [
             "run",
+            "--accept-whole-screen",
             "--config",
             str(conf),
             "--provider",

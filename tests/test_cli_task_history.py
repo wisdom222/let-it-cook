@@ -20,7 +20,7 @@ def run_request(monkeypatch, tmp_path, title, script, *, max_turns=3):
         max_turns=max_turns,
     )
     monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
-    assert cli.main(["run", "--text", title, "--no-tap"]) == 0
+    assert cli.main(["run", "--accept-whole-screen", "--text", title, "--no-tap"]) == 0
     return [call["messages"][-1].content for call in planner.calls]
 
 

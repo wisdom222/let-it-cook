@@ -15,6 +15,7 @@ from ..capture.gate import crops
 from ..clock import ActionTiming, client_seconds
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, POINTER, Command
 from ..commands import command_batch, describe_command, parse_line
+from ..config import VENDOR_NAMES
 from ..elements import _clean_text
 from ..instant import SAVE_DOCUMENT, TargetChanged
 from ..mac_apps import open_kind
@@ -200,18 +201,6 @@ class DryRunOnly(ValueError):
 
     def __init__(self, message: str = MESSAGE):
         super().__init__(message)
-
-
-# How the apps name each keyed vendor (Settings > Models).
-VENDOR_NAMES = {
-    "openrouter": "OpenRouter",
-    "openai": "OpenAI",
-    "anthropic": "Anthropic",
-    "gemini": "Gemini",
-    "deepseek": "DeepSeek",
-    "vercel": "Vercel AI Gateway",
-    "typesafe": "Typesafe",
-}
 
 
 class MissingKey(ValueError):

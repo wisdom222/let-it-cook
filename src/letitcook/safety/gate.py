@@ -89,10 +89,10 @@ _COMMAND_END = re.compile(rf"[;&|`){_BREAKS}]")
 # Separators inside quotes (a task text "open Notes (or Pages); then") do not
 # end the command; a line break does.
 _QUOTED = re.compile(rf"""'[^'{_BREAKS}]*'|"[^"{_BREAKS}]*\"""")
-# --yes-live, --no-confirm and their prefixes; connect's --confirmations off
+# --accept-whole-screen, --yes-live, --no-confirm and legacy prefixes. Also --confirmations off
 # and --confirm yes (a headless client then says yes to every confirmation).
 _CHECKS_OFF = re.compile(
-    r"""(?<!\S)(?:--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)""",
+    r"""(?<!\S)(?:--accept-whole-screen\b|--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)""",
     re.I,
 )
 

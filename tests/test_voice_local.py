@@ -252,6 +252,7 @@ def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, mo
         main(
             [
                 "run",
+                "--accept-whole-screen",
                 "--config",
                 str(conf),
                 "--provider",
@@ -534,6 +535,7 @@ def test_voice_file_with_whisper_local_runs_offline(offline, whisper, tmp_path, 
     code = main(
         [
             "run",
+            "--accept-whole-screen",
             "--config",
             str(conf),
             "--provider",

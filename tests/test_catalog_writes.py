@@ -32,7 +32,7 @@ def test_overlapping_refreshes_publish_only_complete_files(tmp_path, monkeypatch
             assert json.loads(target.read_text())["models"][0]["id"] == "second"
         replace(src, dst)
 
-    monkeypatch.setattr(catalog.os, "replace", overlap)
+    monkeypatch.setattr(os, "replace", overlap)
     first = refresh(cfg, "first")
     assert first.models[0].id == "first" and first.source == "network"
     assert len(set(staged)) == 2
@@ -51,7 +51,7 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
         exc.winerror = 5
         raise exc
 
-    monkeypatch.setattr(catalog.os, "replace", locked)
+    monkeypatch.setattr(os, "replace", locked)
     fresh = refresh(cfg, "new")
     assert fresh.models[0].id == "new"
     assert fresh.source == "network (cache write failed)"

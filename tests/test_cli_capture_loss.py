@@ -44,7 +44,7 @@ def test_cli_time_limit_covers_silence_with_a_key_held(tmp_path, monkeypatch, ca
     monkeypatch.setattr(backend, "make_input_backend", lambda live: recorder)
     monkeypatch.setattr(FakeProvider, "stream", stream)
     cfg = Config(provider="fake", decider="local", max_seconds=0.25, data_dir=str(tmp_path), runs_dir=str(tmp_path))
-    args = cli.build_parser().parse_args(["run", "--no-tap", "--text", "test"])
+    args = cli.build_parser().parse_args(["run", "--accept-whole-screen", "--no-tap", "--text", "test"])
     assert asyncio.run(asyncio.wait_for(cli._run_async(args, cfg), 2)) == 1
     status = "error" if provider_timeout else "timeout"
     assert closed.is_set() and f"result: {status}" in capsys.readouterr().out
@@ -90,7 +90,9 @@ def test_cli_stop_cancels_silent_microphone_and_stalled_planner(tmp_path, monkey
     cfg = Config(
         provider="fake:demo", decider="local", stt="fake:word", fps=50, runs_dir=str(tmp_path), data_dir=str(tmp_path)
     )
-    args = cli.build_parser().parse_args(["run", *(["--voice"] if source == "voice" else ["--text", "fixture"])])
+    args = cli.build_parser().parse_args(
+        ["run", "--accept-whole-screen", *(["--voice"] if source == "voice" else ["--text", "fixture"])]
+    )
 
     async def run():
         return await asyncio.wait_for(cli._run_async(args, cfg), 1.5)
@@ -117,7 +119,7 @@ def test_startup_failure_does_not_leave_a_display_worker_or_log_open(monkeypatch
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="synthetic"))
     monkeypatch.setattr(Capturer, "start", lambda self: captures.append(self))
     monkeypatch.setattr("letitcook.tasks.TaskStore", Mock(side_effect=OSError("no storage")))
-    args = cli.build_parser().parse_args(["run", "--text", "test", "--no-tap"])
+    args = cli.build_parser().parse_args(["run", "--accept-whole-screen", "--text", "test", "--no-tap"])
     with pytest.raises(OSError, match="no storage"):
         asyncio.run(cli._run_async(args, Config(provider="fake", decider="local", data_dir=str(tmp_path))))
     assert captures == []  # storage must be ready before capture starts
@@ -260,7 +262,7 @@ def test_capture_or_input_monitor_loss(monkeypatch, tmp_path, capsys, when):
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=grab))
     cfg = Config(provider="fake:demo", decider="local", fps=100, runs_dir=str(tmp_path), data_dir=str(tmp_path))
     monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
-    rc = cli.main(["run", "--text", "test"])
+    rc = cli.main(["run", "--accept-whole-screen", "--text", "test"])
     output = capsys.readouterr().out
     assert turns == [1]
     if when == "startup":

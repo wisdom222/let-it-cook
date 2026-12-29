@@ -27,7 +27,7 @@ import re
 import time
 from typing import Protocol
 
-from ..config import Config, split_spec
+from ..config import VENDOR_NAMES, Config, split_spec
 from . import local_speech
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 from .sources import resample, write_wav
@@ -77,9 +77,6 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
-
-
 class SpeechUnavailable(RuntimeError):
     """The service could not process the recording."""
 
@@ -94,7 +91,7 @@ class MissingSTTKey(SpeechUnavailable):
     def __init__(self, name: str):
         super().__init__(f"no API key for STT {name}")
         vendor = split_spec(name)[0]
-        self.vendor_label = VENDOR_LABELS.get(vendor, vendor)
+        self.vendor_label = VENDOR_NAMES.get(vendor, vendor)
 
 
 def missing_key(stt: object) -> bool:

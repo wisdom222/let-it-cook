@@ -25,6 +25,25 @@ from urllib.parse import urlsplit
 # Present even with no saved keys when the Mac launches its own service.
 APP_KEYS_ENV = "LET_IT_COOK_APP_KEYS"
 
+# Shared labels for sharing reviews, planner errors and speech.
+VENDOR_NAMES = {
+    "openrouter": "OpenRouter",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "deepseek": "DeepSeek",
+    "vercel": "Vercel AI Gateway",
+    "typesafe": "Typesafe",
+    "groq": "Groq",
+    "chatgpt": "OpenAI via Codex",
+    "codex": "OpenAI via Codex",
+    "ollama": "Ollama",
+    "lmstudio": "LM Studio",
+    "vllm": "vLLM",
+    "local": "Offline",
+    "fake": "Demo",
+}
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -310,8 +329,8 @@ class Config:
         return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
 
     def public_dict(self) -> dict[str, Any]:
-        """Config for logs. Contains env var names only, never values."""
-        return {f.name: getattr(self, f.name) for f in fields(self)} | {"named": sorted(self.named)}
+        """Numeric tuning values and switches only. Omit endpoints, paths and free text."""
+        return {k: v for k, v in vars(self).items() if isinstance(v, (int, float))}
 
 
 class ConfigError(ValueError):

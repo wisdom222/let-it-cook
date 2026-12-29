@@ -17,8 +17,6 @@ Let it Cook".
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +26,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import Config
+from .storage import write_private
 
 _FIELDS = {
     "openrouter": ("architecture", "input_modalities", "output_modalities", "context_length"),
@@ -186,20 +185,11 @@ def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
 
 
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{k: v for k, v in vars(m).items() if k != "tested"} for m in models]
     data = json.dumps({"fetched_at": fetched_at, "models": rows}, ensure_ascii=False, separators=(",", ":")).encode()
     if len(data) > MAX_BYTES:
         raise OSError("catalog cache too large")
-    # Concurrent refreshes need separate files.
-    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with tmp:
-            tmp.write(data)
-        os.replace(tmp.name, path)
-    except OSError:
-        Path(tmp.name).unlink(missing_ok=True)
-        raise
+    write_private(path, data)
 
 
 def load(

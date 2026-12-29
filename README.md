@@ -52,6 +52,8 @@ In **Settings → General → Idle position**, choose **Follow cursor** or **Top
 
 **Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.
 
+**From Terminal**, `let-it-cook run` captures an entire display even in dry-run. Check the listed recipients first. Type `share` for one run, `remember` to save this setup, or press Return to cancel. Use Private mode in the Mac app to share a single app. `--accept-whole-screen` permits one command without the sharing prompt. `--yes-live` separately permits real input with `--live`.
+
 Try “Scroll down half a page”, “Click the Search button”, “往下翻一页”, “向上滚动一点” or “点一下这里”. If speech recognition confuses “半页” and “半夜”, try “向下滚动半个屏幕” or “往上翻半個頁面”. A direct command can skip planning. Speech recognition, safety decisions and the target app can still add latency.
 
 In **Private** mode, try “Press Save”, “Click Preview”, “点击保存” or “點按儲存” when the shared app shows that exact button. Short requests need one unambiguous, enabled button. If a search field and a button both say Search, say “Click the Search button”. With confirmations on, push-to-talk asks you to check the direction when Next and Previous or 下一步 and 上一步 appear together. A successful press confirms delivery. Check the app for the result.

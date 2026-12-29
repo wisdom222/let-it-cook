@@ -12,6 +12,7 @@ from letitcook.cli import build_parser
     [
         ["run", "--text", "x", "--li"],
         ["run", "--text", "x", "--live", "--yes"],
+        ["run", "--text", "x", "--accept"],
         ["run", "--text", "x", "--no-c"],
         ["run", "--te", "x"],
         ["notes", "add", "Mail", "x", "--j"],

@@ -198,3 +198,23 @@ def test_the_live_prompt_still_takes_live_typed_after_it(tty, monkeypatch):
     assert cli.main(["run", "--provider", "ollama:test", "--live", "--text", "hi"]) == 0
     reader.join(5)
     start.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "reply, expected", [(b"\n", False), (b"live\n", False), (b"share\n", True), (b"remember\n", True)]
+)
+def test_screen_sharing_requires_a_fresh_terminal_answer(tty, tmp_path, reply, expected):
+    from letitcook.safety.sharing import approve_screen
+    from letitcook.types import DisplayGeometry
+
+    args = cli.build_parser().parse_args(["run", "--text", "hello"])
+    cfg = cli.Config(provider="fake:demo", data_dir=str(tmp_path))
+    master = tty()
+    os.write(master, b"remember\n")
+    reader = answer_when_prompted(master, b"Return cancels.", reply)
+    assert (
+        asyncio.run(asyncio.wait_for(approve_screen(args, cfg, DisplayGeometry(7, 0, 0, 1440, 900), "local"), 3))
+        is expected
+    )
+    reader.join(5)
+    assert (tmp_path / "cli-sharing").exists() is (reply == b"remember\n")

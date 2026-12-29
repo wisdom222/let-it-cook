@@ -44,7 +44,7 @@ def run_file(tmp_path, monkeypatch, *decisions):
         data_dir=str(tmp_path),
         runs_dir=str(tmp_path / "runs"),
     )
-    args = cli.build_parser().parse_args(["run", "--voice-file", str(path), "--no-tap"])
+    args = cli.build_parser().parse_args(["run", "--accept-whole-screen", "--voice-file", str(path), "--no-tap"])
     code = asyncio.run(cli._run_async(args, cfg))
     log.return_value.close.assert_called_once_with()
     store.return_value.close.assert_called_once_with()
@@ -185,7 +185,7 @@ def test_spoken_stop_can_interrupt_a_silent_planner_without_another_decision(tmp
     cfg = Config(
         provider="fake", decider="fake", stt="fake", data_dir=str(tmp_path), runs_dir=str(tmp_path), max_seconds=0.4
     )
-    args = cli.build_parser().parse_args(["run", "--voice", "--no-tap"])
+    args = cli.build_parser().parse_args(["run", "--accept-whole-screen", "--voice", "--no-tap"])
     assert asyncio.run(asyncio.wait_for(cli._run_async(args, cfg), 2)) == (0 if normal else 1)
     assert judged == ([words] if normal else [] if first else ["open notes"])
     assert len(requests) == (0 if first and not normal else 1)

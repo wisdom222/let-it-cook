@@ -13,9 +13,10 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+
+from .storage import write_private
 
 FILE_NAME = "app-notes.json"
 MAX_APPS = 10
@@ -147,15 +148,8 @@ class AppNotes:
         if not notes:
             self.path.unlink(missing_ok=True)
             return
-        # A unique temp name in the same folder: two writers never share one.
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
-                json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        data = json.dumps({"version": 1, "apps": notes}, ensure_ascii=False)
+        write_private(self.path, data.encode())
 
     def add(self, app: str, line: str) -> tuple[str, list[str]]:
         """Append one note for `app`; returns the app's stored name (as first

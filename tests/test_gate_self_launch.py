@@ -22,6 +22,8 @@ from letitcook.safety.gate import LINE_BREAKS, SafetyGate, starts_agent
 TERMINAL = 'text area "Terminal"'
 
 DENY = [
+    "let-it-cook run --accept-whole-screen --text hello",
+    'python3 -m letitcook.cli run --text "Check Mail" "--accept-whole-screen"',
     "freefall run --live --yes-live",
     "python -m freefall.cli run --live --yes-live",
     "let-it-cook run --live --yes-live --text hi",
