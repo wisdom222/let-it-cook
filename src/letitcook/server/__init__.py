@@ -14,9 +14,10 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 
 from ..audio.worker import server_speech
 from ..config import ConfigError, _is_loopback
-from ..control import check_peer, socket_path
+from ..control import check_peer, new_key, socket_path
 from ..instant import InstantError
 from ..providers import provider_lifetime
+from ..storage import read_private, write_private
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -65,6 +66,18 @@ class Hub:
         # local client, and those can only make settings stricter.
         self._owner_token = owner_token
         self._nonces = set()  # owner nonces already used: a proof is good once
+        self.control_file = None
+        self.control_key = new_key()
+
+    def renew_control(self):
+        # A new app session can have a different input mode and screen scope.
+        self.control_key = new_key()
+        if self.control_file is not None:
+            try:
+                write_private(self.control_file, self.control_key)
+            except OSError:
+                # The old file cannot authorize a request after a failed rotation.
+                logging.warning("Local control unavailable. Check the permissions of the Let it Cook data folder.")
 
     @property
     def owner_only(self) -> bool:
@@ -113,6 +126,7 @@ class Hub:
             s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
+            self.renew_control()
             async for msg in ws:
                 try:
                     await s.receive(msg)
@@ -144,7 +158,9 @@ class Hub:
             pass
         finally:
             if s is not None:
-                self.sessions.discard(s)
+                if s in self.sessions:
+                    self.sessions.remove(s)
+                    self.renew_control()
                 await s.close()
 
     async def control(self, reader, writer):
@@ -157,6 +173,9 @@ class Hub:
         try:
             async with asyncio.timeout(5):
                 req = json.loads(await reader.readuntil(b"\n"))
+            key = req.pop("token", None) if isinstance(req, dict) else None
+            if not isinstance(key, str) or not key.isascii() or not hmac.compare_digest(key, self.control_key.hex()):
+                return '{"error":"Mac control authorization failed. Restart the MCP session."}'
             if not self.sessions:
                 return '{"offline":true}'
             if len(self.sessions) > 1:
@@ -243,6 +262,8 @@ async def serve(host, port, cfg, ready=None, *, allow_remote=False):
             opened = os.lstat(path)
             try:
                 os.chmod(path, 0o600, follow_symlinks=False)
+                hub.control_file = path.with_suffix(".token")
+                hub.renew_control()
                 await control.start_serving()
                 await ws.start_serving()
                 if ready:
@@ -250,6 +271,9 @@ async def serve(host, port, cfg, ready=None, *, allow_remote=False):
                 await asyncio.Future()
             finally:
                 control.close()
+                key, hub.control_file = hub.control_file, None
+                if key and read_private(key, len(hub.control_key)) == hub.control_key:
+                    key.unlink(missing_ok=True)
                 # Python before 3.13 leaves the file. A replacement belongs to its new owner.
                 with suppress(FileNotFoundError):
                     if os.path.samestat(opened, os.lstat(path)):

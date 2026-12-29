@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from ..commands import quote
 from ..config import load_config
-from ..control import REPLY_LIMIT, check_peer, socket_path
+from ..control import REPLY_LIMIT, check_peer, control_key, socket_path
 from ..server import Session, bearer_header
 
 QUERY_TIMEOUT = 12  # first frame and capture resumption may each take five seconds
@@ -53,9 +53,10 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, *, accept_whole_screen=False):
         self.local = None
-        self.used_app = False
+        self.accept_whole_screen = accept_whole_screen
+        self.key = None
 
     async def close(self):
         if self.local:
@@ -67,18 +68,23 @@ class Bridge:
         try:
             reader, writer = await asyncio.open_unix_connection(path, limit=REPLY_LIMIT)
         except (FileNotFoundError, ConnectionRefusedError):
-            if self.used_app:
+            if not self.accept_whole_screen:
                 raise ValueError("Reconnect the Mac app before continuing this MCP session.") from None
             if not self.local:
                 self.local = Session(load_config())
             return await self.local.call(op, **args)
         # An offline app, rejected peer or broken reply cannot authorize display capture.
-        self.used_app = True
+        self.accept_whole_screen = False
         try:
             await self.close()
-            check_peer(writer.get_extra_info("socket"))
+            sock = writer.get_extra_info("socket")
+            check_peer(sock)
+            key = control_key(path, sock)
+            if self.key is not None and self.key != key:
+                raise PermissionError("The Mac app session changed. Restart the MCP session.")
+            self.key = key
             async with asyncio.timeout(QUERY_TIMEOUT if op in ("observe", "tasks", "task_status") else None):
-                writer.write(json.dumps(dict(op=op, **args)).encode() + b"\n")
+                writer.write(json.dumps(dict(args, op=op, token=key)).encode() + b"\n")
                 await writer.drain()
                 response = json.loads(await reader.readuntil(b"\n"))
         except TimeoutError:
@@ -133,8 +139,8 @@ def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):
         provider: str | None = None,
         decider: str | None = None,
     ) -> dict:
-        """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll letitcook_task_status with task_id. Drive needs explicit app consent."""
+        """Start a task in the requested mode or the Mac app's current mode. Standalone use is dry-run only.
+        Poll letitcook_task_status with task_id. Drive needs explicit app consent."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
@@ -183,16 +189,16 @@ def build(bridge=None, host="127.0.0.1", port=8786, *, http=False):
     return m
 
 
-def run(http):
+def run(http, *, accept_whole_screen=False):
+    bridge = Bridge(accept_whole_screen=accept_whole_screen)
     if not http:
-        return build().run()
+        return build(bridge).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:

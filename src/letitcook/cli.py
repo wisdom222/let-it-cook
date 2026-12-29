@@ -1369,6 +1369,11 @@ def build_parser() -> argparse.ArgumentParser:
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8786")
+    mcp.add_argument(
+        "--accept-whole-screen",
+        action="store_true",
+        help="allow a standalone dry-run to capture the whole display if the Mac app is absent",
+    )
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1697,7 +1702,7 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    run(args.http, accept_whole_screen=args.accept_whole_screen)
 
 
 def main(argv: list[str] | None = None) -> int:

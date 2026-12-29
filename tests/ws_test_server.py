@@ -1,6 +1,7 @@
 """Unix sockets keep test traffic local and avoid TCP port conflicts."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from websockets.asyncio.client import unix_connect
@@ -9,6 +10,19 @@ from websockets.asyncio.server import unix_serve
 
 def socket_dir() -> TemporaryDirectory:
     return TemporaryDirectory(dir="/tmp")
+
+
+def pair_control(path, hub=None):
+    from letitcook.control import new_key
+    from letitcook.storage import write_private
+
+    token = Path(path).with_suffix(".token")
+    if hub is None:
+        write_private(token, new_key())
+    else:
+        hub.control_file = token
+        hub.renew_control()
+    return token
 
 
 @asynccontextmanager

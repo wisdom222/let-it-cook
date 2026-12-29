@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from websockets.exceptions import ConnectionClosed
 from test_server import client, send
-from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, pair_control, socket_dir, ws_connection
 
 from letitcook.config import Config
 from letitcook.server import OWNER_APP_ROLE, OWNER_BRAIN_ROLE, OWNER_TOKEN_ENV, Hub, owner_proof, take_owner_token
@@ -88,6 +88,7 @@ def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
         hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
         with socket_dir() as tmp:
             path = Path(tmp) / "control"
+            pair_control(path, hub)
             control = await asyncio.start_unix_server(hub.control, str(path))
             monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
             async with control, ws_connection(hub.websocket, tmp + "/ws") as app:
@@ -102,6 +103,72 @@ def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
                 assert len(hub.sessions) == 1
 
     asyncio.run(run())
+
+
+def test_an_unverified_control_request_never_reaches_the_app(monkeypatch, tmp_path):
+    from letitcook import server
+
+    def fail_write(*_):
+        raise OSError("storage unavailable")
+
+    async def run():
+        hub = Hub(Config())
+        token = pair_control(tmp_path / "control", hub)
+        previous = token.read_bytes()
+        monkeypatch.setattr(server, "write_private", fail_write)
+        hub.renew_control()
+        assert token.read_bytes() == previous and previous != hub.control_key
+
+        class App:
+            async def call(self, **options):
+                pytest.fail("unapproved control operation")
+
+        hub.sessions.add(App())
+        for value in (None, {}, 42, previous.hex(), "x" * 72, "𝕒" * 72):
+            reader = asyncio.StreamReader()
+            body = dict(op="observe")
+            if value is not None:
+                body["token"] = value
+            reader.feed_data(json.dumps(body).encode() + b"\n")
+            reply = await hub._reply(reader)
+            assert "authorization" in reply and previous.hex() not in reply
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", ["wrong_pid", "public", "symlink", "short", "missing"])
+def test_untrusted_mac_control_file_sends_no_task_or_key(monkeypatch, bad):
+    from letitcook import mcp
+
+    async def run(path):
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        token = pair_control(path)
+        if bad == "wrong_pid":
+            token.write_bytes(struct.pack("=i", os.getpid() + 1) + token.read_bytes()[4:])
+        elif bad == "public":
+            token.chmod(0o644)
+        elif bad == "symlink":
+            token.symlink_to(token.rename(token.with_suffix(".old")))
+        elif bad == "short":
+            token.write_bytes(token.read_bytes()[:-1])
+        else:
+            token.unlink()
+        seen = asyncio.get_running_loop().create_future()
+
+        async def read(reader, writer):
+            seen.set_result(await reader.read())
+            writer.close()
+
+        bridge = mcp.Bridge(accept_whole_screen=True)
+        async with asyncio.timeout(2), await asyncio.start_unix_server(read, path):
+            with pytest.raises(PermissionError, match="verify"):
+                await bridge.call("run_task", text="Personal task")
+            assert await seen == b""
+        with pytest.raises(ValueError, match="Reconnect"):
+            await bridge.call("observe")
+
+    with socket_dir() as tmp:
+        asyncio.run(run(Path(tmp) / "control"))
 
 
 def test_control_requires_the_current_mac_account_and_a_known_credential_layout():
@@ -134,6 +201,7 @@ def test_control_refusal_never_reads_the_app_or_expands_capture(monkeypatch, sid
 
     async def run(path):
         hub, bridge = Hub(Config()), mcp.Bridge()
+        pair_control(path, hub)
         monkeypatch.setattr(mcp, "socket_path", lambda _: path)
         monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("rejected connection started local capture"))
         monkeypatch.setattr(server if side == "service" else mcp, "check_peer", refuse)

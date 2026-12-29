@@ -272,12 +272,14 @@ def test_service_shutdown_releases_the_control_socket(stop, long_home, monkeypat
             assert ready.startswith(b"ready ")
             path = socket_path(int(ready.split()[1]))
             assert path.is_socket() and path.stat().st_mode & 0o777 == 0o600
+            token = path.with_suffix(".token")
+            assert token.is_file() and token.stat().st_mode & 0o777 == 0o600
             if stop == "terminate":
                 child.terminate()
             else:
                 child.stdin.close()
             assert await asyncio.wait_for(child.wait(), 3) == 0
-            assert not path.exists()
+            assert not path.exists() and not token.exists()
         finally:
             if child.returncode is None:
                 child.kill()

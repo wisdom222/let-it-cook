@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 import sys
 import termios
 from dataclasses import replace
@@ -14,7 +12,7 @@ from pathlib import Path
 
 from ..config import KEYLESS, VENDOR_NAMES, Config, service
 from ..redact import redact_provider_text
-from ..storage import write_private
+from ..storage import read_private, write_private
 from ..types import DisplayGeometry
 from .egress import destinations
 from .terminal import read_answer
@@ -53,24 +51,6 @@ def _review(cfg: Config, display: DisplayGeometry, checker: str, audio: str) -> 
     return "\n".join(lines), hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).digest()
 
 
-def _matches(path: Path, stamp: bytes) -> bool:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            return (
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == os.getuid()
-                and not info.st_mode & 0o077
-                and info.st_nlink == 1
-                and os.read(fd, len(stamp) + 1) == stamp
-            )
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
-
-
 async def approve_screen(args, cfg: Config, display: DisplayGeometry, checker: str) -> bool:
     """Only a terminal can remember a setup. The explicit flag lasts one run."""
     audio = "Audio file" if args.voice_file else "Microphone" if args.voice else ""
@@ -78,7 +58,7 @@ async def approve_screen(args, cfg: Config, display: DisplayGeometry, checker: s
     try:
         text, stamp = _review(cfg, display, checker, audio)
         print(text, flush=True)
-        if args.accept_whole_screen or _matches(path, stamp):
+        if args.accept_whole_screen or read_private(path, len(stamp)) == stamp:
             return True
         print("For just one app, choose Private mode in Let it Cook → Settings → Privacy.")
         if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():

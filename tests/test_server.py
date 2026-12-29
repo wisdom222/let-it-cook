@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, pair_control, socket_dir, ws_connection
 
 from letitcook.config import Config
 from letitcook.mcp import build
@@ -546,7 +546,8 @@ def test_an_app_disconnect_does_not_expand_an_mcp_session_to_full_screen(monkeyp
         monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("unexpected local session"))
         hub = Hub(Config())
         app = Session(hub.cfg, ws=object())
-        bridge = mcp.Bridge()
+        pair_control(path, hub)
+        bridge = mcp.Bridge(accept_whole_screen=True)
         async with await asyncio.start_unix_server(hub.control, path):
             hub.sessions.add(app)
             assert await bridge.call("tasks") == []
@@ -581,6 +582,7 @@ def test_first_control_reply_cannot_switch_to_display_capture(monkeypatch, respo
         monkeypatch.setattr(mcp, "socket_path", lambda _: path)
         monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("unexpected local session"))
         monkeypatch.setattr(mcp, "REPLY_LIMIT", 48)
+        pair_control(path)
 
         async def reply(reader, writer):
             await reader.readline()
@@ -588,7 +590,7 @@ def test_first_control_reply_cannot_switch_to_display_capture(monkeypatch, respo
             await writer.drain()
             writer.close()
 
-        bridge = mcp.Bridge()
+        bridge = mcp.Bridge(accept_whole_screen=True)
         async with await asyncio.start_unix_server(reply, path):
             with pytest.raises(ValueError):
                 await bridge.call("tasks")
@@ -606,6 +608,7 @@ def test_control_deadline_applies_only_to_queries(monkeypatch):
     async def run(path):
         monkeypatch.setattr(mcp, "socket_path", lambda _: path)
         monkeypatch.setattr(mcp, "QUERY_TIMEOUT", 0.03)
+        pair_control(path)
 
         async def reply(reader, writer):
             req = json.loads(await reader.readline())
@@ -646,7 +649,7 @@ def test_stopping_the_service_closes_idle_and_inflight_controls(monkeypatch):
                 assert await ready > 0 and path.exists()
                 for _ in range(2):
                     clients.append(await asyncio.open_unix_connection(path))
-                clients[0][1].write(b'{"op":"observe"}\n')
+                clients[0][1].write(json.dumps(dict(op="observe", token=hub.control_key.hex())).encode() + b"\n")
                 while not app.ring._waiters:
                     await asyncio.sleep(0.01)
             serve.cancel()
@@ -663,6 +666,16 @@ def test_stopping_the_service_closes_idle_and_inflight_controls(monkeypatch):
 
     with socket_dir() as tmp:
         asyncio.run(run(Path(tmp) / "control"))
+
+
+def test_mcp_must_start_with_permission_before_standalone_capture(monkeypatch):
+    from letitcook import mcp
+
+    monkeypatch.setattr(mcp, "socket_path", lambda _: "unused")
+    monkeypatch.setattr(mcp, "load_config", lambda: pytest.fail("starting unapproved display capture"))
+    for op in ("act", "observe", "run_task", "decide"):
+        with pytest.raises(ValueError, match="Reconnect"):
+            asyncio.run(mcp.Bridge().call(op, accept_whole_screen=True))
 
 
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
@@ -685,7 +698,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     monkeypatch.setattr(Capturer, "start", fake_start)
 
     async def run():
-        bridge = Bridge()
+        bridge = Bridge(accept_whole_screen=True)
         try:
             assert (await bridge.call("observe"))["mode"] == "dry-run"
             assert "simulated" in (await bridge.call("act", lines=["click 2 3"]))[0]

@@ -1,12 +1,16 @@
 """The service, MCP and stdlib command-line probe share a Mac account."""
 
 import os
+import secrets
 import socket
 import stat
 import struct
 from pathlib import Path
 
+from .storage import read_private
+
 REPLY_LIMIT = 16 << 20
+KEY_BYTES = 4 + 32  # Darwin pid_t followed by the random control credential
 
 
 def socket_path(port):
@@ -41,3 +45,15 @@ def check_peer(sock):
         or sock.getsockopt(0, socket.LOCAL_PEERCRED, 8) != struct.pack("=II", 0, os.geteuid())
     ):
         raise PermissionError("Could not verify the Mac control connection")
+
+
+def new_key() -> bytes:
+    return struct.pack("=i", os.getpid()) + secrets.token_bytes(KEY_BYTES - 4)
+
+
+def control_key(path, sock) -> str:
+    """Match the private file to the connected service, even if the socket path was replaced."""
+    data = read_private(Path(path).with_suffix(".token"), KEY_BYTES)
+    if data is None or data[:4] != sock.getsockopt(0, 2, 4):  # Darwin SOL_LOCAL, LOCAL_PEERPID
+        raise PermissionError("Cannot verify the Mac service. Reconnect Let it Cook.")
+    return data.hex()

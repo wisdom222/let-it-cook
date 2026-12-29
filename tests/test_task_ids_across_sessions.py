@@ -16,8 +16,9 @@ import asyncio
 import json
 from contextlib import asynccontextmanager, closing
 
+import pytest
 from test_server import send, until
-from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, pair_control, socket_dir, ws_connection
 
 from letitcook.config import Config
 from letitcook.server import Hub
@@ -31,7 +32,7 @@ async def control(hub, *, complete=True, **req):
         async with asyncio.timeout(2), await asyncio.start_unix_server(hub.control, path):
             reader, writer = await asyncio.open_unix_connection(path)
             with closing(writer):
-                writer.write(json.dumps(req).encode() + (b"\n" if complete else b""))
+                writer.write(json.dumps(dict(req, token=hub.control_key.hex())).encode() + (b"\n" if complete else b""))
                 writer.write_eof()
                 return json.loads(await reader.readuntil(b"\n"))
 
@@ -54,6 +55,31 @@ async def app_session(hub, tmp, name):
 
 def hub():
     return Hub(Config(provider="fake", decider="fake", stt="fake:search"), owner_token=APP_OWNER_TOKEN)
+
+
+def test_bridge_stays_with_the_app_session_it_first_controlled(monkeypatch):
+    from letitcook import mcp
+
+    async def run(tmp):
+        h, client = hub(), mcp.Bridge()
+        path = f"{tmp}/control"
+        monkeypatch.setattr(mcp, "socket_path", lambda _: path)
+        token = pair_control(path, h)
+        async with await asyncio.start_unix_server(h.control, path):
+            async with app_session(h, tmp, "before"):
+                assert await client.call("tasks") == []
+                previous = token.read_bytes()
+            async with app_session(h, tmp, "after") as (_, s):
+                assert token.read_bytes() != previous
+                with pytest.raises(PermissionError, match="changed"):
+                    await client.call("run_task", text="Open Safari")
+                assert s.job is None and await mcp.Bridge().call("tasks") == []
+                token.write_bytes(previous)
+                with pytest.raises(ValueError, match="authorization"):
+                    await client.call("tasks")
+
+    with socket_dir() as tmp:
+        asyncio.run(run(tmp))
 
 
 def test_an_id_from_before_a_reconnect_never_answers_for_a_newer_task():
