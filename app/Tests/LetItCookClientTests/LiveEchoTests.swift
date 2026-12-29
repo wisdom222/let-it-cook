@@ -50,8 +50,50 @@ import Testing
         #expect(echo.filter(fresh, at: later) == fresh)
     }
 
+    @Test func aNewBufferDoesNotRenewOldPlayback() {
+        let echo = LiveEcho(), now = ContinuousClock.now
+        let first = signal(960), second = signal(960, seed: 71)
+        let old = PCMChunker.littleEndian(first.map { $0 / 3 })
+        let recent = PCMChunker.littleEndian(second.map { $0 / 3 })
+        play(first, on: echo, at: now)
+        play(second, on: echo, at: now + .milliseconds(300))
+        #expect(echo.filter(old, at: now + .milliseconds(401)) == old)
+        #expect(echo.filter(recent, at: now + .milliseconds(401)) == Data(count: recent.count))
+        #expect(echo.filter(recent, at: now + .milliseconds(701)) == recent)
+    }
+
+    @Test(arguments: [480, 720, 960])
+    func elapsedTimeAndBufferedAudioShareTheLagLimit(_ n: Int) {
+        let echo = LiveEcho(), now = ContinuousClock.now
+        let source = signal(10_560)
+        play(source, on: echo, at: now)
+        for lag in [9, 71, 300] {
+            let mic = PCMChunker.littleEndian(source.dropLast(lag * 24).suffix(n).map { $0 / 4 })
+            let expiry = now + .milliseconds(400 - lag)
+            #expect(echo.filter(mic, at: expiry) == Data(count: mic.count))
+            #expect(echo.filter(mic, at: expiry + .microseconds(1)) == mic)
+            #expect(echo.filter(mic, at: now - .milliseconds(1)) == mic)
+        }
+    }
+
+    @Test func aFortyMillisecondPacketCanEndAtTheLimitAcrossPlaybackCallbacks() {
+        let echo = LiveEcho(), now = ContinuousClock.now
+        let source = signal(960)
+        let mic = PCMChunker.littleEndian(source.map { $0 / 3 })
+        play(Array(source.prefix(480)), on: echo, at: now)
+        play(Array(source.suffix(480)), on: echo, at: now + .milliseconds(20))
+        #expect(echo.filter(mic, at: now + .milliseconds(420)) == Data(count: mic.count))
+        #expect(echo.filter(mic, at: now + .milliseconds(421)) == mic)
+        let separated = LiveEcho()
+        play(Array(source.prefix(480)), on: separated, at: now)
+        play(Array(source.suffix(480)), on: separated, at: now + .milliseconds(340))
+        #expect(separated.filter(mic, at: now + .milliseconds(620)) == mic)
+    }
+
     @Test @MainActor func unplayedAndFlushedBuffersNeverEnterTheReference() async throws {
         let player = VoicePlayer(), count: AVAudioFrameCount = 480
+        let renderedAt = ContinuousClock.now
+        player.playbackTime = { renderedAt }
         defer { player.stop() }
         try player.engine.enableManualRenderingMode(.offline, format: player.format, maximumFrameCount: count)
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: player.format, frameCapacity: count))
@@ -69,6 +111,9 @@ import Testing
         #expect(captions.last == "S")
         #expect(player.microphone(first) == Data(count: first.count))
         #expect(player.microphone(last) == last)
+        player.playbackTime = { renderedAt + .milliseconds(401) }
+        #expect(player.microphone(first) == first)
+        player.playbackTime = { renderedAt }
         player.flush()
         player.playLive(Data(count: source.count * 2), caption: line)
         try #require(try player.engine.renderOffline(count, to: buffer) == .success)

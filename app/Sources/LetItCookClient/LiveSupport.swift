@@ -238,6 +238,7 @@ public final class VoicePlayer {
     }()
     private var lastPacket: UUID?
     private var echo: LiveEcho?
+    var playbackTime: @Sendable () -> ContinuousClock.Instant = { .now }
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
@@ -255,7 +256,7 @@ public final class VoicePlayer {
 
     func microphone(_ pcm: Data) -> Data {
         guard let echo, engine.isRunning else { return pcm }
-        return echo.filter(pcm)
+        return echo.filter(pcm, at: playbackTime())
     }
 
     public func play(_ pcm: Data, played: @escaping () -> Void = {}) {
@@ -276,9 +277,9 @@ public final class VoicePlayer {
         lastPacket = id
         // An offline graph has no output device to acknowledge playback.
         let completion: AVAudioPlayerNodeCompletionCallbackType = engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
-        node.scheduleBuffer(buf, completionCallbackType: completion) { [weak self, weak echo] _ in
+        node.scheduleBuffer(buf, completionCallbackType: completion) { [weak self, weak echo, playbackTime] _ in
             if let echo {
-                let when = ContinuousClock.now
+                let when = playbackTime()
                 DispatchQueue.main.async {
                     echo.played(UnsafeBufferPointer(start: buf.floatChannelData![0], count: n), at: when)
                 }
