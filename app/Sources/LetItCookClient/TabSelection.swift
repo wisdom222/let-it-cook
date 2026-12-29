@@ -55,7 +55,7 @@ extension AXNode {
             guard FindBar.permits(fields) else { continue }
             if let parent {
                 guard [kAXToolbarRole, kAXGroupRole, kAXSplitGroupRole, kAXTabGroupRole].contains(role) else { continue }
-                guard let actual = try? node.link(fields[kAXParentAttribute]), CFEqual(actual.element, parent.element) else { return nil }
+                guard let actual = try? node.link(fields[kAXParentAttribute]), actual == parent else { return nil }
             } else if !FindBar.standardWindow(fields) { return nil }
             if role == kAXTabGroupRole {
                 guard match == nil else { return nil }
@@ -72,7 +72,7 @@ extension AXNode {
     func tabSelection(in window: AXNode) -> TabSelection<AXUIElement>? {
         guard let fields = read(Self.roleKeys + FindBar.visibility + [kAXWindowAttribute, kAXTabsAttribute, kAXValueAttribute]),
               FindBar.permits(fields), fields[kAXRoleAttribute] as? String == kAXTabGroupRole,
-              let parent = try? link(fields[kAXWindowAttribute]), CFEqual(parent.element, window.element),
+              let parent = try? link(fields[kAXWindowAttribute]), parent == window,
               let tabs = fields[kAXTabsAttribute] as? [AXUIElement], tabs.count <= 256,
               let selected = try? link(fields[kAXValueAttribute]) else { return nil }
         let owner = pid
@@ -86,7 +86,7 @@ extension ShortcutCheck {
         guard let window = root.node(kAXFocusedWindowAttribute) else { return nil }
         func current() -> Bool {
             guard !IsSecureEventInputEnabled(), let active = root.node(kAXFocusedWindowAttribute) else { return false }
-            return CFEqual(active.element, window.element)
+            return active == window
         }
         let group = try window.tabGroup(stopped: stopped)
         guard !stopped(), current() else { throw AXNode.OffTarget() }
@@ -96,7 +96,7 @@ extension ShortcutCheck {
         self.init(app: app) {
             guard current(), let after = group.tabSelection(in: window) else { return false }
             guard let changed = before.check(action, after) else { return nil }
-            guard changed, let visible = try? window.tabGroup(), CFEqual(visible.element, group.element) else { return false }
+            guard changed, let visible = try? window.tabGroup(), visible == group else { return false }
             return group.tabSelection(in: window) == after && current()
         }
     }

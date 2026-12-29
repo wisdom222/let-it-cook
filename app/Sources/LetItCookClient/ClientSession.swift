@@ -209,12 +209,12 @@ public final class ClientSession {
         return app.activate()
     }
     var lastFocus: AXSearch.Focus?
-    var lastPassword: AXNode? {
+    var lastPassword: InputFocus? {
         didSet {
-            if let review = passwordReview, !InputFocus.password(review.field).matches(lastPassword) { passwordReview = nil }
+            if let review = passwordReview, review.field != lastPassword { passwordReview = nil }
         }
     }
-    private var passwordReview: (request: ConfirmRequest, field: AXNode, approvedUntil: Double?)?
+    private var passwordReview: (request: ConfirmRequest, field: InputFocus, approvedUntil: Double?)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds: SeenCommands
@@ -1286,10 +1286,10 @@ public final class ClientSession {
             send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: [], truncated: true))
             return
         }
-        if let search = submittedSearch, !tables.followsSearch(search.ref, in: entries, sameRef: { CFEqual($0.element, $1.element) }) {
+        if let search = submittedSearch, !tables.followsSearch(search.ref, in: entries, sameRef: ==) {
             // Revoke the previous receipt even when every visible row still matches.
             submittedSearch = nil
-        } else if let id = tables.matching(entries, truncated: truncated, sameRef: { CFEqual($0.element, $1.element) }) {
+        } else if let id = tables.matching(entries, truncated: truncated, sameRef: ==) {
             send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
@@ -1402,7 +1402,7 @@ public final class ClientSession {
     }
 
     func noteFindWindow(_ window: AXNode?) {
-        if let old = findWindow, window.map({ CFEqual(old.element, $0.element) }) != true { invalidateFront() }
+        if let old = findWindow, window != old { invalidateFront() }
         findWindow = window
     }
 
@@ -1853,7 +1853,7 @@ public final class ClientSession {
         inFlight = cmd
         busy = true
         let ticket = generation
-        var password: (field: AXNode, until: Double)?
+        var password: (field: InputFocus, until: Double)?
         if cmd.password_field == true || review?.request.cmd_id == cmd.cmd_id {
             guard cmd.password_field == true, let review, review.request.cmd_id == cmd.cmd_id,
                   let until = review.approvedUntil, clock.now() <= until,
@@ -1907,7 +1907,7 @@ public final class ClientSession {
             guard share, let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true) else {
                 return finish(cmd, .staleTarget)
             }
-            let field = ref.search == nil ? nil : tables.searchField(ref, button: entry) { CFEqual($0.element, $1.element) }
+            let field = ref.search == nil ? nil : tables.searchField(ref, button: entry, sameRef: ==)
             if ref.search != nil && (field == nil || command != .pressElement(n: n)) {
                 return finish(cmd, .staleTarget)
             }
@@ -1951,7 +1951,7 @@ public final class ClientSession {
     /// waiting invalidates the target even if the window has since moved back.
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
                          ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil,
-                         password: (field: AXNode, until: Double)? = nil) {
+                         password: (field: InputFocus, until: Double)? = nil) {
         let target = entry?.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
             ?? command.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)

@@ -37,6 +37,8 @@ extension FlightDispatchTests {
         }
         for (key, value) in [(kAXTitleAttribute, "Search" as AnyObject), (kAXDescriptionAttribute, "Address" as AnyObject),
                              (kAXEnabledAttribute, kCFBooleanFalse!), (kAXFocusedAttribute, kCFBooleanFalse!),
+                             (kAXEnabledAttribute, NSNumber(value: 1)), (kAXFocusedAttribute, NSNumber(value: 1)),
+                             ("AXHidden", NSNumber(value: 0)),
                              (kAXSubroleAttribute, "AXSecureTextField" as AnyObject), (kAXRoleAttribute, "AXButton" as AnyObject),
                              ("AXHidden", kCFBooleanTrue!), ("AXProtectedContent", kCFBooleanTrue!)] {
             var copy = fields

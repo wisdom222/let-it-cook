@@ -1410,11 +1410,11 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         var setCalls: [(String, String)] = []
         let phrase = "Push-to-talk is working now."
         let field = Executor.AXTextField(
-            readValue: {
-                if setCalls.isEmpty { return "\n" }
+            read: {
+                if setCalls.isEmpty { return ("\n", nil) }
                 readsAfterSet += 1
                 // Stale for the first 2 reads, then updated by renderer IPC.
-                return readsAfterSet >= 3 ? "\(phrase)\n" : "\n"
+                return (readsAfterSet >= 3 ? "\(phrase)\n" : "\n", nil)
             },
             isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
             set: { attr, value in
@@ -1443,10 +1443,10 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         var setCalls: [(String, String)] = []
         let phrase = "Hello from dictation."
         let field = Executor.AXTextField(
-            readValue: {
-                if setCalls.isEmpty { return "\n" }
+            read: {
+                if setCalls.isEmpty { return ("\n", nil) }
                 readsAfterSet += 1
-                return readsAfterSet >= 2 ? "\(phrase)\n" : "\n"
+                return (readsAfterSet >= 2 ? "\(phrase)\n" : "\n", nil)
             },
             isSettable: { $0 == kAXValueAttribute },
             set: { attr, value in
@@ -1463,12 +1463,11 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
 
         // Preserve real multi-line prefixes (non-empty draft ending in newline).
         var multiWritten: String?
-        var multiField = Executor.AXTextField(
-            readValue: { multiWritten ?? "line 1\n" },
+        let multiField = Executor.AXTextField(
+            read: { (multiWritten ?? "line 1\n", NSRange(location: 7, length: 0)) },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, value in multiWritten = value; return true }
         )
-        multiField.readRange = { NSRange(location: 7, length: 0) }
         let multiOut = ex.axType("line 2", field: multiField, planned: [])
         #expect(multiOut?.ok == true && multiOut?.via == "ax-value")
         #expect(multiWritten == "line 1\nline 2")
@@ -1482,7 +1481,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         // Contenteditable normalizing spaces to NBSP (U+00A0).
         var wrote = false
         let nbspField = Executor.AXTextField(
-            readValue: { wrote ? "hello\u{00A0}world\n" : "\n" },
+            read: { (wrote ? "hello\u{00A0}world\n" : "\n", nil) },
             isSettable: { $0 == kAXSelectedTextAttribute },
             set: { _, _ in wrote = true; return true }
         )
@@ -1493,7 +1492,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         var secureSets = 0
         let secureField = Executor.AXTextField(
             isSecure: true,
-            readValue: { "" },
+            read: { ("", nil) },
             isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
             set: { _, _ in secureSets += 1; return true }
         )
@@ -1505,7 +1504,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         // An accepted write may still land after the last poll. Do not type it again.
         var noopSets = 0
         let noopField = Executor.AXTextField(
-            readValue: { "" },
+            read: { ("", nil) },
             isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
             set: { _, _ in noopSets += 1; return true }
         )
@@ -1520,22 +1519,20 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
 
         // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
         var changed = false
-        var field = Executor.AXTextField(
-            readValue: { changed ? "hello!" : "hello" },
+        let field = Executor.AXTextField(
+            read: { (changed ? "hello!" : "hello", NSRange(location: 5, length: 0)) },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        field.readRange = { NSRange(location: 5, length: 0) }
         #expect(ex.axType("hello", field: field, planned: [])?.error == "input_unverified")
 
         // When it truly appends a second "hello", accept it.
         var appended = false
-        var okField = Executor.AXTextField(
-            readValue: { appended ? "hellohello" : "hello" },
+        let okField = Executor.AXTextField(
+            read: { (appended ? "hellohello" : "hello", NSRange(location: 5, length: 0)) },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in appended = true; return true }
         )
-        okField.readRange = field.readRange
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }

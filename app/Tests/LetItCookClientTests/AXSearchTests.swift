@@ -40,6 +40,16 @@ import Testing
         }
     }
 
+    @Test func anInvalidEnabledFlagCannotAdvertiseAControl() {
+        for role in ["AXTextField", "AXButton"] {
+            var fields = layout(role)
+            fields[kAXEnabledAttribute] = NSNumber(value: 1)
+            var incomplete = false
+            let result = ElementReader.Control({ _ in fields }, mapping: map, incomplete: { incomplete = true })
+            #expect(result == nil && incomplete)
+        }
+    }
+
     @Test func aRoleChangeOrAnIncompleteReadCannotExposeTheOtherControl() {
         let ordinary = layout("AXTextField")
         for next: AXNode.Attributes? in [nil, layout("AXTextField", "AXSecureTextField"), layout("AXButton")] {

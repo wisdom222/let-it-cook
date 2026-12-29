@@ -16,8 +16,8 @@ enum FindMenu {
         guard let title = fields[kAXTitleAttribute] as? String, titles.contains(title),
               let mods = fields[kAXMenuItemCmdModifiersAttribute], CFGetTypeID(mods) == CFNumberGetTypeID() else { return false }
         return fields[kAXRoleAttribute] as? String == kAXMenuItemRole
-            && fields[kAXEnabledAttribute] as? Bool == true
-            && fields[kAXSelectedAttribute] as? Bool != true
+            && AXNode.flag(fields[kAXEnabledAttribute]) == true
+            && AXNode.flag(fields[kAXSelectedAttribute], default: false) == false
             && fields[kAXMenuItemCmdCharAttribute] as? String == "F"
             && mods as? Int == 0  // Command alone
     }
@@ -30,10 +30,10 @@ enum FindMenu {
             guard children.count <= 128 else { return nil }
             for node in children {
                 guard !stopped(), node.limitShortcutWait(), let fields = node.read(labels),
-                      fields[kAXSelectedAttribute] as? Bool != true else { return nil }
+                      AXNode.flag(fields[kAXSelectedAttribute], default: false) == false else { return nil }
                 guard let name = fields[kAXTitleAttribute] as? String, names.contains(name) else { continue }
                 guard match == nil, fields[kAXRoleAttribute] as? String == role,
-                      fields[kAXEnabledAttribute] as? Bool == true else { return nil }
+                      AXNode.flag(fields[kAXEnabledAttribute]) == true else { return nil }
                 match = node
             }
             return match
@@ -60,8 +60,7 @@ extension Executor {
         let deadline = DispatchTime.now() + .milliseconds(240)
         func stopped() -> Bool { .now() >= deadline || interrupted }
         func current() -> Bool {
-            guard !stopped(), !IsSecureEventInputEnabled(), let (active, focus) = FindBar.focus(in: root),
-                  CFEqual(active.element, window.element),
+            guard !stopped(), !IsSecureEventInputEnabled(), let (active, focus) = root.focusedControl, active == window,
                   FindBar.contains(focus, in: window, requireFind: false, stopped: stopped) else { return false }
             return !stopped() && frontmostPID() == pid
         }

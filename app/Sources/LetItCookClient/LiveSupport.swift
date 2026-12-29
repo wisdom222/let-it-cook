@@ -89,7 +89,7 @@ public enum AXSearch {
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
-            if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
+            if !isRoot, transient.contains(where: { $0.node == n }) { continue }
             guard let control = ElementReader.Control(n.read, mapping: m, readFieldValues: readFieldValues,
                                                        incomplete: { incomplete = true }) else { continue }
             let role = control.role, subrole = control.subrole
@@ -102,7 +102,7 @@ public enum AXSearch {
                    let panel = n.parent, panel.role == "AXWindow", panel.subrole == "AXDialog", panel.children.count == 1,
                    windows.contains(where: { w in
                        guard w.subrole == "AXStandardWindow", let frame = w.frame else { return false }
-                       return sharingIndicator(f, panel: panel.frame, modal: panel.attr(kAXModalAttribute) as? Bool, over: frame)
+                       return sharingIndicator(f, panel: panel.frame, modal: AXNode.flag(panel.attr(kAXModalAttribute)), over: frame)
                    }) { continue }
                 out.append(row(n, info, control, f, window))
             } else if control.box == nil, ElementReader.actionable.contains(role) {
@@ -132,7 +132,7 @@ public enum AXSearch {
             guard let fields = n.read(AXNode.roleKeys), let kind = AXNode.kind(fields),
                   let layer = ElementContext.layer(role: kind.role, subrole: kind.subrole) else { return }
             guard let f = n.frame, f.width > 1, f.height > 1 else { return }
-            if out.contains(where: { CFEqual($0.node.element, n.element) }) { return }
+            if out.contains(where: { $0.node == n }) { return }
             out.append((n, layer))
         }
         root.children.forEach(add)  // context and pop-up menus
@@ -176,14 +176,15 @@ public enum AXSearch {
 
     typealias Focus = (role: String, title: String, context: String)
 
-    static func focus(of a: NSRunningApplication?, document: Bool, passwordOnly: Bool = false) -> (info: Focus, window: AXNode?, password: AXNode?)? {
+    static func focus(of a: NSRunningApplication?, document: Bool, passwordOnly: Bool = false) -> (info: Focus, window: AXNode?, password: InputFocus?)? {
         guard let a, !CredentialWindows.hidden(a) else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         let labels = AXNode.labels + [kAXParentAttribute] + (document ? FindBar.visibility : [])
-        guard let f = root.focused, let fields = f.read(passwordOnly ? AXNode.roleKeys : labels + ["AXPlaceholderValue", kAXHelpAttribute]),
+        let keys = passwordOnly ? InputFocus.keys : labels + ["AXPlaceholderValue", kAXHelpAttribute, kAXWindowAttribute]
+        guard let f = root.focused, let fields = f.read(keys),
               let (raw, subrole) = AXNode.kind(fields) else { return nil }
-        if isSecure(role: raw, subrole: subrole) { return (("AXSecureTextField", "", ""), nil, f) }
+        if isSecure(role: raw, subrole: subrole) { return (("AXSecureTextField", "", ""), nil, InputFocus.identify(f, fields)) }
         guard !passwordOnly else { return nil }
         let role = reportedRole(role: raw, subrole: subrole)
         func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }

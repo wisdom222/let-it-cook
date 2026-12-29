@@ -3,8 +3,10 @@ import ApplicationServices
 
 /// Accessibility reads stay in one process. Input distinguishes an absent
 /// attribute from an explicit reference to a different process.
-public struct AXNode: CustomStringConvertible {
+public struct AXNode: CustomStringConvertible, Equatable {
     public let element: AXUIElement
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
 
     public init(_ element: AXUIElement) { self.element = element }
 
@@ -29,12 +31,15 @@ public struct AXNode: CustomStringConvertible {
     static let roleKeys = [kAXRoleAttribute] + privacyKeys
     static let labels = roleKeys + [kAXTitleAttribute, kAXDescriptionAttribute]
 
+    static func flag(_ value: AnyObject?, default fallback: Bool? = nil) -> Bool? {
+        guard let value else { return fallback }
+        return CFGetTypeID(value) == CFBooleanGetTypeID() ? value as? Bool : nil
+    }
+
     private static func privacy(_ fields: Attributes) -> (subrole: String, hidden: Bool)? {
-        guard fields[kAXSubroleAttribute] == nil || fields[kAXSubroleAttribute] is String else { return nil }
-        let sub = fields[kAXSubroleAttribute] as? String ?? ""
-        guard let flag = fields["AXProtectedContent"] else { return (sub, false) }
-        guard CFGetTypeID(flag) == CFBooleanGetTypeID(), let hidden = flag as? Bool else { return nil }
-        return (sub, hidden)
+        guard fields[kAXSubroleAttribute] == nil || fields[kAXSubroleAttribute] is String,
+              let hidden = flag(fields["AXProtectedContent"], default: false) else { return nil }
+        return (fields[kAXSubroleAttribute] as? String ?? "", hidden)
     }
 
     static func kind(_ fields: Attributes) -> (role: String, subrole: String)? {
@@ -98,7 +103,7 @@ public struct AXNode: CustomStringConvertible {
         guard let fields = read(Self.roleKeys + [kAXValueAttribute]), Self.readableKind(fields) != nil else { return nil }
         return Self.text(fields[kAXValueAttribute])
     }
-    public var enabled: Bool { (attr(kAXEnabledAttribute) as? Bool) ?? true }
+    public var enabled: Bool { Self.flag(attr(kAXEnabledAttribute), default: true) == true }
     public var pid: pid_t {
         var p: pid_t = 0
         AXUIElementGetPid(element, &p)
@@ -109,6 +114,14 @@ public struct AXNode: CustomStringConvertible {
     public var windows: [AXNode] { nodes(kAXWindowsAttribute) }
     public var parent: AXNode? { node(kAXParentAttribute) }
     public var focused: AXNode? { node(kAXFocusedUIElementAttribute) }
+
+    /// Query both identities together. An active app can have several documents.
+    var focusedControl: (window: AXNode, field: AXNode)? {
+        guard let data = read([kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
+              let window = try? link(data[kAXFocusedWindowAttribute]),
+              let field = try? link(data[kAXFocusedUIElementAttribute]) else { return nil }
+        return (window, field)
+    }
 
     private func nodes(_ name: String) -> [AXNode] {
         guard let items = attr(name) as? [AXUIElement], !items.isEmpty else { return [] }
@@ -138,7 +151,7 @@ public struct AXNode: CustomStringConvertible {
     }
 
     func matchesFocus(_ node: AXNode) -> Bool? {
-        do { return try related(kAXFocusedUIElementAttribute).map { CFEqual($0.element, node.element) } }
+        do { return try related(kAXFocusedUIElementAttribute).map { $0 == node } }
         catch { return false }
     }
 
@@ -150,8 +163,8 @@ public struct AXNode: CustomStringConvertible {
         let focus = focused
         let extra = [node(kAXMainWindowAttribute), node(kAXFocusedWindowAttribute), focus?.node(kAXWindowAttribute),
                      focus.flatMap { $0.role == "AXWindow" ? $0 : nil }]
-        for case let w? in extra where !out.contains(where: { CFEqual($0.element, w.element) }) { out.append(w) }
-        for c in children where c.role == "AXWindow" && !out.contains(where: { CFEqual($0.element, c.element) }) { out.append(c) }
+        for case let w? in extra where !out.contains(w) { out.append(w) }
+        for c in children where c.role == "AXWindow" && !out.contains(c) { out.append(c) }
         return out
     }
 

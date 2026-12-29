@@ -35,6 +35,7 @@ extension FlightDispatchTests {
         }
         for (key, value) in [(kAXRoleAttribute, "AXButton" as AnyObject), (kAXTitleAttribute, "Find Next" as AnyObject),
                              (kAXMenuItemCmdCharAttribute, "G" as AnyObject), (kAXEnabledAttribute, NSNumber(value: false)),
+                             (kAXEnabledAttribute, NSNumber(value: 1)), (kAXSelectedAttribute, NSNumber(value: 0)),
                              (kAXSelectedAttribute, NSNumber(value: true)), (kAXMenuItemCmdModifiersAttribute, NSNumber(value: false)),
                              (kAXMenuItemCmdModifiersAttribute, NSNumber(value: 2))] {
             var copy = fields

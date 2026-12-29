@@ -14,7 +14,7 @@ import Testing
         var reads = 0
 
         func field() -> Executor.AXTextField {
-            var field = Executor.AXTextField(readValue: { self.reads += 1; return self.value }, isSettable: { _ in true },
+            var field = Executor.AXTextField(read: { self.reads += 1; return (self.value, self.range) }, isSettable: { _ in true },
                 set: { attribute, text in
                     self.writes.append(attribute)
                     self.value = attribute == kAXValueAttribute ? text :
@@ -22,7 +22,6 @@ import Testing
                     self.range = NSRange(location: self.value.utf16.count, length: 0)
                     return true
                 })
-            field.readRange = { self.range }
             field.setRange = { self.range = $0; return true }
             return field
         }
@@ -170,8 +169,8 @@ import Testing
             var field = input.field()
             field.isSettable = { $0 == kAXValueAttribute }
             switch change {
-            case "value": field.readValue = { nil }
-            case "selection": field.readRange = { nil }
+            case "value": field.read = { nil }
+            case "selection": field.read = { (input.value, nil) }
             case "split": input.range = NSRange(location: 1, length: 0)
             default: input.range = NSRange(location: 2, length: Int.max)
             }
@@ -195,6 +194,48 @@ import Testing
                 clickCenter: { Issue.record("unexpected click"); return .staleTarget })
             #expect(out.error == "input_unverified" && input.writes == [kAXSelectedTextAttribute])
             #expect(ex.postedCount == 0)
+        }
+    }
+
+    @Test func focusMustStillMatchAfterQueryingTheSupportedAttributes() {
+        for change in ["select", "replace", "after"] {
+            let ex = executor(), input = Field(), before = input.range
+            var field = input.field()
+            field.isSettable = { _ in
+                if change == "select" || change == "replace" && input.range != before { input.focused = false }
+                return true
+            }
+            field.setRange = { range in
+                input.range = range
+                if change == "after" { input.focused = false }
+                return true
+            }
+            let selected = ex.selectAll(field: field, pid: 42, planned: []) { _ in input.focused }
+            if change == "replace" {
+                #expect(selected.ok)
+                #expect(ex.execute(.type(text: "草稿"), mapping: nil).error == "stale_target")
+            } else {
+                #expect(!selected.ok)
+                if change == "select" { #expect(input.range == before) }
+            }
+            #expect(input.writes.isEmpty && ex.selectedAll == nil && ex.postedCount == 0)
+        }
+    }
+
+    @Test func aLateCaretMoveOrEditCannotChangeTheDestinationOfAXText() {
+        for change in ["caret", "draft", "focus"] {
+            for attr in [kAXValueAttribute, kAXSelectedTextAttribute] {
+                let ex = executor(), input = Field()
+                var field = input.field()
+                field.isSettable = { name in
+                    if change == "caret" { input.range = NSRange(location: 1, length: 0) }
+                    if change == "draft" { input.value = "海风" }
+                    if change == "focus" { input.focused = false }
+                    return name == attr
+                }
+                let result = ex.axType("新月", field: field, planned: []) { input.focused }
+                #expect(result?.error == "stale_target" && input.writes.isEmpty && ex.postedCount == 0)
+            }
         }
     }
 

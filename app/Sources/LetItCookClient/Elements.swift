@@ -28,14 +28,14 @@ public enum ElementReader {
         init?(_ read: ([String]) -> AXNode.Attributes?, mapping: Mapping? = nil, window: AXNode? = nil,
               readFieldValues: Bool = true, incomplete: () -> Void = {}) {
             guard let layout = read(Self.layout), let kind = AXNode.kind(layout),
-                  layout[kAXEnabledAttribute] == nil || layout[kAXEnabledAttribute] is Bool else {
+                  let active = AXNode.flag(layout[kAXEnabledAttribute], default: true) else {
                 incomplete()
                 return nil
             }
             (role, subrole) = kind
             guard !AXSearch.isSecure(role: role, subrole: subrole) else { return nil }
             frame = AXNode.rect(layout[kAXPositionAttribute], layout[kAXSizeAttribute])
-            enabled = layout[kAXEnabledAttribute] as? Bool ?? true
+            enabled = active
             var clipped = false
             if let m = mapping, AXSearch.roles.contains(role), let f = frame, f.width > 1, f.height > 1,
                let a = m.toShot(f.minX, f.minY),
