@@ -5,14 +5,19 @@ import Testing
 @testable import LetItCookClient
 @testable import LetItCookCore
 
-/// emit()'s target-app masking (ScreenCapturer.maskedJPEG) on synthetic
-/// captures: whatever ScreenCaptureKit hands over around the window (its drop
-/// shadow, the pointer, anything else), only the window rectangles survive.
+/// Only the target window rectangles survive masking, even if the capture
+/// includes drop shadows or a pointer outside them.
 @Suite struct MaskTests {
     // FixtureApp's window as Quartz reports it, and the two frame shapes.
     static let window = (x: 1052.0, y: 670.0, w: 420.0, h: 272.0)
     static let crop = DisplayGeometry(id: 1, x: 1044, y: 662, widthPt: 436, heightPt: 288, scale: 2)  // window + 8 pt
     static let full = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2)
+
+    static func maskedJPEG(_ image: CIImage, windows: [CaptureSource.Bounds], area: DisplayGeometry) -> Data? {
+        let map = Mapping(shotW: Int(image.extent.width), shotH: Int(image.extent.height), display: area)
+        return ScreenCapturer.encoded(image, fields: [], windows: ScreenCapturer.windowMasks(windows, mapping: map),
+                                     quality: 0.7, context: CIContext())
+    }
 
     /// A gray capture of `w` x `h` pixels whose luma at (x, y) is `f(x, y)`.
     static func image(_ w: Int, _ h: Int, _ f: (Int, Int) -> UInt8) -> CIImage {
@@ -78,10 +83,9 @@ import Testing
     @Test func shadowPointerAndEverythingElseAreMaskedInTheAppCrop() {
         // Window in crop pixels: 16 px (8 pt) in from each edge of 872 x 576.
         let box = (16, 16, 856, 560)
-        let out = ScreenCapturer.maskedJPEG(Self.scene(872, 576, box: box), windows: [Self.window], width: 872, height: 576,
-                                            area: Self.crop, quality: 0.7, context: CIContext())
-        #expect(out != nil && out?.windows == 1)
-        let l = Self.luma(out!.jpeg)
+        let out = Self.maskedJPEG(Self.scene(872, 576, box: box), windows: [Self.window], area: Self.crop)
+        #expect(out != nil)
+        let l = Self.luma(out!)
         #expect(l.w == 872 && l.h == 576)
         // Exact border, no slack: nothing lit at all once JPEG ringing is allowed 1 px.
         #expect(Self.litOutside(l, box: box, slack: 1).lit == 0)
@@ -96,19 +100,16 @@ import Testing
         // Full 1280 x 831 frame of the 1512 x 982 pt display: window at 1052,670 pt.
         let k = 1280.0 / 1512.0
         let box = (Int(1052 * k), Int(670 * k), Int(1472 * k), Int(942 * k))
-        let out = ScreenCapturer.maskedJPEG(Self.scene(1280, 831, box: box), windows: [Self.window], width: 1280, height: 831,
-                                            area: Self.full, quality: 0.7, context: CIContext())
+        let out = Self.maskedJPEG(Self.scene(1280, 831, box: box), windows: [Self.window], area: Self.full)
         #expect(out != nil)
-        let l = Self.luma(out!.jpeg)
+        let l = Self.luma(out!)
         #expect(Self.litOutside(l, box: box, slack: 2).lit == 0)
     }
 
     @Test func noWindowInTheFrameMeansNoFrame() {
         let other = (x: 10.0, y: 10.0, w: 200.0, h: 100.0)  // far outside the crop
-        #expect(ScreenCapturer.maskedJPEG(Self.image(872, 576) { _, _ in 220 }, windows: [other], width: 872, height: 576,
-                                          area: Self.crop, quality: 0.7, context: CIContext()) == nil)
-        #expect(ScreenCapturer.maskedJPEG(Self.image(872, 576) { _, _ in 220 }, windows: [], width: 872, height: 576,
-                                          area: Self.crop, quality: 0.7, context: CIContext()) == nil)
+        #expect(Self.maskedJPEG(Self.image(872, 576) { _, _ in 220 }, windows: [other], area: Self.crop) == nil)
+        #expect(Self.maskedJPEG(Self.image(872, 576) { _, _ in 220 }, windows: [], area: Self.crop) == nil)
     }
 
     /// What can light the guard's border after masking: only the app's own
@@ -123,13 +124,13 @@ import Testing
         let light = Self.image(872, 576) { x, y in
             x >= movedBox.0 && x < movedBox.2 && y >= movedBox.1 && y < movedBox.3 ? 230 : 220
         }
-        let out = ScreenCapturer.maskedJPEG(light, windows: [moved], width: 872, height: 576, area: Self.crop, quality: 0.7, context: CIContext())!
-        let g = Self.litOutside(Self.luma(out.jpeg), box: guardBox, slack: 4)
+        let out = Self.maskedJPEG(light, windows: [moved], area: Self.crop)!
+        let g = Self.litOutside(Self.luma(out), box: guardBox, slack: 4)
         let share = Double(g.lit) / Double(g.area)
         #expect(share > 0.04 && share < 0.09)
         // The same shift of the dark-mode fixture barely registers.
         let dark = Self.image(872, 576) { x, y in x >= movedBox.0 && x < movedBox.2 && y >= movedBox.1 && y < movedBox.3 ? 35 : 220 }
-        let d = ScreenCapturer.maskedJPEG(dark, windows: [moved], width: 872, height: 576, area: Self.crop, quality: 0.7, context: CIContext())!
-        #expect(Self.litOutside(Self.luma(d.jpeg), box: guardBox, slack: 4).lit < 50)
+        let d = Self.maskedJPEG(dark, windows: [moved], area: Self.crop)!
+        #expect(Self.litOutside(Self.luma(d), box: guardBox, slack: 4).lit < 50)
     }
 }

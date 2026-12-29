@@ -772,6 +772,21 @@ We alternated all six orders twice with [Freefall 0.5.0](https://github.com/wali
 
 The two Let it Cook builds also checked six sets of 216 [gradual changes](../app/Tests/LetItCookClientTests/FrameGateDriftTests.swift), varying the channel, row, stride and dimensions. Detection rose from 648 to 1,296. The old build missed reversals and slow fades interrupted by an animation. Neither flagged any of 216 changes within tolerance. Both caught all 10,976 earlier generated edits. These cases use sampled locations. Changes between samples can still escape detection. At 1280 × 800 the range buffer retains 1,382,400 bytes instead of 691,200, eliminating the second 691,200-byte allocation on every comparison.
 
+### Encoding Mac heartbeats
+
+Six orders of three optimized Swift builds timed [frame emission](../app/Sources/LetItCookClient/Capture.swift) on synthetic 1280 × 800 BGRA buffers. Each case took eight warmups and 60 timed calls per process. Entries are medians of process p50 / p95 in milliseconds. The fixtures supplied window lists and password masks. Timings exclude ScreenCaptureKit delivery, Accessibility scans, transport and model calls.
+
+| Frame | [Freefall 0.5.0](https://github.com/walidboulanouar/freefall/tree/548a00995765f6f5c8c3d8b6a3b9ddf98026ba88) | [52b61c8](https://github.com/wisdom222/let-it-cook/commit/52b61c8) | Visible pixels |
+|---|---:|---:|---:|
+| Quiet display | 3.30 / 3.64 | 9.32 / 9.91 | 0.17 / 0.21 |
+| One quiet private window | 3.31 / 3.68 | 8.81 / 9.55 | 0.18 / 0.26 |
+| Two overlapping quiet windows | 3.37 / 3.70 | 9.04 / 9.95 | 0.21 / 0.28 |
+| Quiet display with a masked field | 3.35 / 3.65 | 8.73 / 9.24 | 0.18 / 0.24 |
+| Typing with a reported change | 8.64 / 9.32 | 9.10 / 9.63 | 9.10 / 9.49 |
+| Different pixels on every heartbeat | 12.22 / 12.50 | 8.60 / 9.08 | 8.78 / 9.40 |
+
+All eight cases, including changes outside a private window and a mix of layout changes and holds, matched on JPEG digests, mask checks and frame counts. The four quiet cases reused 67 of 68 JPEGs. Median peak process RSS was 64.7, 62.1 and 65.7 MiB respectively. The comparison stores at most one 1280 × 1280 BGRA image (6.25 MiB) in addition to one JPEG. On a separate 2,600-layout sweep, all 15,600 comparisons agreed with an independent per-pixel mask. See the [privacy and heartbeat tests](../app/Tests/LetItCookClientTests/QuietStreamTests.swift).
+
 ### Waiting for the latest Mac picture
 
 Four alternating pairs of Python processes compared [f4c6bdf](https://github.com/wisdom222/let-it-cook/commit/f4c6bdf2a4c5603153852f2c2803bb6d9d73094a) with grouped notifications. Timings are medians of process medians. Each Live case used 32 synthetic 320 × 160 JPEGs and a fake backend. From replacing a pending JPEG with a fully described screen to backend receipt took 52.51 → 0.075 ms. Replacing it with 11 frames took 52.49 → 0.078 ms. The old path waited out the superseded frame's metadata allowance. This excludes capture, upload and model time.

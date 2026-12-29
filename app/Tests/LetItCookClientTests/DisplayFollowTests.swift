@@ -50,6 +50,8 @@ import LetItCookCore
             c.emit(pixels, width: 160, height: 120, changed: [], area: original)
         }
         #expect(frames.map { $0.meta.window_revision } == [1, 1, 2, 3, 4, 5, 6])
+        #expect(c.reusedJPEGs == 1)
+        #expect(frames.map(\.changedRect) == [[0, 0, 160, 120], []] + Array(repeating: [0, 0, 160, 120], count: 5))
         #expect(frames[0].jpeg == frames[2].jpeg && frames[0].meta.windows == frames[2].meta.windows)
         let json = String(decoding: try JSONEncoder().encode(frames.map(\.meta)), as: UTF8.self)
         #expect(json.contains("window_revision") && !json.contains("93301") && !json.contains("93302"))

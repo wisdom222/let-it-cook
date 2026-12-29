@@ -44,6 +44,124 @@ import Testing
     /// Wait until what the capture queue was given has run.
     func drain(_ c: ScreenCapturer) { c.queue.sync {} }
 
+    @Test func aHeartbeatChecksFreshPixelsAndMasksEvenWhenTheGridIsQuiet() throws {
+        let (c, box) = try capturer(quiet: 1.5)
+        let pb = try SecureFieldMaskTests.white()
+        let full = [0, 0, 160, 120], dot = [3, 4, 1, 1]
+        var verdict = SecureFieldMask.Verdict.mask([])
+        var checks = 0
+        c.secureFields = { _, _ in checks += 1; return verdict }
+        func emit(_ change: [Int] = []) {
+            c.emit(pb, width: 160, height: 120, changed: change, area: c.display, captured: c.clock.now())
+        }
+        emit()
+        emit()
+        #expect(c.reusedJPEGs == 1 && checks == 2)
+        #expect(box.frames.map(\.changedRect) == [full, []])
+        #expect(box.frames[0].jpeg == box.frames[1].jpeg && box.frames[1].seq == 2)
+        #expect(box.frames[1].captured! > box.frames[0].captured!)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let top = CVPixelBufferGetBaseAddress(pb)!.assumingMemoryBound(to: UInt32.self)
+        top.update(repeating: 0xff000000, count: 8 * CVPixelBufferGetBytesPerRow(pb) / 4)
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        emit()
+        #expect(c.reusedJPEGs == 1 && box.frames.last?.changedRect == full)
+        #expect(box.frames[2].jpeg != box.frames[1].jpeg)
+        verdict = .mask([SecureFieldMaskTests.field])
+        emit(dot)
+        emit()
+        #expect(c.reusedJPEGs == 1 && box.frames[3].changedRect == full)
+        #expect(MaskTests.luma(box.frames[4].jpeg).px[20 * 160 + 60] < 10)
+        verdict = .mask([])
+        emit()
+        #expect(box.frames.last?.changedRect == full && c.reusedJPEGs == 1)
+        verdict = .hold(.focusedUnknown)
+        emit(dot)
+        verdict = .mask([])
+        emit()
+        emit()
+        #expect(box.frames.count == 8 && checks == 9 && c.reusedJPEGs == 2)
+        #expect(box.frames[6].changedRect == full && box.frames[7].changedRect == [])
+        emit(dot)
+        emit()
+        #expect(box.frames[8].changedRect == dot && c.reusedJPEGs == 2)
+    }
+
+    @Test func aDifferentProfileOrASuspensionInvalidatesMatchingBytes() throws {
+        let (c, box) = try capturer(quiet: 1.5)
+        let pb = try SecureFieldMaskTests.white()
+        func emit(_ name: CFString) {
+            CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, CGColorSpace(name: name)!, .shouldPropagate)
+            c.emit(pb, width: 160, height: 120, changed: [], area: c.display)
+        }
+        emit(CGColorSpace.sRGB)
+        emit(CGColorSpace.sRGB)
+        emit(CGColorSpace.displayP3)
+        #expect(c.reusedJPEGs == 1 && box.frames.last?.changedRect == [0, 0, 160, 120])
+        c.process(nil, status: .suspended, displayTime: nil, captured: nil)
+        c.process(nil, status: .started, displayTime: nil, captured: c.clock.now())
+        emit(CGColorSpace.displayP3)
+        #expect(c.reusedJPEGs == 1 && box.frames.last?.changedRect == [0, 0, 160, 120])
+    }
+
+    @Test func emptyCallbacksCannotStarveOrCancelAQuietStreamSnapshot() throws {
+        let (c, box) = try capturer(quiet: 1.5, answer: false)
+        c.process(nil, status: .idle, displayTime: nil, captured: c.clock.now())
+        c.requestSnapshot()
+        c.process(nil, status: .complete, displayTime: nil, captured: c.clock.now())
+        box.pending?(try SecureFieldMaskTests.white())
+        drain(c)
+        #expect(box.asked == 1 && box.frames.count == 1)
+    }
+
+    @Test func matchingVisibleRowsExcludePaddingAndOffWindowPixels() throws {
+        let pb = try SecureFieldMaskTests.white()
+        let rect = CGRect(x: 13, y: 98, width: 20, height: 15)
+        var bytes = Data()
+        #expect(!ScreenCapturer.match(pb, windows: [rect], fields: [], pixels: &bytes))
+        #expect(bytes == Data(repeating: 255, count: 20 * 15 * 4))
+        for (x, y, outside) in [(12, 7, true), (33, 10, true), (13, 6, true), (20, 22, true),
+                                (13, 7, false), (32, 21, false)] {
+            CVPixelBufferLockBaseAddress(pb, [])
+            let p = CVPixelBufferGetBaseAddress(pb)! + y * CVPixelBufferGetBytesPerRow(pb) + x * 4
+            p.storeBytes(of: UInt8(0), as: UInt8.self)
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            #expect(ScreenCapturer.match(pb, windows: [rect], fields: [], pixels: &bytes) == outside)
+            CVPixelBufferLockBaseAddress(pb, [])
+            let restore = CVPixelBufferGetBaseAddress(pb)! + y * CVPixelBufferGetBytesPerRow(pb) + x * 4
+            restore.storeBytes(of: UInt8(255), as: UInt8.self)
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            #expect(ScreenCapturer.match(pb, windows: [rect], fields: [], pixels: &bytes) == outside)
+        }
+        for invalid in [CGRect.zero, .infinite, rect.offsetBy(dx: -14, dy: 0), rect.offsetBy(dx: 0.5, dy: 0)] {
+            #expect(!ScreenCapturer.match(pb, windows: [invalid], fields: [], pixels: &bytes))
+            #expect(bytes.isEmpty)
+        }
+    }
+
+    @Test func theComparisonStoresOnlyTheUnionOfWindowsMinusAllMaskedFields() throws {
+        let pb = try SecureFieldMaskTests.white()
+        let left = CGRect(x: 4, y: 8, width: 40, height: 60), right = left.offsetBy(dx: 20, dy: 0)
+        let field = CGRect(x: 24, y: 24, width: 20, height: 20)
+        var bytes = Data()
+        func match() -> Bool {
+            ScreenCapturer.match(pb, windows: [left, right, left], fields: [field, field.offsetBy(dx: -10, dy: 0)], pixels: &bytes)
+        }
+        #expect(!match() && bytes.count == (60 * 60 - 30 * 20) * 4)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = CVPixelBufferGetBaseAddress(pb)!, stride = CVPixelBufferGetBytesPerRow(pb)
+        for y in 0..<120 {
+            for x in 0..<160 {
+                let hidden = y < 52 || y >= 112 || x < 4 || x >= 64 || (76..<96).contains(y) && (14..<44).contains(x)
+                if hidden { (base + y * stride + x * 4).storeBytes(of: UInt32(0), as: UInt32.self) }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        #expect(match() && bytes.allSatisfy { $0 == 255 })
+        #expect(!ScreenCapturer.match(pb, windows: nil, fields: [CGRect(x: 0, y: 0, width: 160, height: 120)], pixels: &bytes))
+        #expect(bytes.isEmpty)
+    }
+
     @Test func onlyPrivateWritesStillWaitingForAFrameRequestOnePicture() throws {
         let (screen, screenBox) = try capturer(quiet: 0.2)
         screen.requestSnapshot(afterWrite: screen.clock.now())

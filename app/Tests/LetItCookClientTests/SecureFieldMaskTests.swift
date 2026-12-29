@@ -1,6 +1,5 @@
 import ApplicationServices
 import CoreGraphics
-import CoreImage
 import CoreVideo
 import Foundation
 import Testing
@@ -50,11 +49,12 @@ import Testing
         }
     }
 
-    @Test func noFieldsLeavesTheFrameAsIs() {
-        let img = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 120))
-        #expect(ScreenCapturer.redacted(img, fields: [], width: 160, height: 120, area: Self.area) === img)
-        let off = ScreenCapturer.redacted(img, fields: [CGRect(x: 0, y: 0, width: 10, height: 10)], width: 160, height: 120, area: Self.area)
-        #expect(off.extent == img.extent)
+    @Test func fieldMasksIncludeOnlyVisibleFieldsWithTheirSafetyMargin() {
+        let map = Mapping(shotW: 160, shotH: 120, display: Self.area)
+        let off = CGRect(x: 0, y: 0, width: 10, height: 10)
+        #expect(ScreenCapturer.fieldMasks([], mapping: map).isEmpty)
+        #expect(ScreenCapturer.fieldMasks([off], mapping: map).isEmpty)
+        #expect(ScreenCapturer.fieldMasks([off, Self.field], mapping: map) == [CGRect(x: 38, y: 84, width: 44, height: 28)])
     }
 
     @Test func heldFramesAreNotSentAndSayWhyOnce() throws {
