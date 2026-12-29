@@ -11,11 +11,14 @@ import LetItCookCore
         for id in ["com.apple.Passwords", "COM.APPLE.SECURITYAGENT", "com.apple.keychainaccess",
                    "com.1password.1password", "com.agilebits.onepassword-osx", "com.agilebits.onepassword7",
                    "com.bitwarden.desktop", "org.keepassxc.keepassxc", "me.proton.pass.electron",
-                   "com.lastpass.LastPass", "com.dashlane.Dashlane", "ch.protonmail.pass"] {
+                   "com.lastpass.LastPass", "com.dashlane.Dashlane", "ch.protonmail.pass",
+                   "com.markmcguill.strongbox.mac", "com.markmcguill.strongbox", "com.hicknhacksoftware.MacPass",
+                   "com.keepassium.mac", "com.keepassium.ios", "com.apple.Passwords-Settings.extension"] {
             #expect(Guard.protected(id, "Renamed"))
         }
         for name in ["1Password 8", "KeePassXC", "Proton Pass", "Bitwarden", "Dashlane", "Keychain Access",
-                     "LastPass", "Passwords", "密码", "密碼", "钥匙串访问", "鑰匙圈存取"] {
+                     "LastPass", "Passwords", "密码", "密碼", "钥匙串访问", "鑰匙圈存取",
+                     "Strongbox Pro", "Strong Box", "Mac-Pass", "KeePassium"] {
             #expect(Guard.protected(nil, name))
         }
         for name in ["Safari", "Mail", "Discuss Passwords", "My 1Password notes", "Passwords.txt", ""] {
@@ -49,8 +52,23 @@ import LetItCookCore
         }
     }
 
+    @Test func paneTranslationsOnlyExtendTheBuiltInNames() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fallback = Guard.paneTitles(in: root.path)
+        #expect(fallback.contains("密码") && fallback.contains("autofillpasswords"))
+        let folder = root.appendingPathComponent("fr.lproj"), file = folder.appendingPathComponent("InfoPlist.strings")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: file)
+        #expect(Guard.paneTitles(in: root.path) == fallback)
+        let names = ["CFBundleDisplayName": "Mots de passe", "AutoFill & Passwords": "Remplissage…", "other": "About"]
+        try PropertyListSerialization.data(fromPropertyList: names, format: .binary, options: 0).write(to: file)
+        #expect(Guard.paneTitles(in: root.path) == fallback.union(["motsdepasse", "remplissage"]))
+    }
+
     @Test func passwordPanesAreSpecificToSystemSettings() {
-        for title in ["Passwords", "密码", "密碼"] {
+        for title in ["Passwords", "密码", "密碼", " Passwords…", "密 碼", "（密码）",
+                      "AutoFill & Passwords", "自动填充与密码", "自動填寫與密碼"] {
             let rows: NSArray = [row(1, "Settings", title), row(1, "Settings", "Accessibility"), row(2, "Mail", title)]
             let rects = Guard.rects(rows) { $0 == 1 ? "com.apple.systempreferences" : "com.apple.mail" }
             #expect(rects == [SecureFieldMaskTests.field])

@@ -1,6 +1,7 @@
 """Exercise the Mac device boundaries without opening any device or posting events."""
 
 import asyncio
+import plistlib
 import sys
 from types import SimpleNamespace
 
@@ -38,8 +39,30 @@ def test_session_must_be_active(monkeypatch, info, active):
             displays.pick_display()
 
 
+def test_password_panes_use_only_the_system_display_names(tmp_path):
+    assert "密码" in backends._pane_titles(tmp_path / "missing")
+    for tag, content in {
+        "broken": b'<?xml version="1.0"?><plist><string>truncated',
+        "fr": plistlib.dumps(
+            {"CFBundleDisplayName": "Mots de passe", "AutoFill & Passwords": "Remplissage…", "other": "About"}
+        ),
+        "empty": plistlib.dumps({"CFBundleDisplayName": "…", "AutoFill & Passwords": 0}),
+    }.items():
+        folder = tmp_path / f"{tag}.lproj"
+        folder.mkdir()
+        (folder / "InfoPlist.strings").write_bytes(content)
+    names = backends._pane_titles(tmp_path)
+    assert {"motsdepasse", "remplissage", "passwords"} <= names and not {"", "about", "0"} & names
+
+
 def test_window_owner_key_contains_only_pids_and_password_pane_flags(monkeypatch):
-    rows = [{"pid": 5, "title": "Private note"}, {"pid": 7, "title": "密碼"}, {"pid": 7}]
+    rows = [
+        {"pid": 5, "title": "Private note"},
+        {"pid": 7, "title": " 密 碼…"},
+        {"pid": 7},
+        {"pid": 9, "title": "AutoFill & Passwords"},
+        {"pid": 11, "title": "自动填充与密码"},
+    ]
     q = SimpleNamespace(
         kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
@@ -48,7 +71,7 @@ def test_window_owner_key_contains_only_pids_and_password_pane_flags(monkeypatch
         CGWindowListCopyWindowInfo=lambda *_: rows,
     )
     monkeypatch.setitem(sys.modules, "Quartz", q)
-    assert backends._window_owners() == {(5, False), (7, True), (7, False)}
+    assert backends._window_owners() == {(5, False), (7, True), (7, False), (9, True), (11, True)}
     rows = None
     with pytest.raises(backends.CaptureError):
         backends._window_owners()
@@ -67,9 +90,17 @@ def test_screenshot_filter_always_excludes_password_managers(monkeypatch):
     private = [
         app("com.example.Excluded", "User choice"),
         app("com.apple.Passwords", "Renamed"),
+        app("com.apple.Passwords-Settings.extension", "Renamed"),
         app("COM.AGILEBITS.ONEPASSWORD7", "Renamed"),
         app("com.apple.SecurityAgent", "System"),
         app("com.bitwarden.desktop", "Other"),
+        app("com.markmcguill.strongbox.mac", "Renamed"),
+        app("com.markmcguill.strongbox", "Renamed"),
+        app("com.hicknhacksoftware.MacPass", "Renamed"),
+        app("com.keepassium.mac", "Renamed"),
+        app("com.keepassium.ios", "Renamed"),
+        app(None, "Strongbox Pro"),
+        app(None, "Mac-Pass"),
         app(None, "Proton Pass"),
         SimpleNamespace(bundleIdentifier=lambda: "com.apple.systempreferences", processID=lambda: 4),
     ]

@@ -176,14 +176,15 @@ public enum AXSearch {
 
     typealias Focus = (role: String, title: String, context: String)
 
-    static func focus(of a: NSRunningApplication?, document: Bool) -> (info: Focus, window: AXNode?, password: AXNode?)? {
+    static func focus(of a: NSRunningApplication?, document: Bool, passwordOnly: Bool = false) -> (info: Focus, window: AXNode?, password: AXNode?)? {
         guard let a, !CredentialWindows.hidden(a) else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         let labels = AXNode.labels + [kAXParentAttribute] + (document ? FindBar.visibility : [])
-        guard let f = root.focused, let fields = f.read(labels + ["AXPlaceholderValue", kAXHelpAttribute]),
+        guard let f = root.focused, let fields = f.read(passwordOnly ? AXNode.roleKeys : labels + ["AXPlaceholderValue", kAXHelpAttribute]),
               let (raw, subrole) = AXNode.kind(fields) else { return nil }
         if isSecure(role: raw, subrole: subrole) { return (("AXSecureTextField", "", ""), nil, f) }
+        guard !passwordOnly else { return nil }
         let role = reportedRole(role: raw, subrole: subrole)
         func text(_ key: String) -> String { AXNode.text(fields[key]) ?? "" }
         var title = ElementContext.name(title: text(kAXTitleAttribute), label: text(kAXDescriptionAttribute),
@@ -193,9 +194,10 @@ public enum AXSearch {
         var window: AXNode?
         var p = try? f.link(fields[kAXParentAttribute])
         for _ in 0..<12 {
-            guard let n = p, let fields = n.read(inspect ? labels + FindBar.windowKeys : labels),
-                  let (parentRole, subrole) = AXNode.kind(fields),
-                  parentRole != "AXApplication" else { break }
+            guard let n = p else { break }
+            guard let fields = n.read(inspect ? labels + FindBar.windowKeys : labels),
+                  let (parentRole, subrole) = AXNode.readableKind(fields) else { return nil }
+            if parentRole == "AXApplication" { break }
             let own = AXNode.text(fields[kAXTitleAttribute])?.nilIfEmpty ?? AXNode.text(fields[kAXDescriptionAttribute]) ?? ""
             // Reuse this walk. The menu action rechecks both the window and focus before acting.
             if inspect {

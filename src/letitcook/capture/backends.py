@@ -7,8 +7,13 @@ On macOS 14+, SCScreenshotManager with an SCContentFilter
 
 from __future__ import annotations
 
+import plistlib
+import re
 import threading
 import time
+from functools import cache
+from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from PIL import Image
 
@@ -48,14 +53,38 @@ def _wait(fn, timeout: float = 5.0):
 
 
 _PRIVATE_APPS = frozenset(
-    """com.apple.passwords com.apple.securityagent com.apple.keychainaccess
+    """com.apple.passwords com.apple.passwords-settings.extension com.apple.securityagent com.apple.keychainaccess
     com.1password.1password com.agilebits.onepassword7 com.agilebits.onepassword-osx
     com.bitwarden.desktop org.keepassxc.keepassxc com.dashlane.dashlane com.dashlane.dashlanephonefinal
-    com.lastpass.lastpass me.proton.pass.electron ch.protonmail.pass""".split()
+    com.lastpass.lastpass me.proton.pass.electron ch.protonmail.pass com.keepassium.mac com.keepassium.ios
+    com.markmcguill.strongbox.mac com.markmcguill.strongbox com.hicknhacksoftware.macpass""".split()
 )
 
 
 _PASSWORDS = ("passwords", "密码", "密碼")
+_VAULTS = tuple("1password bitwarden keepass dashlane lastpass protonpass keychainaccess strongbox macpass".split())
+_SEPARATORS = re.compile(r"[\W_]+")
+
+
+def _normalized(name):
+    return _SEPARATORS.sub("", name.lower()) if name else ""
+
+
+@cache
+def _pane_titles(
+    root=Path("/System/Cryptexes/App/System/Library/CoreServices/PasswordsSettingsExtension.appex/Contents/Resources"),
+):
+    titles = {*_PASSWORDS, "autofillpasswords", "自动填充与密码", "自動填寫與密碼"}
+    for path in root.glob("*.lproj/InfoPlist.strings"):
+        try:
+            strings = plistlib.loads(path.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+            continue
+        if isinstance(strings, dict):
+            for key in ("CFBundleDisplayName", "AutoFill & Passwords"):
+                if isinstance(name := strings.get(key), str):
+                    titles.add(_normalized(name))
+    return titles - {""}
 
 
 def _window_owners():
@@ -65,21 +94,16 @@ def _window_owners():
     rows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
     if rows is None:
         raise CaptureError("Cannot check which apps are on screen")
-    return frozenset((w[q.kCGWindowOwnerPID], (w.get(q.kCGWindowName) or "").lower() in _PASSWORDS) for w in rows)
+    panes = _pane_titles()
+    return frozenset((w[q.kCGWindowOwnerPID], _normalized(w.get(q.kCGWindowName)) in panes) for w in rows)
 
 
 def _private_app(app, excluded, owners):
     bundle = (app.bundleIdentifier() or "").lower()
     if bundle in excluded or (bundle == "com.apple.systempreferences" and (app.processID(), True) in owners):
         return True
-    name = "".join(c for c in (app.applicationName() or "").lower() if c.isalnum())
-    return (
-        name in _PASSWORDS
-        or name in ("钥匙串访问", "鑰匙圈存取")
-        or name.startswith(
-            ("1password", "bitwarden", "keepass", "dashlane", "lastpass", "protonpass", "keychainaccess")
-        )
-    )
+    name = _normalized(app.applicationName())
+    return name in _PASSWORDS or name in ("钥匙串访问", "鑰匙圈存取") or name.startswith(_VAULTS)
 
 
 class SCKBackend:

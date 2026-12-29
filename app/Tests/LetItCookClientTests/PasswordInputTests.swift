@@ -9,7 +9,8 @@ struct PasswordInputTests {
     let other = AXNode.application(pid: 999_992)
 
     @MainActor @Test(arguments: ["once", "cancel", "timeout", "changed", "different", "lost", "flag", "command",
-                                "text", "held", "missing", "unattended", "stopped", "replaced"])
+                                "text", "held", "missing", "unattended", "stopped", "replaced",
+                                "secure", "before", "reply", "approved", "queued", "roundtrip"])
     func approvalNeedsThePillCommandAndField(_ scenario: String) async {
         var cfg = SessionConfig()
         cfg.mode = .drive
@@ -29,6 +30,8 @@ struct PasswordInputTests {
         var replies = [Bool](), results = [ExecOutcome]()
         s.connection.sentTap = { if let reply = try? $0.payload(ConfirmReply.self) { replies.append(reply.approved) } }
         s.events.commandDone = { _, out in results.append(out) }
+        var secure = scenario == "secure"
+        s.secureInput = { secure }
         s.publishState()
         s.lastPassword = scenario == "missing" ? nil : field
         let model = overlay.model
@@ -38,22 +41,35 @@ struct PasswordInputTests {
         var request = ConfirmRequest(confirmID: "approval", cmdID: "one", summary: "Do something else", countdown: 10)
         let line = #"type "café""#
         request.password_line = line
+        if scenario == "before" { secure = true }
         s.confirm(request)
         if let prompt = model.confirm?.summary { #expect(prompt == "Type 4 characters into this password field") }
         if scenario == "changed" { s.lastPassword = other; s.lastPassword = field }
         if scenario == "replaced" { s.confirm(.init(confirmID: "new", cmdID: "two", summary: "Send", countdown: 10)) }
         now += scenario == "timeout" ? 15 : 1
+        if scenario == "reply" { secure = true }
         model.answerConfirm(scenario != "cancel", source: .click)
+        if scenario == "approved" { secure = true }
         if scenario == "stopped" { s.halt(nack: nil) }
         if scenario == "held" { _ = s.executor.execute(.hold(key: "shift"), mapping: nil) }
-        let allowed = scenario == "once"
+        let allowed = scenario == "once" || scenario == "secure"
         if allowed { #expect(replies == [true]) }
-        if ["missing", "cancel", "timeout", "unattended", "changed"].contains(scenario) { #expect(replies == [false]) }
+        if ["missing", "cancel", "timeout", "unattended", "changed", "before", "reply"].contains(scenario) { #expect(replies == [false]) }
         var cmd = WireCommand(cmdID: scenario == "command" ? "two" : "one", line: line, mode: "drive")
         if scenario == "text" { cmd.line = line.decomposedStringWithCanonicalMapping }
         if scenario != "flag" { cmd.password_field = true }
         s.queue = [cmd, cmd]
+        s.work.suspend()
         s.pump()
+        if scenario == "queued" || scenario == "roundtrip" {
+            secure = true
+            if scenario == "roundtrip" {
+                s.publishState(force: true)
+                secure = false
+                s.publishState(force: true)
+            }
+        }
+        s.work.resume()
         let end = Date().addingTimeInterval(1)
         while results.count < 2 && Date() < end { try? await Task.sleep(nanoseconds: 1_000_000) }
         #expect(results.map(\.ok) == [allowed, false])

@@ -514,6 +514,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var front_revision: UInt32? = nil
     public var pointer: Point
     public var ax_focus: Focus?
+    /// Revoke control text and pending references while masked frames may continue.
+    public var controls_hidden: Bool? = nil
     /// Why screen sharing is paused, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil

@@ -88,6 +88,15 @@ import Testing
         #expect(ElementContext.inheritedDialogText(menu) == "")
     }
 
+    @Test func protectedParentsNeverContributeOrInheritDialogText() {
+        let dialog = FakeNode("AXWindow", subrole: "AXDialog", title: "Outer")
+        for role in ["AXSheet", "AXGroup", "AXTextField"] {
+            let hidden = dialog.add(FakeNode(role, subrole: "AXSecureTextField", title: "Private"))
+            let menu = hidden.add(FakeNode("AXMenu"))
+            #expect(ElementContext.inheritedDialogText(menu).isEmpty)
+        }
+    }
+
     @Test func aMenuInASheetTakesTheNearestDialog() {
         let app = FakeNode("AXApplication")
         let window = app.add(FakeNode("AXWindow", subrole: "AXDialog", title: "Preferences"))

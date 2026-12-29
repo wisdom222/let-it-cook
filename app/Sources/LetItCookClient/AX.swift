@@ -25,13 +25,34 @@ public struct AXNode: CustomStringConvertible {
     }
 
     typealias Attributes = [String: AnyObject]
-    static let roleKeys = [kAXRoleAttribute, kAXSubroleAttribute]
+    static let privacyKeys = [kAXSubroleAttribute, "AXProtectedContent"]
+    static let roleKeys = [kAXRoleAttribute] + privacyKeys
     static let labels = roleKeys + [kAXTitleAttribute, kAXDescriptionAttribute]
 
+    private static func privacy(_ fields: Attributes) -> (subrole: String, hidden: Bool)? {
+        guard fields[kAXSubroleAttribute] == nil || fields[kAXSubroleAttribute] is String else { return nil }
+        let sub = fields[kAXSubroleAttribute] as? String ?? ""
+        guard let flag = fields["AXProtectedContent"] else { return (sub, false) }
+        guard CFGetTypeID(flag) == CFBooleanGetTypeID(), let hidden = flag as? Bool else { return nil }
+        return (sub, hidden)
+    }
+
     static func kind(_ fields: Attributes) -> (role: String, subrole: String)? {
-        guard let role = fields[kAXRoleAttribute] as? String, !role.isEmpty,
-              fields[kAXSubroleAttribute] == nil || fields[kAXSubroleAttribute] is String else { return nil }
-        return (role, fields[kAXSubroleAttribute] as? String ?? "")
+        // Private content may be a whole group. Only a real password role supports password approval.
+        guard let role = fields[kAXRoleAttribute] as? String, !role.isEmpty, let (sub, hidden) = privacy(fields),
+              sub != "AXSecureTextField" || role == "AXTextField" || role == "AXSecureTextField",
+              !hidden || AXSearch.isSecure(role: role, subrole: sub) else { return nil }
+        return (role, sub)
+    }
+
+    static func maskSubrole(_ fields: Attributes) -> String? {
+        privacy(fields).map { $0.hidden ? "AXSecureTextField" : $0.subrole }
+    }
+
+    static func readableKind(_ fields: Attributes) -> (role: String, subrole: String)? {
+        guard let kind = kind(fields), kind.role != "AXUnknown",
+              !AXSearch.isSecure(role: kind.role, subrole: kind.subrole) else { return nil }
+        return kind
     }
 
     /// Ignore only absent attributes. Any other per-slot failure invalidates
@@ -69,11 +90,14 @@ public struct AXNode: CustomStringConvertible {
     }
 
     public var role: String { string(kAXRoleAttribute) ?? "" }
-    public var subrole: String { string(kAXSubroleAttribute) ?? "" }
+    public var subrole: String { read(Self.privacyKeys).flatMap(Self.maskSubrole) ?? "AXSecureTextField" }
     public var title: String { string(kAXTitleAttribute) ?? "" }
     public var identifier: String { string(kAXIdentifierAttribute) ?? "" }
     public var label: String { string(kAXDescriptionAttribute) ?? "" }
-    public var value: String? { string(kAXValueAttribute) }
+    public var value: String? {
+        guard let fields = read(Self.roleKeys + [kAXValueAttribute]), Self.readableKind(fields) != nil else { return nil }
+        return Self.text(fields[kAXValueAttribute])
+    }
     public var enabled: Bool { (attr(kAXEnabledAttribute) as? Bool) ?? true }
     public var pid: pid_t {
         var p: pid_t = 0
@@ -212,8 +236,9 @@ public struct AXNode: CustomStringConvertible {
         var seen = 0
         while let n = stack.popLast(), seen < maxNodes {
             seen += 1
+            if n.isSecure { continue }
             if match(n) { return n }
-            if !n.isSecure { stack.append(contentsOf: n.children.reversed()) }
+            stack.append(contentsOf: n.children.reversed())
         }
         return nil
     }
@@ -228,23 +253,47 @@ public struct AXNode: CustomStringConvertible {
 
     /// A password field (NSSecureTextField reports role AXTextField with
     /// subrole AXSecureTextField). Its value is never read back or reported.
-    public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
+    public var isSecure: Bool { read(Self.roleKeys).flatMap(Self.readableKind) == nil }
 
     public var summary: [String: String] {
-        guard CredentialWindows.readable(pid), let fields = read(Self.labels + [kAXIdentifierAttribute]),
-              let kind = Self.kind(fields) else { return [:] }
-        var d = ["role": kind.role]
+        guard CredentialWindows.readable(pid) else { return [:] }
+        return Self.summary(read)
+    }
+
+    package var probeText: String? {
+        guard CredentialWindows.readable(pid), let fields = Self.content(read, keys: [kAXValueAttribute, kAXTitleAttribute]) else { return nil }
+        return Self.text(fields[kAXValueAttribute]) ?? Self.text(fields[kAXTitleAttribute]) ?? ""
+    }
+
+    /// Check privacy before requesting text and in the same batch as the text.
+    static func content(_ read: ([String]) -> Attributes?, keys: [String],
+                        allows: (String, String?) -> Bool = { _, _ in true }) -> Attributes? {
+        guard let before = read(roleKeys), let first = readableKind(before), allows(first.role, before[kAXSubroleAttribute] as? String),
+              let fields = read(roleKeys + keys), let current = kind(fields), current == first,
+              (fields[kAXSubroleAttribute] == nil) == (before[kAXSubroleAttribute] == nil) else { return nil }
+        return fields
+    }
+
+    static func summary(_ read: ([String]) -> Attributes?) -> [String: String] {
+        let keys = [kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute, kAXValueAttribute]
+        guard let fields = content(read, keys: keys) else { return [:] }
+        var d = [String: String]()
+        d["role"] = fields[kAXRoleAttribute] as? String
         d["title"] = Self.text(fields[kAXTitleAttribute])?.nilIfEmpty
         d["id"] = Self.text(fields[kAXIdentifierAttribute])?.nilIfEmpty
         d["label"] = Self.text(fields[kAXDescriptionAttribute])?.nilIfEmpty
-        if !AXSearch.isSecure(role: kind.role, subrole: kind.subrole), let v = value?.nilIfEmpty { d["value"] = String(v.prefix(200)) }
+        if let v = Self.text(fields[kAXValueAttribute])?.nilIfEmpty { d["value"] = String(v.prefix(200)) }
         return d
     }
 
-    public var description: String {
+    public var description: String { describe() }
+
+    package func describe(includeID: Bool = false) -> String {
         let d = summary
         let name = d["title"] ?? d["label"] ?? d["id"]
-        return (d["role"] ?? "") + (name.map { " '\($0)'" } ?? "") + (d["value"].map { " value='\($0.prefix(60))'" } ?? "")
+        let value = d["value"].map { " value='\($0.prefix(60))'" } ?? ""
+        let id = includeID ? d["id"].map { " #\($0)" } ?? "" : ""
+        return (d["role"] ?? "") + (name.map { " '\($0)'" } ?? "") + value + id
     }
 }
 

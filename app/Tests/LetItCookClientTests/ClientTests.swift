@@ -10,6 +10,7 @@ import Testing
 /// An established session for offline tests that inject messages without a socket.
 func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster? = nil) -> ClientSession {
     let session = ClientSession(config: config, overlay: overlay, poster: poster)
+    session.secureInput = { false }
     session.brainVerified = true
     return session
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import LetItCookClient
 import LetItCookCore
 
@@ -9,11 +10,16 @@ enum Probe {
             exec?.releaseAll()
             fail("Mac inactive. Run the command again when you return.")
         }
+        if IsSecureEventInputEnabled() {
+            exec?.releaseAll()
+            fail("Secure Input is active. Try again after leaving the protected field.")
+        }
     }
 
     static func app(_ name: String) -> NSRunningApplication {
         checkDesktop()
         guard let a = Apps.find(name) else { fail("app '\(name)' is not running") }
+        guard !CredentialWindows.hidden(a) else { fail("cannot inspect a protected app") }
         return a
     }
 
@@ -33,10 +39,12 @@ enum Probe {
         let root = AXNode.application(pid: app(name).processIdentifier)
         func walk(_ n: AXNode, _ d: Int) {
             checkDesktop()
+            let text = n.describe(includeID: true)
+            guard !text.isEmpty else { return }
             let f = n.frame.map { String(format: " @%.0f,%.0f %.0fx%.0f", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
-            let id = n.identifier
-            print(String(repeating: "  ", count: d) + n.description + (id.isEmpty ? "" : " #\(id)") + f)
-            if d < depth, !n.isSecure { for c in n.children { walk(c, d + 1) } }
+            checkDesktop()
+            print(String(repeating: "  ", count: d) + text + f)
+            if d < depth { for c in n.children { walk(c, d + 1) } }
         }
         // Windows only: the menu bar holds system menus (recent items etc.).
         print(root.description)
@@ -71,8 +79,7 @@ enum Probe {
 
     static func read(app name: String, id: String) -> String {
         let n = node(app: name, id: id)
-        guard !n.isSecure else { fail("cannot read a secure field") }
-        let value = n.value ?? n.title
+        guard let value = n.probeText else { fail("cannot read a protected or unavailable field") }
         checkDesktop()
         return value
     }

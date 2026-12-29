@@ -8,7 +8,7 @@ enum ApplicationNames {
 
     /// Read small translation tables once per lookup. Only Bundle can confirm
     /// a match. An unknown layout or oversized resource uses Bundle directly.
-    private static func translations(_ file: String) -> NSDictionary? {
+    static func translations(_ file: String) -> NSDictionary? {
         var info = stat()
         guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 1_048_576,
               let data = FileManager.default.contents(atPath: file) else { return nil }

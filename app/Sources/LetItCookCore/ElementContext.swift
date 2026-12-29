@@ -96,8 +96,9 @@ public enum ElementContext {
         var depth = 0
         while let a = p, depth < maxDepth {
             depth += 1
-            let role = a.role
-            if isDialog(role: role, subrole: a.subrole) {
+            let role = a.role, subrole = a.subrole
+            if isSecure(role: role, subrole: subrole) { return "" }
+            if isDialog(role: role, subrole: subrole) {
                 let title = a.title
                 return dialogText(of: a, title: title.isEmpty ? a.label : title)
             }

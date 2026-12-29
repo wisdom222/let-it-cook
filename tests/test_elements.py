@@ -629,6 +629,39 @@ async def client(
             yield ws, s
 
 
+def test_secure_input_revokes_controls_before_another_frame_and_ignores_pending_reads():
+    async def run():
+        async with client() as (ws, s):
+
+            async def receive(kind, **data):
+                await s.receive(json.dumps(dict(type=kind, data=data)))
+
+            await receive("ax.elements", **payload(SEARCH))
+            assert s.elements.latest and s.ring.visible()
+            original = s.input_scope()
+            query = asyncio.create_task(s.ax_query())
+            request = await until(ws, "ax.query")
+            await receive("client.state", controls_hidden=True, ax_focus=dict(role="AXTextField", title="private"))
+            assert s.ring.visible() and s.elements.latest is None and "ax_focus" not in s.state
+            hidden = s.input_scope()
+            await receive("ax.elements", **payload(SEARCH, table="late"))
+            assert s.elements.latest is None
+            await receive("client.state", controls_hidden=True, ax_focus=dict(role="AXSecureTextField", title=""))
+            assert s.state["ax_focus"] == dict(role="AXSecureTextField", title="")
+            assert s.input_scope() == hidden and not s.same_input(original, hidden)
+            assert await s.ax_query() is None
+            await receive("client.state")
+            await receive("ax.result", query_id=request["query_id"], elements=[SEARCH], frame=[W, H])
+            assert await query is None and not s.pending
+            assert not s.same_input(original, s.input_scope()) and s.elements.latest is None
+            await receive("ax.elements", **payload(SEARCH, table="new"))
+            assert s.elements.latest.table == "new"
+            with pytest.raises(ValueError):
+                await receive("client.state", controls_hidden=1)
+
+    asyncio.run(run())
+
+
 def test_direct_action_waits_for_the_control_list_in_flight():
     async def run():
         async with client() as (ws, s):

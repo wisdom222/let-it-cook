@@ -50,6 +50,72 @@ import Testing
         }
     }
 
+    @Test(arguments: ["AXTextField", "AXTextArea", "AXStaticText", "AXGroup", "AXButton"])
+    func protectedContentCannotBecomeAPublicRowOrWritablePassword(_ role: String) {
+        let ordinary = layout(role)
+        for value in [kCFBooleanTrue!, "unknown" as NSString, NSNumber(value: 0)] as [AnyObject] {
+            var secret = ordinary
+            secret["AXProtectedContent"] = value
+            #expect(AXNode.kind(secret) == nil)
+            for late in [true, false] {
+                var calls = [[String]]()
+                let control = ElementReader.Control({ keys in
+                    calls.append(keys)
+                    return late && calls.count == 1 ? ordinary : secret
+                }, mapping: map)
+                #expect(control == nil && calls.count == (late ? 2 : 1))
+                #expect(calls.allSatisfy { $0.contains("AXProtectedContent") })
+            }
+        }
+        var readable = ordinary
+        readable["AXProtectedContent"] = kCFBooleanFalse!
+        #expect(AXNode.kind(readable)?.role == role)
+    }
+
+    @Test func onlyGenuinePasswordRolesCanBeApprovedEvenWhenOthersAreMasked() {
+        var fields = layout("AXTextField")
+        #expect(AXNode.maskSubrole(fields) == "")
+        fields[kAXSubroleAttribute] = 4 as NSNumber
+        #expect(AXNode.maskSubrole(fields) == nil)
+        fields[kAXSubroleAttribute] = "AXSearchField" as NSString
+        fields["AXProtectedContent"] = kCFBooleanFalse!
+        #expect(AXNode.maskSubrole(fields) == "AXSearchField")
+        fields["AXProtectedContent"] = NSNumber(value: 0)
+        #expect(AXNode.maskSubrole(fields) == nil)
+        fields["AXProtectedContent"] = kCFBooleanTrue!
+        #expect(AXNode.maskSubrole(fields) == "AXSecureTextField" && AXNode.kind(fields) == nil)
+        fields[kAXSubroleAttribute] = "AXSecureTextField" as NSString
+        #expect(AXNode.kind(fields)?.subrole == "AXSecureTextField")
+        for role in ["AXButton", "AXGroup", "AXSheet", "AXWebArea"] {
+            #expect(AXNode.kind(layout(role, "AXSecureTextField")) == nil)
+        }
+        fields["AXProtectedContent"] = "malformed" as NSString
+        #expect(AXNode.kind(fields) == nil && AXNode.maskSubrole(fields) == nil)
+    }
+
+    @Test func readbackChecksPrivacyBeforeRequestingTextAndAgainWithTheValue() {
+        var plain = layout("AXTextArea")
+        plain[kAXValueAttribute] = String(repeating: "好", count: 220) as NSString
+        plain[kAXTitleAttribute] = "Notes" as NSString
+        plain[kAXIdentifierAttribute] = "field" as NSString
+        var hidden = plain
+        hidden["AXProtectedContent"] = kCFBooleanTrue!
+        for blocked: AXNode.Attributes? in [nil, hidden, layout("AXSecureTextField"), layout("AXTextField", "AXSecureTextField")] {
+            for late in [true, false] {
+                var calls = [[String]]()
+                let summary = AXNode.summary { keys in
+                    calls.append(keys)
+                    return late && calls.count == 1 ? plain : blocked
+                }
+                #expect(summary.isEmpty && calls.count == (late ? 2 : 1))
+                #expect(calls.first == AXNode.roleKeys && calls.allSatisfy { $0.contains("AXProtectedContent") })
+            }
+        }
+        #expect(AXNode.summary { $0 == AXNode.roleKeys ? layout("AXButton") : plain }.isEmpty)
+        #expect(AXNode.summary { _ in plain } == ["role": "AXTextArea", "value": String(repeating: "好", count: 200),
+                                                   "title": "Notes", "id": "field"])
+    }
+
     @Test func elementAcknowledgementReusesOnlyTheCheckedLabels() throws {
         var reads = [[String]]()
         let field = try #require(ElementReader.Control({ keys in

@@ -1,3 +1,4 @@
+import ApplicationServices
 import Combine
 import Foundation
 import Testing
@@ -420,11 +421,26 @@ import Testing
 
 @MainActor @Suite struct SelectionTests {
     @Test func onlyKnownUnprotectedTextAndBoundedSelections() {
-        #expect(SelectedText.readable(role: "AXTextArea", subrole: nil, protected: false))
-        #expect(!SelectedText.readable(role: "AXTextField", subrole: nil, protected: false))
-        #expect(!SelectedText.readable(role: "AXTextField", subrole: "AXSecureTextField", protected: false))
-        #expect(!SelectedText.readable(role: "AXUnknown", subrole: nil, protected: false))
-        #expect(!SelectedText.readable(role: "AXWebArea", subrole: nil, protected: true))
+        let samples: [(String, String?, Bool, Bool)] = [
+            ("AXTextArea", nil, false, true), ("AXTextField", nil, false, false),
+            ("AXTextField", "AXSecureTextField", false, false), ("AXUnknown", nil, false, false),
+            ("AXWebArea", nil, true, false), ("AXSearchField", "AXSearchField", false, true)
+        ]
+        for (role, sub, hidden, allowed) in samples {
+            for changed in [true, false] {
+                var calls = [[String]]()
+                let selection = SelectedText.read { keys in
+                    calls.append(keys)
+                    var fields: AXNode.Attributes = [kAXRoleAttribute: role as NSString]
+                    fields[kAXSubroleAttribute] = sub as NSString?
+                    if keys.contains(kAXSelectedTextAttribute) { fields[kAXSelectedTextAttribute] = "quote" as NSString }
+                    fields["AXProtectedContent"] = (hidden || changed && calls.count == 2) as NSNumber
+                    return fields
+                }
+                #expect(calls.first == AXNode.roleKeys && calls.count == (allowed ? 2 : 1))
+                #expect(selection == (allowed && !changed ? "quote" : nil))
+            }
+        }
         #expect(!SelectedText.valid("  \n"))
         #expect(SelectedText.valid(String(repeating: "👋🏾", count: 1000)))
         #expect(!SelectedText.valid(String(repeating: "👋🏾", count: 1001)))

@@ -304,6 +304,7 @@ class Session:
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         self._front_changes = 0
+        self._control_changes = 0
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -623,7 +624,7 @@ class Session:
         front = None
         if not self.target_app or self.mode == "drive":
             front = self._front_changes, self.state.get("frontmost_app")
-        return (self.mode, self.target_app, self.ring.generation), front
+        return (self.mode, self.target_app, self.ring.generation, self._control_changes), front
 
     @staticmethod
     def same_input(before, after):
@@ -949,7 +950,7 @@ class Session:
                 revision = d.get("front_revision")
                 if revision is not None and (type(revision) is not int or not 0 <= revision <= 0xFFFFFFFF):
                     raise ValueError("invalid foreground revision")
-                if any(k in d and not isinstance(d[k], bool) for k in ("keys_front", "find_menu")):
+                if any(k in d and not isinstance(d[k], bool) for k in ("keys_front", "find_menu", "controls_hidden")):
                     raise ValueError("invalid key recipient")
                 # A preview reserves an ID before input. A later send cannot validate an earlier focus read.
                 focus = d.get("ax_focus")
@@ -959,6 +960,17 @@ class Session:
                     d.pop("frontmost_bundle", None)
                     d.pop("ax_focus", None)
                 self.note_frames_held(d.get("frames_held"))
+                hidden = d.get("controls_hidden", False)
+                if hidden != self.state.get("controls_hidden", False):
+                    self._control_changes += 1
+                    self._clear_controls()
+                if hidden:
+                    d.pop("find_menu", None)
+                    focus = d.pop("ax_focus", None)
+                    if isinstance(focus, dict) and focus.get("role") == "AXSecureTextField":
+                        d["ax_focus"] = dict(role="AXSecureTextField", title="")
+                        if "after_cmd" in focus:
+                            d["ax_focus"]["after_cmd"] = focus["after_cmd"]
                 if any(
                     d.get(k) != self.state.get(k)
                     for k in ("frontmost_app", "frontmost_bundle", "front_revision", "keys_front")
@@ -1048,6 +1060,8 @@ class Session:
                 # that app's elements and nothing else (PROTOCOL.md).
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
+                if self.state.get("controls_hidden"):
+                    return
                 f = self.ring.get(d.get("frame_seq"))
                 if f and self.ring.current(f) and d.get("frame") == [f.width, f.height]:
                     self.elements.receive(d)
@@ -1666,6 +1680,14 @@ class Session:
         self._skip_history = not (self.memory or b.cfg.guide)
         return t, self.plan(b, t, routine, local_plan)
 
+    def _clear_controls(self):
+        self.elements.clear()
+        if self.live:
+            self.live.refs.clear()
+        for key in self.pending:
+            if isinstance(key, tuple) and key[0] == "ax":
+                self.resolve(key, None)
+
     def note_frames_held(self, reason):
         """Revoke visible frames before any work that can yield or fail."""
         if reason is None:
@@ -1681,10 +1703,8 @@ class Session:
         visible = self.ring.visible()
         self.frames_held = reason, self.clock.now()
         self.ring.set_held(True)
-        self.elements.clear()
+        self._clear_controls()
         self.last_scroll = None
-        if self.live:
-            self.live.refs.clear()
         # Stop an active upload or review. Requests waiting for a first frame can still wait.
         uses_screen = self.planning or self.reading_point or self.checklist
         if visible and uses_screen and self.job and not self.job.cancelling():
@@ -2266,12 +2286,12 @@ class Session:
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
-        if self.frames_held:
+        if self.frames_held or self.state.get("controls_hidden"):
             return None
-        generation = self.ring.generation
+        scope = self.input_scope()
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(("ax", key), "ax.query", 2.0, query_id=key)
-        if not reply or self.ring.generation != generation:
+        if not reply or self.input_scope() != scope:
             return None
         wins = reply.get("windows")
         self.ax_windows = [r for r in wins if isinstance(r, list)] if isinstance(wins, list) else []

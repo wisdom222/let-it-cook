@@ -3,19 +3,39 @@ import AppKit
 /// A password manager can show secrets in ordinary labels and popovers.
 package struct CredentialWindows {
     private static let ids: Set<String> = [
-        "com.apple.passwords", "com.apple.securityagent", "com.apple.keychainaccess",
+        "com.apple.passwords", "com.apple.passwords-settings.extension", "com.apple.securityagent", "com.apple.keychainaccess",
         "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx",
         "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.dashlane.dashlane", "com.dashlane.dashlanephonefinal",
-        "com.lastpass.lastpass", "me.proton.pass.electron", "ch.protonmail.pass"
+        "com.lastpass.lastpass", "me.proton.pass.electron", "ch.protonmail.pass", "com.keepassium.mac", "com.keepassium.ios",
+        "com.markmcguill.strongbox.mac", "com.markmcguill.strongbox", "com.hicknhacksoftware.macpass"
     ]
-    private static let names = ["1password", "bitwarden", "keepass", "dashlane", "lastpass", "protonpass", "keychainaccess"]
+    private static let names = ["1password", "bitwarden", "keepass", "dashlane", "lastpass", "protonpass",
+                                "keychainaccess", "strongbox", "macpass"]
     private static let settings = "com.apple.systempreferences"
     private static let passwords = ["passwords", "密码", "密碼"]
+
+    private static func normalized(_ name: String) -> String { name.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    // Only System Settings uses these window titles. Read its shipped translations once.
+    private static let panes = paneTitles(in: "/System/Cryptexes/App/System/Library/CoreServices/PasswordsSettingsExtension.appex/Contents/Resources")
+
+    static func paneTitles(in root: String) -> Set<String> {
+        var titles = Set(passwords + ["autofillpasswords", "自动填充与密码", "自動填寫與密碼"])
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+        for tag in files where tag.hasSuffix(".lproj") {
+            let strings = ApplicationNames.translations("\(root)/\(tag)/InfoPlist.strings")
+            for key in ["CFBundleDisplayName", "AutoFill & Passwords"] {
+                if let name = strings?[key] as? String { titles.insert(normalized(name)) }
+            }
+        }
+        titles.remove("")
+        return titles
+    }
 
     static func protected(_ id: String?, _ name: String?) -> Bool {
         if let id, ids.contains(id.lowercased()) { return true }
         guard let name else { return false }
-        let key = name.lowercased().filter { $0.isLetter || $0.isNumber }
+        let key = normalized(name)
         return passwords.contains(key) || key == "钥匙串访问" || key == "鑰匙圈存取" || names.contains(where: key.hasPrefix)
     }
 
@@ -33,7 +53,7 @@ package struct CredentialWindows {
                 owners[pid] = (name, protected(id, name), id?.lowercased() == settings)
             }
             guard let app = owners[pid], app.hidden
-                    || (app.settings && passwords.contains((row[kCGWindowName] as? String)?.lowercased() ?? "")) else { continue }
+                    || (app.settings && panes.contains(normalized(row[kCGWindowName] as? String ?? ""))) else { continue }
             guard let rect = AppWindow.rect(row) else { return nil }
             out.append(rect)
         }

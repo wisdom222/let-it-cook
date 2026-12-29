@@ -39,7 +39,7 @@ enum FindBar {
             && visibility.allSatisfy { fields[$0] == nil || fields[$0] as? Bool == false }
     }
 
-    static let visibility = ["AXProtectedContent", "AXHidden"]
+    static let visibility = ["AXHidden"]
     static let windowKeys = [kAXModalAttribute, kAXMinimizedAttribute]
 
     static func standardWindow(_ fields: AXNode.Attributes) -> Bool {

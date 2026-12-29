@@ -537,7 +537,10 @@ public final class SecureFieldMask: @unchecked Sendable {
         setTimeout: { AXUIElementSetMessagingTimeout($0, messagingTimeout) },
         focused: { element($0, kAXFocusedUIElementAttribute) },
         role: { string($0, kAXRoleAttribute) },
-        subrole: { string($0, kAXSubroleAttribute) },
+        subrole: { node in
+            guard let sub = AXNode(node).read(AXNode.privacyKeys).flatMap(AXNode.maskSubrole) else { return .failed(.cannotComplete) }
+            return .value(sub)
+        },
         frame: { frame($0) },
         caret: { caretElement($0) },
         parent: { element($0, kAXParentAttribute) },
@@ -753,7 +756,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         while let (el, role) = stack.popLast() {
             guard seen < maxNodes, !late() else { out.capped = true; break }
             seen += 1
-            if ElementContext.isSecure(role: role, subrole: text(string(el, kAXSubroleAttribute))) {
+            if ElementContext.isSecure(role: role, subrole: AXNode(el).subrole) {
                 if case .value(let f) = frame(el), valid(f) { out.rects.append(f) }
                 continue  // nothing under a password field is read
             }

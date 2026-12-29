@@ -452,6 +452,56 @@ import LetItCookCore
         #expect(s.capturer === c && s.brainVerified != user && retries == (user ? 0 : 1))
     }
 
+    @Test(arguments: ["private", "other", "unknown", "invalid", "screen"])
+    func secureInputRevokesOnlyExposedControlText(_ scenario: String) async throws {
+        let s = await starting(target: scenario != "screen")
+        defer { s.close() }
+        let hidden = scenario != "other"
+        if scenario == "other" { s.executor.frontmostPID = { 999_999 } }
+        if scenario == "unknown" { s.executor.frontmostPID = { nil } }
+        if scenario == "invalid" { s.executor.frontmostPID = { 0 } }
+        var sent = [AXElements]()
+        s.connection.sentTap = { if let data = try? $0.payload(AXElements.self) { sent.append(data) } }
+        let ref = AXNode.application(pid: 999_998)  // identity only
+        let info = AXElementInfo(role: "AXButton", title: "Private label", x: 2, y: 2, w: 12, h: 10, n: 1)
+        let snap = ElementSnapshot(role: info.role, name: "Private label", frame: [2, 2, 12, 10], enabled: true, pid: getpid())
+        let entry = ElementEntry(info: info, actionable: true, snapshot: snap, ref: ref)
+        frame(s)
+        let map = try #require(s.latest)
+        s.publishState(force: true)
+        s.lastFocus = ("AXTextField", "Private label", "Private dialog")
+        s.lastFocusAfter = "old"
+        s.publishTable(seq: 1, mapping: map, entries: [entry], truncated: false)
+        let old = try #require(sent.last?.table)
+        s.submittedSearch = ("press", .init(table: old, n: 1))
+        s.secureInput = { true }
+        s.publishState(force: true)
+        #expect((s.lastState?.controls_hidden == true) == hidden)
+        #expect((s.lastState?.ax_focus == nil) == hidden)
+        #expect((s.lastFocusAfter == nil) == hidden)
+        #expect((s.tables.lookup(table: old, n: 1) == nil) == hidden)
+        #expect((s.submittedSearch == nil) == hidden)
+        frame(s, 2)
+        s.publishTable(seq: 2, mapping: map, entries: [entry], truncated: false)
+        let received = try #require(sent.last)
+        #expect(received.frame_seq == 2)
+        #expect((received.elements == [] && received.truncated == true) == hidden)
+        let out = ExecOutcome(ok: true, via: "ax-read", observed: ["value": "Private text"])
+        let cmd = WireCommand(cmdID: "test", line: "read 2 2", frameSeq: 2, mode: "background")
+        #expect((s.commandResult(cmd, out).observed == .object(["via": "ax-read"])) == hidden)
+        if hidden {
+            let opened = ExecOutcome(ok: true, via: "workspace", observed: ["open": "app", "opened_app": "Private name"])
+            #expect(s.commandResult(cmd, opened).observed == .object(["via": "workspace", "open": "app"]))
+        }
+        s.secureInput = { false }
+        s.publishState(force: true)
+        #expect(s.lastState?.controls_hidden == nil)
+        if hidden { #expect(s.lastState?.ax_focus == nil && s.tables.lookup(table: old, n: 1) == nil) }
+        frame(s, 3)
+        s.publishTable(seq: 3, mapping: map, entries: [entry], truncated: false)
+        if hidden { #expect(sent.last?.elements == [info] && sent.last?.table != old) }
+    }
+
     @Test func lostSearchBindingReplacesEvenAnIdenticalTable() async throws {
         let s = await starting(target: true)
         defer { s.close() }
@@ -467,6 +517,59 @@ import LetItCookCore
         #expect(s.submittedSearch == nil)
         #expect(tables[0].data["table"]?.string != tables[1].data["table"]?.string)
         #expect(tables[1].data["unchanged"] == nil && tables[1].data["after_search"] == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func pendingControlReadsCannotOutliveSecureInput(_ ended: Bool) async throws {
+        let s = await starting(target: true)
+        defer { s.close() }
+        // This process identity does not exist, so no application is queried.
+        s.executor.boundTarget = { ProcessIdentity(pid: 999_999, startSec: 42, startUsec: 0) }
+        s.executor.targetAlive = { _ in true }
+        s.executor.frontmostPID = { 999_999 }
+        s.readingElements = false
+        var reply: AXResult?, table: AXElements?
+        s.connection.sentTap = {
+            if $0.type == EventType.axResult { reply = try? $0.payload(AXResult.self) }
+            if $0.type == EventType.axElements { table = try? $0.payload(AXElements.self) }
+        }
+        s.axWork.suspend()
+        frame(s)
+        s.handle(Envelope(type: EventType.axQuery, ts: 0, data: ["query_id": "queued"]))
+        s.secureInput = { true }
+        s.publishState(force: true)
+        if ended {
+            s.secureInput = { false }
+            s.publishState(force: true)
+        }
+        s.axWork.resume()
+        await FlightDispatchTests().waitUntil { reply != nil && table != nil }
+        #expect(reply == AXResult(queryID: "queued", app: nil, elements: []))
+        #expect(table?.truncated == true && table?.elements == [] && table?.unchanged == nil)
+    }
+
+    @Test func anElementQueuedBeforeSecureInputCannotUseItsOldHandle() async throws {
+        let (s, _) = FlightDispatchTests().session()
+        defer { s.close() }
+        s.readingFocus = true
+        s.executor.frontmostPID = { getpid() }
+        let info = AXElementInfo(role: "AXButton", title: "Test", x: 2, y: 2, w: 12, h: 10, n: 1)
+        let snap = ElementSnapshot(role: info.role, name: "Test", frame: [2, 2, 12, 10], enabled: true, pid: 999_999)
+        let entry = ElementEntry(info: info, actionable: true, snapshot: snap, ref: AXNode.application(pid: 999_999))
+        let ref = WireCommand.ElementRef(table: s.tables.add([entry]), n: 1)
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.work.suspend()
+        s.queue = [WireCommand(cmdID: "queued", line: "press #1", frameSeq: 1, mode: "dry-run", element: ref)]
+        s.pump()
+        let waiting = s.inFlight != nil
+        for enabled in [true, false] {
+            s.secureInput = { enabled }
+            s.publishState(force: true)
+        }
+        s.work.resume()
+        await FlightDispatchTests().waitUntil { result != nil }
+        #expect(waiting && result?.error == "stale_target")
     }
 
     @Test(arguments: [false, true])

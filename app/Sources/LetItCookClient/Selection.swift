@@ -19,13 +19,15 @@ public struct SelectedText: Sendable {
         self.session = session
     }
 
-    static func readable(role: String, subrole: String?, protected: Bool) -> Bool {
-        guard !protected, subrole != "AXSecureTextField" else { return false }
-        switch role {
-        case "AXTextArea", "AXStaticText", "AXWebArea": return true
-        case "AXTextField", "AXSearchField": return subrole != nil
-        default: return false
+    static func read(_ read: ([String]) -> AXNode.Attributes?) -> String? {
+        let fields = AXNode.content(read, keys: [kAXSelectedTextAttribute]) { role, subrole in
+            switch role {
+            case "AXTextArea", "AXStaticText", "AXWebArea": return true
+            case "AXTextField", "AXSearchField": return subrole != nil
+            default: return false
+            }
         }
+        return fields?[kAXSelectedTextAttribute] as? String
     }
 
     package static func valid(_ text: String) -> Bool {
@@ -57,9 +59,7 @@ extension ClientSession {
         guard AXUIElementSetMessagingTimeout(root.element, 0.05) == .success,
               let node = root.focused, node.pid == owner.pid,
               AXUIElementSetMessagingTimeout(node.element, 0.05) == .success,
-              SelectedText.readable(role: node.role, subrole: node.string(kAXSubroleAttribute),
-                                    protected: node.attr("AXProtectedContent") as? Bool == true),
-              let text = node.attr(kAXSelectedTextAttribute) as? String, !text.isEmpty,
+              let text = SelectedText.read(node.read), !text.isEmpty, root.matchesFocus(node) == true,
               Apps.frontmost?.processIdentifier == owner.pid, permitsSelection(from: owner) else { return nil }
         return SelectedText(text: text, source: app.localizedName ?? "Selection", owner: owner, session: sessionID)
     }

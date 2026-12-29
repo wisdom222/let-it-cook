@@ -146,24 +146,17 @@ public final class ClientSession {
     package var desktop: MacDesktop?
     var onDesktop: Bool { desktop?.check() ?? true }
     var history: FrameHistory
-    // All retained frames share one pixel-to-screen mapping. Even a move
-    // without a resize invalidates a point, a pending AX read and a preview.
-    private var geometry = 0
+    // Changing pixel coordinates or entering or leaving Secure Input invalidates pending observations.
+    private var viewRevision = 0
     var latest: Mapping? {
         didSet {
             guard latest == nil || (oldValue != nil && oldValue != latest) else { return }
             generationLock.withLock {
-                geometry &+= 1
+                viewRevision &+= 1
                 history = FrameHistory(staleMs: config.staleMs)
             }
             clearPendingInput()
-            tables.removeAll()
-            submittedSearch = nil
-            pendingElements = nil
-            noteFindWindow(nil)
-            lastFocus = nil
-            lastPassword = nil
-            lastFocusAfter = nil
+            clearControls()
             overlay?.model.cancelPreview()
         }
     }
@@ -192,6 +185,8 @@ public final class ClientSession {
     public var inputUnfinished: Bool { firstText != nil || inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "letitcook.exec")
     let axWork = DispatchQueue(label: "letitcook.ax")
+    var secureInput = SecureFieldMask.liveAX.secureInput
+    private var controlsHidden = false
     var readShortcut: (pid_t, AXNode?, TabAction?, () -> Bool) throws -> ShortcutCheck? = ShortcutCheck.init
     public private(set) var live: LiveState?
     private(set) var liveRequest: String?
@@ -1111,27 +1106,58 @@ public final class ClientSession {
         resetLiveCaption()
     }
 
+    private func clearControls() {
+        tables.removeAll()
+        pendingElements = nil
+        submittedSearch = nil
+        noteFindWindow(nil)
+        lastFocus = nil
+        lastPassword = nil
+        lastFocusAfter = nil
+    }
+
+    // Secure Input can start or end while an AX read is on a worker. A known
+    // background target in Private mode cannot own the foreground secret.
+    private func hideControls() -> Bool {
+        guard secureInput() else { return false }
+        guard config.isPrivate, let pid = executor.capturedApp?.pid, let front = executor.frontmostPID(), front > 0 else { return true }
+        return front == pid
+    }
+
+    @discardableResult private func sharesControls(announce: Bool = true) -> Bool {
+        let hidden = hideControls()
+        if hidden != controlsHidden {
+            controlsHidden = hidden
+            generationLock.withLock { viewRevision &+= 1 }
+            clearControls()
+            if announce, !stopped, canTransmit, desktop?.available() != false { reportState(share: !hidden) }
+        }
+        return !hidden
+    }
+
     func answerAX(_ q: AXQuery) {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
         let target = config.targetApp ?? q.app
         let bound = executor.capturedApp
-        let mapping = latest, revision = geometry
+        let mapping = latest
         let t0 = Date()
         let empty = AXResult(queryID: q.query_id, app: nil, elements: [])
-        if stopped || framesHeld != nil || capturer?.failure != nil || config.captureMode == .app && (bound == nil || mapping == nil) {
+        if stopped || framesHeld != nil || capturer?.failure != nil || !sharesControls() || config.captureMode == .app && (bound == nil || mapping == nil) {
             send(EventType.axResult, empty)
             events.axQuery(q, 0, 0)
             return
         }
+        let revision = viewRevision
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
             let (name, els) = AXSearch.elements(of: app, mapping: mapping)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                let answer = self.geometry == revision && !self.stopped && self.capturer?.failure == nil && self.executor.capturedApp == bound
+                let answer = self.sharesControls() && self.viewRevision == revision && !self.stopped
+                    && self.capturer?.failure == nil && self.executor.capturedApp == bound
                     ? AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                frame: mapping.map { [$0.shotW, $0.shotH] })
                     : empty
@@ -1223,12 +1249,13 @@ public final class ClientSession {
         guard config.targetApp != nil, !stopped else { return }
         let bound = executor.capturedApp
         if config.isPrivate && bound == nil { return }
+        guard sharesControls() else { return publishTable(seq: seq, mapping: mapping, entries: [], truncated: true) }
         if readingElements {
             pendingElements = (seq, mapping)
             return
         }
         readingElements = true
-        let target = config.targetApp
+        let target = config.targetApp, revision = viewRevision
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
@@ -1240,7 +1267,7 @@ public final class ClientSession {
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
                 if self.executor.capturedApp == bound {
-                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, revision: revision)
                 }
                 if let next = self.pendingElements {
                     self.pendingElements = nil
@@ -1250,10 +1277,15 @@ public final class ClientSession {
         }
     }
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool, revision: Int? = nil) {
         guard connection.isOpen, !stopped, mapping == latest, acceptsFrame(seq), history.contains(seq) else { return }
         defer { if seq == lastFrameSeq { sendFirstText() } }
         let size = [mapping.shotW, mapping.shotH]
+        if !sharesControls() || revision.map({ $0 != viewRevision }) == true {
+            let id = tables.add([], truncated: true)
+            send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: [], truncated: true))
+            return
+        }
         if let search = submittedSearch, !tables.followsSearch(search.ref, in: entries, sameRef: { CFEqual($0.element, $1.element) }) {
             // Revoke the previous receipt even when every visible row still matches.
             submittedSearch = nil
@@ -1379,8 +1411,9 @@ public final class ClientSession {
         reportState()
     }
 
-    private func reportState() {
+    private func reportState(share known: Bool? = nil) {
         if let until = passwordReview?.approvedUntil, clock.now() > until { passwordReview = nil }
+        let share = known ?? sharesControls(announce: false), controls = viewRevision
         noteFront(framesHeld == nil ? executor.frontmostPID() : nil)
         let front = lastFront.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
         let p = framesHeld == nil ? Displays.pointer : .zero
@@ -1407,10 +1440,11 @@ public final class ClientSession {
             let checkMenu = offersFind
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let document = checkMenu && FindMenu.apps.contains(app?.bundleURL?.path ?? "")
-                let f = AXSearch.focus(of: app, document: document)
+                let f = AXSearch.focus(of: app, document: document, passwordOnly: !share)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.readingFocus = false
+                    guard self.sharesControls() == share, self.viewRevision == controls else { return }
                     guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound,
                           self.config.targetApp != nil || revision == self.frontRevision else { return }
                     self.noteFindWindow(f?.window)
@@ -1432,6 +1466,7 @@ public final class ClientSession {
                                    hasTarget: restricted, targetPID: bound?.pid),
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_front = keysFront
+        if !share { s.controls_hidden = true }
         s.drive_consent = config.driveConsent
         if findWindow != nil && offersFind && canRead && lastFront != nil { s.find_menu = true }
         s.frames_held = framesHeld?.why.rawValue
@@ -1603,6 +1638,7 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         passwordReview = nil
+        if r.password_line != nil { sharesControls() }
         let prompt = r.password_line.flatMap(Self.passwordPrompt)
         guard framesHeld == nil, !stopped,
               r.password_line == nil || (prompt != nil && lastPassword != nil && r.cmd_id != nil && overlay != nil) else {
@@ -1613,6 +1649,7 @@ public final class ClientSession {
             if r.password_line != nil, let field = lastPassword { passwordReview = (r, field, nil) }
             o.model.onConfirm = { [weak self, expected = r.confirm_id, password = r.password_line != nil] id, ok in
                 guard let self, id == expected else { return }
+                if password { self.sharesControls() }
                 let approved = ok && (!password || self.passwordReview?.request.confirm_id == id)
                 if approved { self.passwordReview?.approvedUntil = self.clock.now() + 3 }
                 else { self.passwordReview = nil }
@@ -1761,7 +1798,7 @@ public final class ClientSession {
             return done(.refused("draw_paused: the user turned drawing off"))
         }
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
-        let revision = geometry
+        let revision = viewRevision
         let bound = executor.capturedApp
         if config.captureMode == .app && bound == nil { done(.staleTarget); return }
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
@@ -1775,7 +1812,7 @@ public final class ClientSession {
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if (!free && revision != self.geometry) || bound != self.executor.capturedApp { done(.staleTarget); return }
+                if (!free && revision != self.viewRevision) || bound != self.executor.capturedApp { done(.staleTarget); return }
                 if covers {
                     return done(.refused("draw_secure_field: never drawn over a password field"))
                 }
@@ -1808,6 +1845,7 @@ public final class ClientSession {
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty, onDesktop else { return }
+        let share = sharesControls()
         let cmd = queue.removeFirst()
         let review = passwordReview
         passwordReview = nil
@@ -1866,7 +1904,7 @@ public final class ClientSession {
             }
         }
         if let n = command.element {
-            guard let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true) else {
+            guard share, let ref = cmd.element, ref.n == n, let entry = tables.lookup(table: ref.table, n: n, axOnly: cmd.ax_only == true) else {
                 return finish(cmd, .staleTarget)
             }
             let field = ref.search == nil ? nil : tables.searchField(ref, button: entry) { CFEqual($0.element, $1.element) }
@@ -1918,7 +1956,11 @@ public final class ClientSession {
             ?? command.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)
         let checking = tab != nil || cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
-        let revision = geometry, positioned = entry != nil || target != nil || bound != nil || checking
+        let revision = viewRevision, hidden = controlsHidden
+        let keys = ["type", "press", "hold"].contains(command.verb)
+        if keys, hidden, password == nil { return finish(cmd, .refused("input_focus_changed")) }
+        let sensitive = entry != nil || keys
+        let positioned = sensitive || target != nil || bound != nil
         let expected = command.isMutating ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
@@ -1943,9 +1985,10 @@ public final class ClientSession {
                         let now = self.clock.now()
                         if now > activation.until || self.history.isStale(seq: cmd.frame_seq, now: now, point: command.point, checkRecent: true) { return .moved }
                     }
-                    return positioned && self.geometry != revision ? .moved : nil
+                    return positioned && self.viewRevision != revision ? .moved : nil
                 }
                 if let change { return change }
+                if sensitive, self.hideControls() != hidden { return .moved }
                 if let desktop, !desktop.available() {
                     DispatchQueue.main.async { [weak self] in
                         if self?.desktop === desktop { desktop.leave() }
@@ -2012,7 +2055,7 @@ public final class ClientSession {
                         guard self.generation == ticket else { return }
                         var result = out
                         let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
-                        if verified, self.geometry == revision, pid == proof.app.pid, backend.targetAlive(proof.app),
+                        if verified, self.viewRevision == revision, pid == proof.app.pid, backend.targetAlive(proof.app),
                            expected == nil || expected == self.frontRevision {
                             if let tab { result.observed["tab"] = tab.rawValue }
                             else { result.observed["find"] = "focused" }
@@ -2024,6 +2067,9 @@ public final class ClientSession {
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
+                if self.viewRevision != revision, out.via == "ax-read" || command.isShow || (entry != nil && out.via == "dry-run") {
+                    return self.finish(cmd, .staleTarget)
+                }
                 if out.ok, let entry, case .draw(let d) = command, let area = out.area {
                     self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
@@ -2054,7 +2100,13 @@ public final class ClientSession {
     /// Send only observations and errors. A local note can name another app.
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {
         var obs = out.observedJSON
-        if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun, cmd.password_field != true {
+        if !sharesControls() {
+            var receipt = ["via": JSONValue.string(out.via)]
+            if out.via == "workspace", let kind = out.observed["open"], ["app", "folder", "draft", "url"].contains(kind) {
+                receipt["open"] = .string(kind)
+            }
+            obs = .object(receipt)
+        } else if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun, cmd.password_field != true {
             o["planned"] = .array(out.planned.prefix(12).map { .string($0.describe) })
             obs = .object(o)
         }
