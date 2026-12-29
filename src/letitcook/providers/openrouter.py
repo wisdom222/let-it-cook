@@ -1,6 +1,7 @@
 """OpenRouter: one key, most models. Any model id OpenRouter lists works,
 e.g. openrouter:google/gemini-3.1-flash-lite or openrouter:qwen/qwen2.5-vl-72b-instruct."""
 
+from .anthropic import cache_instructions
 from .openai_compatible import OpenAICompatibleProvider
 
 # Some models require reasoning. Keep the configured total token cap.
@@ -16,6 +17,8 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
     def payload(self, messages, images, max_tokens, *, tools=()):
         p = super().payload(messages, images, max_tokens)
+        if self.model.startswith("anthropic/claude-") and self.fixed_instructions(messages, tools):
+            p["messages"][0]["content"] = cache_instructions(messages[0].content)
         p["reasoning"] = MANDATORY.copy() if self.reasoning_required else {"enabled": False}
         p["usage"] = {"include": True}
         return p

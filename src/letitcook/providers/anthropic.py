@@ -10,6 +10,10 @@ from .base import Frame, Message, ProviderError, ReplyCut
 API_VERSION = "2023-06-01"
 
 
+def cache_instructions(text: str) -> list[dict]:
+    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
@@ -35,7 +39,10 @@ class AnthropicProvider(SSEProvider):
     vendor = "anthropic"
 
     def payload(self, messages, images, max_tokens, *, tools=()):
-        return build_payload(self.model, messages, images, max_tokens)
+        body = build_payload(self.model, messages, images, max_tokens)
+        if self.fixed_instructions(messages, tools):
+            body["system"] = cache_instructions(body["system"])
+        return body
 
     async def _chunks(self, payload, images, tools):
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}

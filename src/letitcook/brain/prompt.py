@@ -172,7 +172,7 @@ def system_prompt(
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
-    """Offer only this turn's commands. Keep the user's language outside the cache."""
+    """Offer this turn's commands. Append the language after the local instruction lookup."""
     prompt = _instructions(space == "norm1000", pointer, elements, guide, app_client, draw, draw_visible, single_app)
     if language:
         from ..audio.stt import language_name

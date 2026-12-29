@@ -1738,7 +1738,7 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [Message("system", prompt, cache_prefix=self.cfg.max_turns > 1), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1982,6 +1982,8 @@ class Brain:
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            cached_tokens=getattr(pt, "cached_tokens", None),
+            cache_write_tokens=getattr(pt, "cache_write_tokens", None),
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,

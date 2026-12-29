@@ -128,14 +128,28 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
     def tokens(self, usage, prompt="input_tokens", completion="output_tokens") -> None:
         """Partial usage updates may arrive on separate events."""
-        if isinstance(usage, dict):
-            if type(n := usage.get(prompt)) is int and n >= 0:
-                self.input_tokens = n
-            if type(n := usage.get(completion)) is int and n >= 0:
-                self.output_tokens = n
+        if not isinstance(usage, dict):
+            return
+        details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        cached = usage.get(
+            "cache_read_input_tokens", usage.get("cachedInputTokens", usage.get("cachedContentTokenCount"))
+        )
+        writes = usage.get("cache_creation_input_tokens")
+        for name, n in (
+            ("input_tokens", usage.get(prompt)),
+            ("output_tokens", usage.get(completion)),
+            ("cached_tokens", details.get("cached_tokens", cached)),
+            ("cache_write_tokens", details.get("cache_write_tokens", writes)),
+        ):
+            if type(n) is int and n >= 0:
+                setattr(self, name, n)
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

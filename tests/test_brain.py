@@ -213,12 +213,22 @@ def test_context_carries_held_modifiers_and_confirmed_commands():
     brain, provider, backend, _ = make(scripts)
     result = asyncio.run(brain.run("select things"))
     assert result.status == "done" and result.turns == 2
+    first, second = (call["messages"] for call in provider.calls)
+    assert first[0] == second[0] and first[0].cache_prefix
+    assert "select things" not in first[0].content
+    assert not first[1].cache_prefix and not second[1].cache_prefix
     second_ctx = provider.calls[1]["messages"][1].content
     assert "Held modifiers: shift" in second_ctx
     # Held keys no longer need a confirmation: only sends, deletes, payments, credentials do.
     assert "click 5 5 (ok, simulated" in second_ctx and "would ask user" not in second_ctx
     assert "Mode: dry-run" in second_ctx
     assert brain.executor.held.describe() == "none"
+
+
+def test_single_turn_does_not_request_a_cache_write():
+    brain, provider, _, _ = make('done "ok"\n', verify_done=False, max_turns=1)
+    assert asyncio.run(brain.run("Single question")).status == "done"
+    assert all(not m.cache_prefix for m in provider.calls[0]["messages"])
 
 
 def test_rejected_lines_feed_back_and_risky_commands_are_flagged():

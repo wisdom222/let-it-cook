@@ -16,6 +16,7 @@ class Message:
 
     role: Literal["system", "user", "assistant"]
     content: str
+    cache_prefix: bool = False  # Local hint for fixed planner instructions only.
 
 
 @dataclass

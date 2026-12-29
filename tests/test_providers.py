@@ -7,8 +7,8 @@ import pytest
 from letitcook.config import Config, load_config, split_spec
 from letitcook.decide import get_decider
 from letitcook.providers import _http, get_provider
-from letitcook.providers.base import Message, ProviderError
-from letitcook.types import Frame
+from letitcook.providers.base import Message, ProviderError, StreamTiming
+from letitcook.types import Frame, ToolSpec
 
 FRAME = Frame(b"jpg", 4, 2, 0.0)
 MSGS = [Message("system", "sys"), Message("user", "do it")]
@@ -48,11 +48,107 @@ def cfg_with(monkeypatch, **env):
     return Config()
 
 
+@pytest.mark.parametrize(
+    "spec", ["openai:gpt-6-luna", "anthropic:claude-haiku-5-5", "openrouter:anthropic/claude-sonnet-4.6"]
+)
+def test_only_static_planner_instructions_get_an_explicit_cache_boundary(monkeypatch, spec):
+    cfg = cfg_with(monkeypatch, OPENAI_API_KEY="k", ANTHROPIC_API_KEY="k", OPENROUTER_API_KEY="k")
+    provider = get_provider(spec, cfg)
+    prompt = Message("system", "fixed instructions", cache_prefix=True)
+    user = Message("user", "private question")
+    body = provider.payload([prompt, user], [FRAME], 50)
+    if spec.startswith("openai:"):
+        assert body["store"] is False and body["prompt_cache_options"] == {"mode": "explicit"}
+        blocks = body["input"][0]["content"]
+        assert blocks == [
+            {"type": "input_text", "text": prompt.content, "prompt_cache_breakpoint": {"mode": "explicit"}}
+        ]
+        assert "cache" not in json.dumps(body["input"][1:])
+    else:
+        blocks = body["system"] if spec.startswith("anthropic:") else body["messages"][0]["content"]
+        assert blocks == [{"type": "text", "text": prompt.content, "cache_control": {"type": "ephemeral"}}]
+        assert json.dumps(body).count('"cache_control"') == 1
+    encoded = json.dumps(body)
+    assert encoded.count(user.content) == 1 and encoded.count(FRAME.b64()) == 1
+    assert "cache_prefix" not in encoded and "prompt_cache_key" not in encoded
+    for messages in [
+        [],
+        MSGS,
+        [user],
+        [user, prompt],
+        [prompt, user, Message("system", "private")],
+        [Message("user", "text", cache_prefix=True), user],
+    ]:
+        assert "cache" not in json.dumps(provider.payload(messages, [FRAME], 50))
+    assert "cache" not in json.dumps(
+        provider.payload([prompt, user], [FRAME], 50, tools=[ToolSpec("custom", "private")])
+    )
+    provider.base_url += ".another-host.test"
+    assert "cache" not in json.dumps(provider.payload([prompt, user], [FRAME], 50))
+    assert prompt.content == "fixed instructions" and user.content == "private question"
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"input_tokens_details": {"cached_tokens": 123, "cache_write_tokens": 7}},
+        {"prompt_tokens_details": {"cached_tokens": 123, "cache_write_tokens": 7}},
+        {"cache_read_input_tokens": 123, "cache_creation_input_tokens": 7},
+    ],
+)
+def test_cache_accounting_keeps_partial_counts_without_accepting_booleans(usage):
+    timing = StreamTiming()
+    timing.tokens({"input_tokens": 300, **usage})
+    timing.tokens({"output_tokens": 4})
+    for bad in (None, True, -1, 1.5, "10", [], {}):
+        timing.tokens({"cache_read_input_tokens": bad, "cache_creation_input_tokens": bad, "input_tokens_details": bad})
+        timing.tokens({"prompt_tokens_details": {"cached_tokens": bad, "cache_write_tokens": bad}})
+    assert (timing.input_tokens, timing.output_tokens, timing.cached_tokens, timing.cache_write_tokens) == (
+        300,
+        4,
+        123,
+        7,
+    )
+    timing.tokens({"cachedContentTokenCount": 0})
+    assert timing.cached_tokens == 0
+    timing.tokens({"cachedInputTokens": 22})
+    assert timing.cached_tokens == 22
+
+
+@pytest.mark.parametrize(
+    "spec", ["openai:gpt-5.5", "openai:gpt-4.1", "openrouter:google/gemini-3.1-flash-lite", "ollama:demo"]
+)
+def test_unrelated_models_keep_their_original_payload(spec):
+    provider = get_provider(spec, Config())
+    messages = [Message("system", "fixed", cache_prefix=True), Message("user", "private")]
+    assert "cache" not in json.dumps(provider.payload(messages, [FRAME], 50))
+
+
+def test_cache_counts_belong_to_one_response(mock, monkeypatch):
+    usage = {
+        "input_tokens": 1000,
+        "output_tokens": 8,
+        "input_tokens_details": {"cached_tokens": 701, "cache_write_tokens": 80},
+    }
+    replies = iter([{"usage": usage}, {}])
+    mock(lambda _: sse([{"type": "response.completed", "response": next(replies)}]))
+    p = get_provider("openai:gpt-6-luna", cfg_with(monkeypatch, OPENAI_API_KEY="k"))
+    collect(p)
+    assert (p.timing.cached_tokens, p.timing.cache_write_tokens) == (701, 80)
+    collect(p)
+    assert p.timing.cached_tokens is p.timing.cache_write_tokens is None
+
+
 def test_anthropic_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
             [
-                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {
+                    "type": "message_start",
+                    "message": {
+                        "usage": {"input_tokens": 12, "cache_read_input_tokens": 32, "cache_creation_input_tokens": 8}
+                    },
+                },
                 {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 "}},
                 {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "2\n"}},
                 {"type": "message_delta", "usage": {"output_tokens": 4}},
@@ -67,6 +163,7 @@ def test_anthropic_stream(mock, monkeypatch):
     assert body["system"] == "sys" and body["stream"] is True
     assert body["messages"][0]["content"][0]["type"] == "image"
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
+    assert (p.timing.cached_tokens, p.timing.cache_write_tokens) == (32, 8)
 
 
 @pytest.mark.parametrize("reason", ["max_tokens", "refusal", "model_context_window_exceeded", "pause_turn"])
@@ -473,7 +570,10 @@ def test_gemini_stream_uses_one_alternative_and_preserves_usage(mock, gemini_pro
     mock(
         lambda _: sse(
             [
-                {"candidates": [choice(1, "other")], "usageMetadata": {"promptTokenCount": 9}},
+                {
+                    "candidates": [choice(1, "other")],
+                    "usageMetadata": {"promptTokenCount": 9, "cachedContentTokenCount": 7},
+                },
                 {"candidates": [choice(1, "other"), choice(0, "first"), choice(0, "duplicate")]},
                 {"usageMetadata": {"candidatesTokenCount": 3}},
             ]
@@ -482,6 +582,7 @@ def test_gemini_stream_uses_one_alternative_and_preserves_usage(mock, gemini_pro
     out = "".join(collect(gemini_provider))
     assert "first" in out and "other" not in out and "duplicate" not in out
     assert (gemini_provider.timing.input_tokens, gemini_provider.timing.output_tokens) == (9, 3)
+    assert gemini_provider.timing.cached_tokens == 7
 
 
 def test_gemini_action_stream_preserves_text_order_and_drops_other_plans(mock, monkeypatch):

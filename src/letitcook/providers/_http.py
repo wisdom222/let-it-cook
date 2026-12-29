@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from ..config import DEFAULT_KEY_ENVS, SELF_HOSTED, _is_loopback
+from ..config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, SELF_HOSTED, _is_loopback
 from ..redact import redact_provider_text
 from . import detach
 from .base import ProviderError, StreamTiming, require_key
@@ -35,6 +35,18 @@ class SSEProvider:
         self._key = api_key
         self.base_url = (base_url or "").rstrip("/")
         self.timing = StreamTiming()
+
+    def fixed_instructions(self, messages, tools) -> bool:
+        """Keep custom endpoints, tools, history and changing screen data outside explicit cache hints."""
+        return (
+            not tools
+            and self.base_url == DEFAULT_BASE_URLS.get(self.vendor)
+            and len(messages) == 2
+            and messages[0].role == "system"
+            and messages[0].cache_prefix is True
+            and bool(messages[0].content)
+            and messages[1].role == "user"
+        )
 
     def _adapt(self, payload: dict, error: ProviderError) -> bool:
         return False

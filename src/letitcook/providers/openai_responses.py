@@ -1,6 +1,7 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
 import json
+import re
 
 from ._http import SSEProvider, _safe_error_text, sse_json
 from .base import Frame, ProviderError, ReplyCut
@@ -41,6 +42,11 @@ class OpenAIResponses(SSEProvider):
             "store": False,
             "max_output_tokens": max_tokens,
         }
+        if self.fixed_instructions(messages, tools) and re.match(r"gpt-(?:6(?:\.\d+)?|5\.[6-9])(?:-|$)", self.model):
+            body["prompt_cache_options"] = {"mode": "explicit"}
+            body["input"][0]["content"] = [
+                {"type": "input_text", "text": messages[0].content, "prompt_cache_breakpoint": {"mode": "explicit"}}
+            ]
         if tools:
             body["tools"] = function_tools(tools)
         return body

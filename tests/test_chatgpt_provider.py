@@ -754,6 +754,7 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     out = collect(p)
     assert out == 'press cmd+t\ndone "opened a new Safari tab"\n'
     assert (p.timing.input_tokens, p.timing.output_tokens) == (1200, 30)
+    assert p.timing.cached_tokens == 0
     entries = codex.entries()
     argvs = [e["argv"] for e in entries if "argv" in e]
     assert ["features", "list"] in argvs and any(a[-3:] == ["mcp", "list", "--json"] for a in argvs)
