@@ -49,6 +49,20 @@ def crops(source: Frame, current: Frame, boxes):
             yield box, crop
 
 
+def same_crop(source: Frame, frames, box) -> bool:
+    """Decode each masked frame once, retaining only the reference region."""
+
+    def read(frame):
+        with Image.open(io.BytesIO(frame.jpeg), formats=["JPEG"]) as im:
+            return im.crop(box)
+
+    try:
+        reference = read(source)
+        return all(read(f) == reference for f in frames)
+    except OSError:
+        return False  # a reduced validation decode might have read less of the JPEG
+
+
 def zooms(source: Frame, current: Frame, boxes, *, max_edge=640):
     for box, crop in crops(source, current, boxes):
         scale = min(4, max_edge / max(crop.size))

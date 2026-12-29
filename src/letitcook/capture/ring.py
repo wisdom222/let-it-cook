@@ -154,9 +154,7 @@ class FrameRing:
         with self._lock:
             return self._frames[-1] if self._frames else None
 
-    def for_turn(
-        self, count: int, inspected: Frame | None, *, same_pixels=False, after: InputMark | None = None
-    ) -> tuple[list[Frame], bool]:
+    def for_turn(self, count: int, inspected: Frame | None) -> tuple[list[Frame], bool]:
         """Only the most recent continuous view. Never bridge a switch away and back."""
         if count == 1 and inspected is None:
             return self.latest(), False
@@ -168,12 +166,6 @@ class FrameRing:
             for i, f in enumerate(reversed(self._frames)):
                 if not f.same_view(newest):
                     break
-                if same_pixels and (
-                    f.jpeg != newest.jpeg
-                    or (f is not inspected and "client_ts" in f.meta and not f.meta.get("meta_received"))
-                    or (after and (f.seq != newest.seq - i or not after.precedes(f, require_capture=True)))
-                ):
-                    break
                 if i < count and (not frames or frames[-1].changed or f.jpeg != frames[-1].jpeg):
                     frames.append(f)
                 found |= f is inspected
@@ -182,9 +174,26 @@ class FrameRing:
         frames.reverse()
         return frames, found
 
-    def still_shows(self, frame: Frame, *, after: InputMark | None = None) -> bool:
-        """Only identical heartbeats can carry an in-flight verdict forward."""
-        return self.current(frame) and self.for_turn(1, frame, same_pixels=True, after=after)[1]
+    def still_shows(self, frame: Frame, *, after: InputMark | None = None, region_check=None) -> bool:
+        """Check every intervening view, including a change that was later undone."""
+        changed = []
+        with self._lock:
+            if not self.current(frame):
+                return False
+            for i, f in enumerate(reversed(self._frames)):
+                if after and (f.seq != self.seq - i or not after.precedes(f, require_capture=True)):
+                    return False
+                if f is frame:
+                    break
+                if not f.same_view(frame) or ("client_ts" in f.meta and not f.meta.get("meta_received")):
+                    return False
+                if f.jpeg != frame.jpeg:
+                    if region_check is None:
+                        return False
+                    changed.append(f)
+            else:
+                return False
+        return not changed or region_check(frame, changed)  # never decode under the ring lock
 
     async def wait_result(self, mark: InputMark, ready, timeout: float) -> Frame | None:
         """Wait for changed pixels, including a response that beat the acknowledgement."""

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import Any
 
+from .capture.gate import same_crop
 from .commands import element_name, element_role, px_to_grid, quote
 from .types import Frame
 
@@ -103,15 +104,27 @@ class ElementTable:
     after_search: str | None = None
     read_seq: int | None = None  # original full read, once a heartbeat advances frame_seq
     unique_buttons: frozenset[int] = frozenset()  # private Mac proof, never included in planner rows
+    skipped_read: bool = False  # a busy Mac can coalesce AX reads
 
-    def observed_after(self, mark, frame, ring) -> bool:
+    def observed_after(self, mark, frame, ring, *, search=False) -> bool:
         """A newer heartbeat can preserve a timely AX read, never make a stale read fresh."""
         if self.truncated or mark is None or frame.seq != self.frame_seq:
             return False
         if self.read_seq is None:
             return mark.precedes(frame, require_capture=True)
         first = ring.get(self.read_seq)
-        return first is not None and ring.still_shows(first, after=mark)
+        return first is not None and ring.still_shows(
+            first, after=mark, region_check=self._same_rows if search else None
+        )
+
+    def _same_rows(self, first, changed):
+        """For a bound search only, protect the full band containing every AX row."""
+        rows = self.elements.values()
+        if self.skipped_read or not rows or not self.unobstructed or max(self.width, self.height) > 1280:
+            return False
+        top = max(0, min(el["y"] for el in rows) - 8)
+        bottom = min(self.height, max(el["y"] + el["h"] for el in rows) + 8)
+        return same_crop(first, changed, (0, top, self.width, bottom))
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -313,6 +326,7 @@ class ElementStore:
             ):
                 if t.read_seq is None:
                     t.read_seq = t.frame_seq
+                t.skipped_read |= seq != t.frame_seq + 1
                 t.frame_seq = seq
                 if (
                     "after_search" in data

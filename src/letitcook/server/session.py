@@ -13,6 +13,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from dataclasses import asdict, replace
+from functools import partial
 
 from websockets.exceptions import ConnectionClosed
 
@@ -1997,18 +1998,16 @@ class Session:
                     if ready(view):  # the screen or its capture time may have changed during AX
                         return view if self.frame_ready(view) else None
 
-    async def after_typing(self, brain, previous, frame):
+    async def after_typing(self, brain, previous, frame, *, search=True):
         """The new field value must belong to a frame captured after the edit."""
         latest = await self.next_view(brain.last_input, previous=previous)
-        if (
-            latest
-            and latest.layout == frame.layout
-            and self.frame_ready(frame)
-            and (table := self.current_table())
-            and table.observed_after(brain.last_input, latest, self.ring)
-        ):
-            brain.executor.edit_mark = brain.last_input
-            return table
+        if latest and latest.layout == frame.layout and self.frame_ready(frame) and (table := self.current_table()):
+            check = partial(
+                table.observed_after, brain.last_input, ring=self.ring, search=search and self.private_capture
+            )
+            if check(latest):
+                brain.executor.edit_visible = check
+                return table
 
     def instant_target(self, point=None):
         if point and "layout" in point:
@@ -2167,7 +2166,7 @@ class Session:
                     same = intent.resolve(current, typed=expected)
                     ref = same and table.search_ref(intent.controls, current, same)
                     if not ref or not self.frame_ready(frame) or b._stopping():
-                        raise instant.InstantError("Search was not submitted. Check the field and try again.")
+                        raise instant.InstantError("Search was not submitted. Check the field before trying again.")
                     b.executor.bound_table = current
                     if not b.cfg.dry_run:
                         b.executor.search = ref
@@ -2200,6 +2199,11 @@ class Session:
                 if warning == UNVERIFIED_INPUT:
                     progress = f"Verified {count} of {len(lines)} apps. " if intent.also else ""
                     raise instant.Unverified(progress + warning)
+                if count == 1 and b.executor.search:
+                    message = {"搜索": "已填入搜索词，未提交搜索。", "搜尋": "已填入搜尋詞，未提交搜尋。"}
+                    raise instant.InstantError(
+                        message.get(intent.control_label, "Field filled. Search was not submitted.")
+                    )
                 if intent.opens_app and intent.also and not b.cfg.dry_run:
                     raise instant.InstantError(f"Verified {count} of {len(lines)} apps. {why.capitalize()}.")
                 title = "Typing" if typing else t.title[:80]

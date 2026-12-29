@@ -1,8 +1,10 @@
 """An AX press receipt proves delivery. Only a new result can complete the search."""
 
 import asyncio
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 from letitcook.server.session import HEADER
 from test_protocol_spec import jpeg
@@ -117,14 +119,27 @@ def test_only_a_verified_search_finishes(tmp_path, monkeypatch, path, zh, case):
     asyncio.run(run())
 
 
+def repaint(x, y):
+    image = Image.new("RGB", (128, 96), "white")
+    image.paste("black", (x, y, x + 4, y + 4))
+    buf = BytesIO()
+    image.save(buf, "JPEG")
+    return buf.getvalue()
+
+
 @pytest.mark.parametrize("stage", ["edit", "press", "result"])
-@pytest.mark.parametrize("case", "fresh stale missing repaint switch evicted incomplete gap late forged".split())
+@pytest.mark.parametrize(
+    "case",
+    "fresh stale missing repaint switch evicted incomplete gap late forged footer field button screen skipped".split(),
+)
 def test_heartbeat_cannot_replace_the_original_read(tmp_path, monkeypatch, stage, case):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as c:
             s = c.session
             s.cfg.app_response_timeout_s = 0.05
             typed = dict(FIELD, value="Jev")
+            if case == "screen":
+                s.capture_mode = "screen"
 
             def heartbeat():
                 table, first = s.elements.latest, s.ring.newest()
@@ -134,9 +149,19 @@ def test_heartbeat_cannot_replace_the_original_read(tmp_path, monkeypatch, stage
                     del first.meta["captured"]
                 for i in range(9 if case == "evicted" else 2):
                     seq = s.ring.seq + (2 if case == "gap" else 1)
-                    color = "black" if i == 0 and case == "repaint" else "white"
-                    s.media(HEADER.pack(1, float(seq), seq) + jpeg(color=color))
+                    pixels = jpeg()
+                    if i == 0:
+                        pixels = {
+                            "repaint": jpeg(color="black"),
+                            "field": repaint(9, 12),
+                            "button": repaint(100, 14),
+                            "footer": repaint(8, 88),
+                            "screen": repaint(8, 88),
+                            "skipped": repaint(8, 88),
+                        }.get(case, pixels)
+                    s.media(HEADER.pack(1, float(seq), seq) + pixels)
                     meta = s.ring.newest().meta
+                    meta["changed_rect"] = [0, 80, 128, 16]  # a hint, even when the field itself changed
                     if i or case != "incomplete":
                         meta.update(captured=float(seq), meta_received=True)
                     if not i and case == "switch":
@@ -146,7 +171,8 @@ def test_heartbeat_cannot_replace_the_original_read(tmp_path, monkeypatch, stage
                     update = dict(table=table.table, frame_seq=seq, frame=[128, 96], unchanged=True)
                     if not i and case == "forged":
                         update["after_search"] = c.commands[-1]["cmd_id"]
-                    s.elements.receive(update)
+                    if i or case != "skipped":
+                        s.elements.receive(update)
 
             def submit(client):
                 client.results(typed, BUTTON)
@@ -166,9 +192,48 @@ def test_heartbeat_cannot_replace_the_original_read(tmp_path, monkeypatch, stage
             s.label = label
             c.after = write
             result = await c.ask("Type Jev into the search field, then press Search button.")
-            refuse = stage != "result" and case != "fresh"
+            accept = case in ("fresh", "footer")
+            refuse = stage != "result" and not accept
             assert c.lines == ['type #1 "Jev"'] + ([] if refuse else ["press #2"])
-            assert result["outcome"] == ("completed" if case == "fresh" else "stopped" if refuse else "unverified")
+            assert result["outcome"] == ("completed" if accept else "stopped" if refuse else "unverified")
+            if stage == "press" and refuse:
+                assert "not submitted" in c.data("error")[-1]["message"]
+                assert "Jev" not in c.data("error")[-1]["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("where", ["result", "between", "footer"])
+def test_search_checks_the_result_and_surrounding_controls_together(tmp_path, monkeypatch, saved, where):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as c:
+            s = c.session
+            s.cfg.app_response_timeout_s = 0.05
+            typed = dict(FIELD, value="Jev")
+
+            def submit(client):
+                client.results(typed, BUTTON)
+                table = s.elements.latest
+                for i in range(1, 4):
+                    seq = s.ring.seq + 1
+                    y = {"result": 48, "between": 32, "footer": 86}[where]
+                    s.media(HEADER.pack(1, float(seq), seq) + repaint(i * 16, y))
+                    s.ring.newest().meta.update(captured=float(seq), meta_received=True)
+                    s.elements.receive(dict(table=table.table, frame_seq=seq, frame=[128, 96], unchanged=True))
+
+            def write(client):
+                client.frame(typed, BUTTON)
+                return submit
+
+            c.after = write
+            if saved:
+                await c.register()
+                result = await c.ask(routine_only=True)
+            else:
+                result = await c.ask("Type Jev into the search field, then press Search button.")
+            assert c.lines == ['type #1 "Jev"', "press #2"]
+            assert result["outcome"] == ("completed" if where == "footer" else "unverified")
 
     asyncio.run(run())
 

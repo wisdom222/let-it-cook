@@ -242,7 +242,7 @@ class WireSink(Executor):
         self.instant = None
         self.shortcut_verified = False
         self.bound_table = self.search = None  # reviewed controls and direct named actions
-        self.edit_mark = None  # submission must still follow the verified edit after approval
+        self.edit_visible = None  # recheck the original field read after approval
         self.checked_table = None  # what the gate saw at the planned click or drop
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
@@ -376,7 +376,7 @@ class WireSink(Executor):
                     return ExecResult(cmd, error="stale_target")
                 if table.truncated and not (button and cmd.args["el"] in table.unique_buttons):
                     return ExecResult(cmd, error="stale_target")
-                if self.search and not table.observed_after(self.edit_mark, latest, s.ring):
+                if self.search and not (self.edit_visible and self.edit_visible(latest)):
                     return ExecResult(cmd, error="stale_target")
             elif checked is not table:
                 # A new twin can make a choice ambiguous without changing the rows at the point.

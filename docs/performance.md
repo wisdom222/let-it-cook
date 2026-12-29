@@ -518,6 +518,19 @@ A second test used real Accessibility reads, writes and presses in transparent A
 
 We then delayed delivery of each press acknowledgement until the service had received both the result and a second identical frame with an unchanged table. The same isolated AppKit setup ran 162 requests per build. [ff48e37](https://github.com/wisdom222/let-it-cook/commit/ff48e37) lost the receipt and timed out on all 36 positive and 18 explicit failure cases. Checking the original read through continuous identical frames recognized all 54. Median / p95 time from request to outcome for these cases fell from 182 / 195 ms to 19 / 38 ms with the 150 ms test limit. Both builds left 90 inconclusive cases unverified, blocked 18 submissions after a changed field and pressed exactly once in the other 144. This measures one message ordering under a forced delay. It does not estimate how often this happens during typical use.
 
+### Search while a footer moves
+
+We repeated 1,152 Private Background searches per build with simulated Mac receipts, 128 × 96 masked images and four requests in English and both Chinese scripts. Direct commands and reviewed templates ran with two, four or seven intervening frames. The animation ran after typing, during button review or after the press. Tests included an animation that returned to the original image.
+
+| Observation | [f1303bf](https://github.com/wisdom222/let-it-cook/commit/f1303bf) | [Checking the control rows](../tests/test_search_result.py) |
+|---|---:|---:|
+| Completed with the footer moving | 0/144 | 144/144 |
+| Completed with identical frames | 72/72 | 72/72 |
+| Pressed after a broken or changed view | 0/600 | 0/600 |
+| Claimed completion with a bad result read | 0/336 | 0/336 |
+
+Neither build repeated an action. A separate local WebSocket replay with `scripts/bench_speed.py` used 872 × 576 images, a 120 ms render delay, an animation every 60 to 250 ms and scripted safety checks of 70 to 250 ms. Completed animated searches rose from 4/24 to 24/24. All four static searches finished on each build. An unrelated change within the band of controls can still stop submission. These checks exclude live speech, physical input and real model latency. A further 24,000 generated sequences gave identical decisions on the ordinary whole-frame check.
+
 ### Learning a search without its term
 
 On the same Mac with Python 3.12.14, four quoted requests included `Swift UI`, `M4 Mac mini` and both Chinese spellings of an iPhone price query. The Private Background fixture supplied 480 × 320 JPEGs, Accessibility rows and receipts. A scripted planner always typed the requested term, pressed Search and announced success, even after an incorrect write. This tests how much the service can verify independently. A real planner may respond differently.

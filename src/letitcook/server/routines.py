@@ -134,7 +134,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
             return RunResult("stopped", "routine action failed")
         if index < len(routine.steps) and not brain.cfg.dry_run:
             if strict and step.action == "type":
-                if await session.after_typing(brain, table, frame) is None:
+                if await session.after_typing(brain, table, frame, search=routine.search) is None:
                     return RunResult("stopped", "The field was not verified. Nothing was submitted.")
             elif not await session.next_view(brain.last_input, controls=routine.steps[index].action != "plan"):
                 return RunResult("stopped", "No new screen after the last action. Check the app before running again.")

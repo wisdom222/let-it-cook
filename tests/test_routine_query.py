@@ -133,6 +133,34 @@ def test_verified_results_control_learning_and_failure(tmp_path, monkeypatch, ca
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
+@pytest.mark.parametrize("label", ["搜索", "搜尋", "Search"])
+@pytest.mark.parametrize("reason", ["stale_target", "search_press_failed"])
+def test_a_filled_field_and_an_uncertain_submission_are_different(tmp_path, monkeypatch, label, reason):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as c:
+            term = "Maple"
+            prepare(c, label, term)
+            after = c.after
+
+            def write(client):
+                after(client)
+                return lambda app: setattr(app, "reply", dict(ok=False, error=reason))
+
+            c.after = write
+            result = await c.ask(request(label, term))
+            assert len(c.lines) == 2 and result["state"] == "stopped" and "routine" not in result
+            check_private(c, term)
+            message = c.data("error")[-1]["message"]
+            assert term not in message and "Typing" not in message
+            if reason == "stale_target":
+                assert result["outcome"] == "stopped"
+                assert ("not submitted" if label.isascii() else "未提交") in message
+            else:
+                assert result["outcome"] == "unverified" and "may have gone through" in message
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["disabled", "untrusted", "old", "screen", "dry", "sensitive", "other"])
 def test_no_inferred_authority(tmp_path, monkeypatch, case):
     async def run():
