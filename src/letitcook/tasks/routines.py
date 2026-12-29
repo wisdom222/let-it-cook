@@ -96,6 +96,8 @@ class Step:
             raise ValueError("unexpected routine word")
         if data != step.payload():
             raise ValueError("unexpected routine field")
+        if action == "press" and role == "AXCheckBox":  # older recordings lack the intended state
+            return cls("plan", role, label)
         return step
 
     def resolve(self, table: ElementTable, request: str) -> Command | None:
@@ -212,6 +214,8 @@ class Recording:
         if not el or el["role"] not in ACTIONABLE or not element_name(el) or element_dialog(el) or el.get("inexact"):
             self.steps.append(Step("plan"))  # never reuse bare coordinates or key sequences
         else:
+            if action == "press" and el["role"] == "AXCheckBox":
+                action = "plan"  # a recorded press could undo the requested setting
             self.steps.append(Step(action, el["role"], element_name(el), word))
 
     def candidate(self, status: str) -> Routine | None:

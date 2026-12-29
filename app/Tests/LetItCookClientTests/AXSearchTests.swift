@@ -65,6 +65,43 @@ import Testing
         #expect(!reads.joined().contains(kAXValueAttribute))
     }
 
+    @Test func aSelectionCanChangeWithoutTheControlMoving() throws {
+        for role in ["AXCheckBox", "AXRadioButton"] {
+            func snapshot(_ value: Int?, listed: Bool) throws -> ElementSnapshot {
+                var calls = [[String]]()
+                let control = try #require(ElementReader.Control({ keys in
+                    calls.append(keys)
+                    var fields = layout(role, x: -80)
+                    fields[kAXTitleAttribute] = "Show hints" as NSString
+                    if keys.contains(kAXValueAttribute) { fields[kAXValueAttribute] = value as NSNumber? }
+                    return fields
+                }, mapping: listed ? map : nil))
+                #expect(calls.count == 2 && calls[1].contains(kAXValueAttribute))
+                #expect(control.observedLabels == ["role": role, "title": "Show hints"])
+                return control.snapshot(try #require(control.frame), pid: 42)
+            }
+            let states: [Int?] = [0, 1, -1, nil]
+            for before in states {
+                let listed = try snapshot(before, listed: true)
+                for after in states {
+                    let fresh = try snapshot(after, listed: false)
+                    #expect((ElementCheck.changed(listed, fresh) == nil) == (before == after))
+                }
+            }
+        }
+    }
+
+    @Test func offscreenChoicesAndRecheckedTextFieldsNeverRequestValues() {
+        for role in ["AXCheckBox", "AXRadioButton", "AXTextField", "AXButton"] {
+            var requests = [String]()
+            _ = ElementReader.Control({ keys in
+                requests += keys
+                return layout(role, x: 20)
+            }, mapping: role == "AXCheckBox" || role == "AXRadioButton" ? map : nil)
+            #expect(!requests.contains(kAXValueAttribute))
+        }
+    }
+
     @Test func anOffscreenGroupStillLetsUsReachVisibleChildrenWithoutReadingItsValue() throws {
         let info = layout("AXGroup", x: 50), child = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
         var requested = [String]()
@@ -78,20 +115,22 @@ import Testing
         #expect(!requested.contains(kAXValueAttribute) && !requested.contains(kAXHelpAttribute))
     }
 
-    @Test func hiddenControlsDisqualifyOnlyMatchingButtonsWithoutPublishingTheirNames() throws {
+    @Test func hiddenControlsDisqualifyMatchingButtonsAndCheckboxesWithoutPublishingTheirNames() throws {
         let snap = ElementSnapshot(role: "AXButton", name: "", frame: [0, 0, 10, 10], enabled: true, pid: 42)
-        let names = ["Save Draft", "Save", "儲存", "Preview"]
+        let names = ["Save Draft", "Save", "儲存", "Preview", "Show hints"]
         var rows = names.enumerated().map { i, name in
-            ElementEntry(info: AXElementInfo(role: "AXButton", title: i < 2 ? name : nil, label: i < 2 ? nil : name,
+            ElementEntry(info: AXElementInfo(role: i == 4 ? "AXCheckBox" : "AXButton",
+                                             title: i == 4 ? "Hints" : (i < 2 ? name : nil), label: i < 2 ? nil : name,
                                              x: i * 10, y: 0, w: 10, h: 10), actionable: true, snapshot: snap, ref: i)
         }
         let before = rows
         var hidden = ElementReader.HiddenNames()
         hidden.add("  SA\u{200b}VE   draft ")
         hidden.add("儲存")
+        hidden.add("Show-hints")
         hidden.add("Offscreen only")
         hidden.mark(&rows)
-        #expect(rows.map { $0.info.inexact } == [true, nil, true, nil])
+        #expect(rows.map { $0.info.inexact } == [true, nil, true, nil, true])
         #expect(!ElementOrdering.sameTable(before, rows))
         let wire = try JSONEncoder().encode(rows.map(\.info))
         #expect(!String(decoding: wire, as: UTF8.self).contains("Offscreen only"))

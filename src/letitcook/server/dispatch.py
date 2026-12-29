@@ -60,6 +60,7 @@ def crop_png(frame, a):
 # brain verifies the same pixels before sending the zoom next turn): a
 # screen that changed since cannot make them act on the wrong thing.
 READS_ITS_FRAME = frozenset({"inspect"})
+SELECTION_ROLES = ("AXCheckBox", "AXRadioButton")
 
 
 def stale(cmd, frame, latest, now):
@@ -342,9 +343,11 @@ class WireSink(Executor):
         if self.live_aim and not self.releasing() and not await self.live_aim.recheck():
             return ExecResult(cmd, error="stale_target")
         bound = self.bound_table is not None and cmd.verb in ELEMENT_REF_VERBS
+        checked = self.bound_table if bound else self.checked_table
+        if cmd.verb == "el_press" and cmd.args["element"]["role"] in SELECTION_ROLES:
+            bound = True  # a changed selection can reverse the meaning of a press
         point = cmd.activation if not self.releasing() and s.elements.expected else None
         if bound or point:
-            checked = self.bound_table if bound else self.checked_table
             table = None if bound else s.current_table()
             if table is None and checked is not None and not self.stopping():
                 table = await s.synced_table(bound=bound)
@@ -363,13 +366,18 @@ class WireSink(Executor):
         if bound or point:
             if latest is None or latest.layout != frame.layout:
                 return ExecResult(cmd, error="stale_target")
-            # An unrelated refresh may preserve a pixel target. Named actions require the reviewed table.
-            if checked is not table and (
-                bound or table is None or checked is None or table.at(*point) != checked.at(*point)
-            ):
-                return ExecResult(cmd, error="stale_target")
-            if bound and (table.truncated or self.search and not table.observed_after(self.edit_mark, latest, s.ring)):
-                return ExecResult(cmd, error="stale_target")
+            if bound:
+                if table is not checked or not table or table.table != cmd.args["table"] or table.truncated:
+                    return ExecResult(cmd, error="stale_target")
+                if self.search and not table.observed_after(self.edit_mark, latest, s.ring):
+                    return ExecResult(cmd, error="stale_target")
+            elif checked is not table:
+                # A new twin can make a choice ambiguous without changing the rows at the point.
+                if checked is None or table is None:
+                    return ExecResult(cmd, error="stale_target")
+                hits = checked.at(*point)
+                if hits != table.at(*point) or any(el["role"] in SELECTION_ROLES for _, el in hits):
+                    return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         direct = self.instant_target and cmd.verb != "release" and not self.releasing()

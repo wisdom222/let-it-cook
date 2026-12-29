@@ -21,6 +21,7 @@ public enum ElementReader {
         let role, subrole, title, label, id, placeholder, help, value: String
         let frame: CGRect?
         let enabled, inexact: Bool
+        let selection: Int8?
         let box: (x: Int, y: Int, w: Int, h: Int)?
         let children: [AXNode]
 
@@ -42,12 +43,13 @@ public enum ElementReader {
                 box = (a.x, a.y, max(1, b.x - a.x), max(1, b.y - a.y))
                 clipped = f.maxX > m.display.x + m.display.widthPt || f.maxY > m.display.y + m.display.heightPt
             } else { box = nil }
-            // A pre-action check needs only the name. Off-screen containers
-            // can contribute a label to their children, never their value.
+            // Only selections need a value during the pre-action name check.
             let field = AXNode.textRoles.contains(role)
-            let readValue = box != nil && (readFieldValues || !field)
+            let choice = role == "AXCheckBox" || role == "AXRadioButton"
+            let readValue = mapping == nil ? choice : box != nil && (readFieldValues || !field)
             var keys = mapping == nil ? Self.names : AXNode.labels
             if box != nil { keys = readValue ? Self.content : Self.details }
+            else if readValue { keys.append(kAXValueAttribute) }
             if window != nil { keys.append(kAXWindowAttribute) }
             if mapping != nil && !field { keys.append(kAXChildrenAttribute) }
             guard let fields = read(keys), let current = AXNode.kind(fields), current == kind else { incomplete(); return nil }
@@ -62,6 +64,7 @@ public enum ElementReader {
             let tip = text(kAXHelpAttribute), raw = readValue ? text(kAXValueAttribute) : ""
             help = String(tip.prefix(ElementContext.nameLimit))
             value = String(raw.prefix(120))
+            selection = choice ? Int8(raw) : nil
             inexact = clipped || tip != help || raw != value
             children = (fields[kAXChildrenAttribute] as? [AXUIElement])?.map(AXNode.init) ?? []
         }
@@ -87,7 +90,7 @@ public enum ElementReader {
 
         func snapshot(_ f: CGRect, pid: pid_t) -> ElementSnapshot {
             ElementSnapshot(role: reportedRole, name: [title, label, placeholder, id].joined(separator: "\u{1F}"),
-                            frame: [f.minX, f.minY, f.width, f.height], enabled: enabled, pid: pid)
+                            frame: [f.minX, f.minY, f.width, f.height], enabled: enabled, pid: pid, selection: selection)
         }
     }
 
@@ -97,14 +100,15 @@ public enum ElementReader {
         return control.snapshot(f, pid: n.pid)
     }
 
-    /// A named button can have a twin outside the capture. Use labels from
+    /// A named control can have a twin outside the capture. Use labels from
     /// the existing walk locally. Only the visible row gets an inexact flag.
     struct HiddenNames {
         private var names = Set<String>()
 
         private func key(_ name: String) -> String {
             let visible = name.unicodeScalars.filter { $0.properties.generalCategory != .format }
-            return String(visible).split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
+            return String(visible).split { $0.isWhitespace || $0 == "-" || $0 == "_" }
+                .joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
         }
 
         mutating func add(_ name: String) {
@@ -113,8 +117,9 @@ public enum ElementReader {
 
         func mark<Ref>(_ rows: inout [ElementEntry<Ref>]) {
             guard !names.isEmpty else { return }
-            for i in rows.indices where rows[i].info.role == "AXButton" {
-                if let name = rows[i].info.title ?? rows[i].info.label, names.contains(key(name)) {
+            for i in rows.indices where rows[i].info.role == "AXButton" || rows[i].info.role == "AXCheckBox" {
+                let info = rows[i].info
+                if [info.title, info.label].compactMap({ $0 }).contains(where: { names.contains(key($0)) }) {
                     rows[i].info.inexact = true
                 }
             }

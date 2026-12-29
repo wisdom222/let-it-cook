@@ -88,6 +88,7 @@ RETURN_KEYCODES = frozenset({36, 76})
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
 UNVERIFIED_INPUT = "Check the app. The action may have gone through."
+UNCHECKED = "Could not verify the checkbox state. Check the app before retrying."
 UNSEEN = "No verified screen after the last action. Check the app before retrying."
 UNCERTAIN_ERRORS = {
     "input_unverified",
@@ -406,6 +407,7 @@ class Brain:
         self._last_dispatch_t: float | None = None
         self.last_input: InputMark | None = None
         self._last_mutating_cmd: Command | None = None
+        self._checkbox: tuple[tuple, dict] | None = None  # original layout, requested control after one press
         self._watchers: set[asyncio.Task] | None = None  # only during a planner run
         self._response: asyncio.Task[bool] | None = None  # last input of this turn
         self._awaiting_feedback: list[tuple[int, ActionTiming]] = []
@@ -1211,7 +1213,26 @@ class Brain:
 
     async def _dispatch_checked(self, cmd, timing, frame, assessment, plan):
         """The Mac session can preview this line. Safety decisions still precede input."""
-        if cmd.verb in MUTATING and (repeat := self._repeats(cmd, frame)):
+        repeat = self._repeats(cmd, frame) if cmd.verb in MUTATING else None
+        checkbox = None
+        if (
+            not repeat
+            and not self.cfg.dry_run
+            and (cmd.verb == "el_press" or cmd.uses_button and cmd.verb != "release" or is_focus_key(cmd))
+            and (match := instant.requested_checkbox(self.task, self.table))
+        ):
+            row, checkbox = match
+            if not row or row == checkbox:
+                repeat = "the checkbox state is unclear" if not row else "the checkbox already has the requested state"
+            elif cmd.verb == "click" and cmd.args["count"] == 1 and cmd.args["button"] == "left":
+                if self._targets(cmd.args["x"], cmd.args["y"]) != [row]:
+                    repeat = "the click does not uniquely identify the checkbox"
+            elif cmd.args.get("element") != row:
+                repeat = "the task requires a single press of the named checkbox"
+            checkbox = frame.layout, checkbox
+            if repeat:
+                self._checkbox = checkbox
+        if repeat:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1320,6 +1341,8 @@ class Brain:
             if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
                 break
         uncertain = res.error in UNCERTAIN_ERRORS and (cmd.verb in MUTATING or cmd.verb in ("move", "release"))
+        if checkbox and (not res.error or posted or uncertain):
+            self._checkbox = checkbox
         if sending and (not res.error or posted or uncertain):
             self._sent = True
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
@@ -1971,6 +1994,8 @@ class Brain:
         i = len(self._turn_actions)
         key = action_key(cmd)
         self._turn_actions.append(key)
+        if self._checkbox:
+            return "check the setting before another press"
         if i != len(self._repeat_blocked) or i >= len(self._prev_actions) or key != self._prev_actions[i]:
             return None
         if self._repeat_streak:
@@ -2120,12 +2145,20 @@ class Brain:
         self.feedback.append(f"No visible screen change after {cmd.as_written}. {hint}")
         return True
 
-    def _app_state(self, frame: Frame) -> str:
+    def _app_state(self, frame: Frame) -> str | None:
         """Element names and values for a step_done question, so a decider
         can read the result label instead of only squinting at pixels."""
         table = self.elements.for_frame(frame) if self.elements else None
         if table and self._timed_input and not table.observed_after(self.last_input, frame, self.ring):
-            return ""
+            table = None
+        match = instant.requested_checkbox(self.task, table) if table and not self.cfg.dry_run else None
+        if match and not self._checkbox:
+            self._checkbox = frame.layout, match[1]  # navigation can reveal the setting
+        if self._checkbox:
+            layout, expected = self._checkbox
+            if layout != frame.layout or self.last_input and not self._timed_input or match != (expected, expected):
+                self._verify_error = UNCHECKED
+                return None
         state = table.state_text() if table else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
@@ -2182,6 +2215,8 @@ class Brain:
 
     def _can_finish_early(self) -> bool:
         """Check what actually ran before the next turn can replace its history."""
+        if self._refused_turn or self._stroke_capped or self.cfg.early_done_threshold is None or self.decider is None:
+            return False
         if "inspect" in self._turn_verbs or self.gate.held_keys() or self.gate.mouse_held():
             return False
         if self._turn_verbs & MUTATING == {"open"}:
@@ -2211,6 +2246,12 @@ class Brain:
         if not self._observed(frame):
             self._verify_error = UNSEEN
             return None
+        if not self._checkbox and not self.cfg.dry_run:
+            if match := instant.requested_checkbox(self.task, self.table):
+                row, expected = match
+                if row and row != expected and not self.last_input and self.elements.for_frame(frame) is self.table:
+                    return 0.0  # A premature claim. Allow the first attempt.
+                self._checkbox = frame.layout, expected
         scope = self._verification_scope()
 
         async def state(*, before=False):
@@ -2236,7 +2277,9 @@ class Brain:
             answer = await self._decide(dq.step_done(), frame, text)
             if observed == await state():
                 return answer.probability if answer else None
-        self._verify_error = "The request or screen changed during verification. Check the app before retrying."
+        self._verify_error = (
+            self._verify_error or "The request or screen changed during verification. Check the app before retrying."
+        )
         return None
 
     async def _verify_done(self, summary: str) -> float | None:
@@ -2329,10 +2372,6 @@ class Brain:
             turn += 1
             overlap = (
                 self._response is not None
-                and not self._refused_turn  # let the planner act on the refusal before judging completion
-                and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
-                and self.cfg.early_done_threshold is not None
-                and self.decider is not None
                 and (checked is None or not self.ring.still_shows(checked))
                 and self._can_finish_early()
             )
@@ -2408,6 +2447,7 @@ class Brain:
                 break
             p = None
             last = turn == self.cfg.max_turns
+            threshold = self.cfg.done_threshold
             async with self._reading_plan():
                 unchanged = self._response is not None and await self._settle()
                 if self._timed_input:
@@ -2418,6 +2458,10 @@ class Brain:
                     break
                 if not self._stopping() and self._after_repeat(changes0, result, last=last):
                     break
+                if self._checkbox and not self._done_summary and self.cfg.verify_done and self._can_finish_early():
+                    # There is no second action to plan. Keep the stronger early-completion threshold.
+                    threshold = max(threshold, self.cfg.early_done_threshold)
+                    self._done_summary = "The checkbox has the requested state."
                 if self._done_summary:
                     checked = view  # a heartbeat cannot overturn a failed check
                     if not unchanged and self.cfg.verify_done and not self._stopping():
@@ -2427,6 +2471,9 @@ class Brain:
             if self._stopping():
                 break
             result.verified_p = p
+            if self._checkbox and (unchanged or (p < threshold if p is not None else self.cfg.verify_done)):
+                result.status, result.error = "unverified", self._verify_error or UNCHECKED
+                break
             if unchanged:
                 self.print("done refused: the last action changed nothing on screen")
                 self._log("done_check", ok=False, reason="no visible change after the last action")

@@ -13,13 +13,16 @@ public struct ElementSnapshot: Equatable, Sendable {
     public var frame: [Double]
     public var enabled: Bool
     public var pid: Int32
+    /// A second press can undo a selection. Never retain text field values here.
+    public var selection: Int8?
 
-    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32) {
+    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32, selection: Int8? = nil) {
         self.role = role
         self.name = name
         self.frame = frame
         self.enabled = enabled
         self.pid = pid
+        self.selection = selection
     }
 
     public var center: (x: Double, y: Double)? {
@@ -39,6 +42,7 @@ public enum ElementCheck {
         if now.pid != then.pid { return "element in another process" }
         if now.role != then.role { return "role changed" }
         if now.name != then.name { return "label changed" }
+        if now.selection != then.selection { return "selection changed" }
         guard now.frame.count == 4, then.frame.count == 4 else { return "frame unknown" }
         for i in 0..<4 where abs(now.frame[i] - then.frame[i]) > tolerance { return "frame changed" }
         return nil

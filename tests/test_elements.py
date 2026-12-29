@@ -39,6 +39,160 @@ def table(*els, **kw):
     return parse_table(payload(*els, **kw))
 
 
+@pytest.mark.parametrize("claim", [True, False])
+@pytest.mark.parametrize(
+    "task,title,want",
+    [
+        ("Turn on Show hints", "Show hints", "1"),
+        ("Please turn off Show hints.", "Show hints", "0"),
+        ("Enable Show hints", "Show hints", "1"),
+        ("Turn on Show 24-hour time", "Show 24-hour time", "1"),
+        ("Turn on Show 24 hour time", "Show 24-hour time", "1"),
+        ("开启显示提示", "显示提示", "1"),
+        ("請關閉顯示提示。", "顯示提示", "0"),
+    ],
+)
+@pytest.mark.parametrize("case", ["ok", "opposite", "absent", "mixed", "duplicate", "cut", "moved", "changed"])
+def test_checkbox_requires_the_requested_state_after_one_press(task, title, want, claim, case):
+    from letitcook.act.executor import ExecResult
+    from letitcook.decide.fake import FakeDecider
+    from test_brain import _live
+
+    first = "press #1\n"
+    end = 'done "updated"\n'
+    model = FakeDecider({"risk": 0, "step_done": 1})
+    brain, _, _, _ = _live([first + (end if claim else ""), first + end], model, max_turns=2, app_client=True)
+    brain.ring.push(Frame(b"before", W, H, 1, meta={"captured": 1}), seq=17)
+    brain.elements = ElementStore()
+    old = dict(FIELD, role="AXCheckBox", title=title, value="0" if want == "1" else "1", id="setting.125")
+    brain.elements.receive(payload(old))
+    sent = []
+    decide = model.decide
+
+    async def execute(cmd, frame):
+        if cmd.verb == "el_press":
+            sent.append(cmd.raw)
+            brain.ring.push(Frame(b"after", W, H, 2, meta={"captured": 2}), seq=18)
+            value = {"opposite": old["value"], "mixed": "-1"}.get(case, want)
+            new = dict(old, n=6, value=value, x=5 if case == "moved" else 4)
+            rows = [] if case == "absent" else [new]
+            if case == "duplicate":
+                rows.append(dict(new, n=9, x=15))
+            brain.elements.receive(dict(payload(*rows, seq=18, table="t2"), truncated=case == "cut"))
+        return ExecResult(cmd, posted_t=brain.clock.now(), posted_client_t=1.5)
+
+    async def score(questions, **kwargs):
+        if case == "changed" and questions[0].name == "step_done":
+            brain.elements.receive(payload(old, seq=18, table="t3"))
+        return await decide(questions, **kwargs)
+
+    brain.executor.execute, model.decide = execute, score
+    result = asyncio.run(brain.run(task))
+    assert sent == ["press #1"]
+    assert result.status == ("done" if case == "ok" else "unverified")
+    assert sum("step_done" in c["questions"] for c in model.calls) == int(case in ("ok", "changed"))
+    if result.error:
+        assert title not in result.error
+
+
+@pytest.mark.parametrize(
+    "case,presses,ok",
+    [
+        ("already", 0, True),
+        ("already implicit", 0, True),
+        ("implicit", 1, True),
+        ("implicit weak", 1, False),
+        ("implicit unknown", 0, False),
+        ("weak", 1, False),
+        ("double", 1, True),
+        ("click again", 1, True),
+        ("press return", 1, True),
+        ("wrong claim", 1, True),
+        ("just claim", 0, False),
+        ("already claim", 0, True),
+        ("same picture", 1, False),
+        ("already pixel", 0, True),
+        ("pixel", 1, True),
+        ("pixel double", 0, False),
+        ("pixel retry", 1, False),
+        ("wrong press", 0, False),
+        ("off target", 0, False),
+        ("ambiguous label", 0, False),
+        ("alias already", 0, True),
+        ("changed request", 1, False),
+        ("navigation", 0, False),
+        ("new document", 1, False),
+        ("just appeared", 0, False),
+        ("stale heartbeat", 1, False),
+        ("mixed", 0, False),
+        ("inexact", 0, False),
+        ("duplicate", 0, False),
+        ("hidden", 0, False),
+    ],
+)
+def test_never_toggle_again_to_recover_a_setting(case, presses, ok):
+    from letitcook.act.executor import ExecResult
+    from letitcook.decide.fake import FakeDecider
+    from test_brain import _live
+
+    second = {"click again": "click 10 15\n", "double": "press #1\n", "press return": "press return\n"}.get(case, "")
+    done = 'done "ready"\n'
+    script = ["press #1\n" + second + ("" if "implicit" in case else done)]
+    if "pixel" in case:
+        script = [("double " if case == "pixel double" else "click ") + "10 15\npress #1\n" + done]
+    if case in ("wrong press", "off target", "navigation", "just appeared"):
+        line = {"wrong press": "press #2", "off target": "click 94 13"}.get(case, "scroll 10 15 0 1")
+        script = [line + "\n" + done]
+    if case.endswith("claim"):
+        script = [done, *script] if case == "wrong claim" else [done]
+    probability = {"implicit weak": 0.7, "weak": 0.1}.get(case, 1)
+    brain, planner, _, _ = _live(
+        script, FakeDecider({"risk": 0, "step_done": probability}), app_client=True, max_turns=2
+    )
+    brain.ring.push(Frame(b"before", W, H, 1, meta={"captured": 1}), seq=17)
+    brain.elements = ElementStore()
+    value = "1" if case.startswith("already") else "-1" if case == "mixed" else "0"
+    old = dict(FIELD, role="AXCheckBox", title="Show hints", value=value, inexact=case == "inexact")
+    if case == "hidden":
+        old["x"] = -3
+    if case == "implicit unknown":
+        old.pop("value")
+    if case == "alias already":
+        old.update(title="Hints", label="Show hints", value="1")
+    rows = [old, dict(old, n=2)] if case == "duplicate" else [old]
+    if case in ("wrong press", "off target", "ambiguous label"):
+        rows.append(
+            dict(SEARCH, role="AXCheckBox", label="Show hints" if case == "ambiguous label" else "Something else")
+        )
+    brain.elements.receive(payload(SEARCH) if case == "just appeared" else payload(*rows))
+    sent = []
+
+    async def execute(cmd, frame):
+        if cmd.verb != "done":
+            if cmd.verb != "scroll":
+                sent.append(cmd.raw)
+            if case == "changed request":
+                brain.task = "Turn off Show hints"
+            same = case == "same picture"
+            meta = {"captured": 2}
+            if case == "new document":
+                meta["window_revision"] = 7
+            view = brain.ring.push(Frame(b"before" if same else b"new", W, H, 2, meta=meta, changed=not same))
+            if case == "stale heartbeat":
+                brain.elements.receive(dict(table="t1", frame=[W, H], frame_seq=view.seq, unchanged=True))
+            else:
+                row = old if same or case in ("pixel retry", "navigation", "just appeared") else dict(old, value="1")
+                brain.elements.receive(payload(row, seq=view.seq, table="after"))
+        return ExecResult(cmd, posted_t=brain.clock.now(), posted_client_t=1.5)
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("Turn on Show hints"))
+    assert len(sent) == presses
+    assert result.status == ("done" if ok else "unverified")
+    if case in ("same picture", "weak") or "implicit" in case:
+        assert len(planner.calls) == 1
+
+
 def test_only_full_reads_can_attest_searches():
     store = ElementStore()
     store.receive(dict(payload(FIELD, SEARCH, RESULT), after_search="cmd1"))
@@ -526,6 +680,46 @@ def test_approval_follows_the_control_at_the_point_only(changed):
             else:
                 await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
                 assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("role", ["AXCheckBox", "AXRadioButton"])
+@pytest.mark.parametrize("changed", ["value", "twin", ""])
+@pytest.mark.parametrize("line", ["press #3", "click 20 65"])
+def test_approval_does_not_survive_a_changed_selection(role, changed, line):
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            old = dict(SEND, role=role, value="0")
+            s.elements.put(table(old))
+            work = asyncio.create_task(s.call("act", lines=[line]))
+            q = await until(ws, "confirm.request")
+            if changed == "twin":
+                s.elements.put(table(old, dict(old, n=4, x=54), table="t2"))
+            elif changed:
+                s.elements.put(table(dict(old, value="1"), table="t2"))
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            if not changed:
+                await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            async with asyncio.timeout(1):
+                assert ("stale_target" if changed else "ok") in (await work)[-1]
+            assert bool(s.acted) != bool(changed)
+
+    asyncio.run(run())
+
+
+def test_refreshed_pointer_targets_cannot_approve_a_selection_from_an_older_table():
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            row = dict(FIELD, role="AXCheckBox", title="Hints", value="0")
+            s.elements.put(table(row))
+            work = asyncio.create_task(s.call("act", lines=["click 9 15", "move 10 15", "press #1"]))
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            s.elements.put(table(dict(row, value="1"), table="t2"))
+            await ack(ws, first)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            assert "stale_target" in (await asyncio.wait_for(work, 1))[-1]
+            assert [line for _, _, line in s.acted] == ["click 9 15"]
 
     asyncio.run(run())
 

@@ -54,6 +54,19 @@ def test_a_partial_label_never_becomes_a_saved_target():
     assert recording.candidate("done").payload()["steps"] == [dict(action="plan")]
 
 
+@pytest.mark.parametrize("line", ["click 92 11", "press #2"])
+def test_a_recorded_toggle_is_a_hint_not_a_second_press(line):
+    box = dict(BUTTON, role="AXCheckBox", title="Show hints", value="0")
+    rec = Recording("Turn on Show hints", "FixtureApp")
+    rec.acknowledge(command(line, box), hit=box)
+    doc = rec.candidate("done").payload()
+    assert doc["steps"] == [dict(action="plan", role="AXCheckBox", label="Show hints")]
+    doc["steps"][0]["action"] = "press"  # older history files
+    plan = Routine.read(doc)
+    for value in ("0", "1", "-1"):
+        assert plan.steps[0].resolve(table(dict(box, value=value)), plan.request) is None
+
+
 @pytest.mark.parametrize("status", ["asked", "stopped", "error", "timeout", "unverified", "max_turns"])
 def test_only_successful_nonempty_tasks_are_candidates(status):
     assert search().candidate(status) is None

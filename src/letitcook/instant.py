@@ -402,19 +402,51 @@ def label_request(text: str) -> Intent | None:
     return Intent("read", text=name)
 
 
+def requested_checkbox(text, table):
+    """Bind a state check to a visible name. Never dispatch an action from this match."""
+    if not table:
+        return None
+    m = re.fullmatch(
+        r"(?:(turn on |switch on |enable |[开開][启啟]|[启啟]用|勾[选選])"
+        r"|(turn off |switch off |disable |[关關][闭閉]|[停禁]用|取消勾[选選]))(.+)",
+        _request(text).casefold().rstrip(".!。！?？"),
+    )
+    if not m or not (name := m[3].strip()):
+        return None
+    labels = {_SEPARATORS.sub(" ", name)}
+    rows = [
+        e
+        for e in table.elements.values()
+        if e["role"] == "AXCheckBox" and _label_matches(e, labels, ("title", "label"))
+    ]
+    if rows:
+        row = rows[0]
+        clear = len(rows) == 1 and row.get("value") in ("0", "1") and _visible(row, table) and table.unobstructed
+        return row if clear else None, dict(row, value="1" if m[1] else "0")
+
+
+def _visible(el, table):
+    return (
+        el.get("enabled") is not False
+        and not el.get("inexact")
+        and 0 <= el["x"] < el["x"] + el["w"] <= table.width
+        and 0 <= el["y"] < el["y"] + el["h"] <= table.height
+    )
+
+
 def visible_control(el, table):
-    if not (0 <= el["x"] < el["x"] + el["w"] <= table.width and 0 <= el["y"] < el["y"] + el["h"] <= table.height):
+    if not _visible(el, table):
         return False
     if el["role"] in FAST_INPUT_ROLES:
         return SafetyGate.fast_field(el)
-    return el.get("enabled") is not False and not el.get("inexact") and all(fast_name_ok(n) for n in element_names(el))
+    return all(fast_name_ok(n) for n in element_names(el))
 
 
 _SEPARATORS = re.compile(r"[-_ ]+")
 
 
-def _label_matches(el, names):
-    for key in ("title", "label", "id"):
+def _label_matches(el, names, keys=("title", "label", "id")):
+    for key in keys:
         if name := el.get(key):
             if "-" in name or "_" in name or "  " in name:
                 name = _SEPARATORS.sub(" ", name)
