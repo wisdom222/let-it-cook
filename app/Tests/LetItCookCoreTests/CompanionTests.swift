@@ -56,6 +56,32 @@ import Testing
 
     // MARK: Shortcut conflicts
 
+    @Test func shortcutNamesFlagsAndSavedCodesAreStable() throws {
+        for (name, code) in Keys.codes where name.count == 1 {
+            #expect(Shortcut.keyName(code) == (name == "+" ? "=" : name.uppercased()))
+        }
+        let functions: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+        for code: UInt16 in 0...127 {
+            let s = Shortcut(keyCode: code, modifiers: [])
+            #expect(s.isFunctionKey == functions.contains(code))
+            if let index = functions.firstIndex(of: code) { #expect(s.words == "F\(index + 1)") }
+        }
+        let mods = ["control", "option", "shift", "cmd"]
+        for mask in 0..<16 {
+            let names = mods.indices.filter { mask & (1 << $0) != 0 }.map { mods[$0] }
+            let flags = Keys.flags(for: names + ["fn"]) | 0x0101_00ff
+            let right = names.reversed().map { "right" + $0 }
+            let s = try #require(Shortcut((right + ["k"]).joined(separator: "+")))
+            #expect(s.modifiers.sorted().map(\.rawValue) == names)
+            #expect(Shortcut.modifiers(fromFlags: flags) == s.modifiers)
+            let decoded = try JSONDecoder().decode(Shortcut.self, from: JSONEncoder().encode(s))
+            #expect(decoded == Shortcut(keyCode: 40, modifiers: s.modifiers))
+        }
+        #expect(Shortcut("fn+k") == nil)
+        #expect(Shortcut("rightwin+rightalt+rightctrl+rightshift+k")?.display == "⌃⌥⇧⌘K")
+        #expect(Shortcut("rightwin+rightalt+rightctrl+rightshift+k")?.words == "Control, Option, Shift, Command and K")
+    }
+
     @Test func systemShortcutsAreRefused() {
         for combo in ["cmd+space", "cmd+tab", "shift+cmd+4", "cmd+q", "control+cmd+q", "cmd+c", "cmd+v", "control+up",
                       "control+cmd+space", "cmd+w"] {

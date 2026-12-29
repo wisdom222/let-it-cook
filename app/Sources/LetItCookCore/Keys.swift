@@ -48,29 +48,33 @@ public enum Keys {
         "rightshift": 0x0002_0000, "rightcontrol": 0x0004_0000, "rightoption": 0x0008_0000, "rightcmd": 0x0010_0000,
     ]
 
-    public static var modifiers: Set<String> { Set(modifierFlags.keys) }
+    public static let modifiers = Set(modifierFlags.keys)
 
     public static func isModifier(_ key: String) -> Bool { modifierFlags[key] != nil }
 
     public static let escapeKeyCode: UInt16 = 53
 
+    // Foundation's .whitespaces includes a zero-width space. It is never part of a valid key.
+    private static let horizontal = CharacterSet.whitespaces.subtracting(CharacterSet(charactersIn: "\u{200B}"))
+    private static let names = codes.keys.reduce(into: aliases) { $0[$1] = $1 }
+
     public static func normalize(_ name: String) -> String? {
-        let k = name.trimmingCharacters(in: .whitespaces).lowercased()
-        let a = aliases[k] ?? k
-        return codes[a] != nil ? a : nil
+        names[name] ?? names[name.trimmingCharacters(in: horizontal).lowercased()]
     }
 
-    /// "cmd+shift+t" -> ["cmd", "shift", "t"]; nil if any key is unknown.
+    /// "cmd+shift+t" -> ["cmd", "shift", "t"]. A final "++" names the plus key.
     public static func parseCombo(_ combo: String) -> [String]? {
-        let text = combo.trimmingCharacters(in: .whitespaces)
-        var parts = text.components(separatedBy: "+")
-        if parts.count >= 3, parts.last == "", parts[parts.count - 2].trimmingCharacters(in: .whitespaces).isEmpty {
-            parts = Array(parts.dropLast(2)) + ["+"]
+        var keys = combo.utf8.split(separator: UInt8(ascii: "+"), omittingEmptySubsequences: false).map {
+            String(decoding: $0, as: UTF8.self)
         }
-        var keys: [String] = []
-        for p in parts {
-            guard let n = normalize(p) else { return nil }
-            keys.append(n)
+        if keys.count >= 3, keys.last?.trimmingCharacters(in: horizontal) == "",
+           keys[keys.count - 2].trimmingCharacters(in: horizontal).isEmpty {
+            keys.removeLast()
+            keys[keys.count - 1] = "+"
+        }
+        for i in keys.indices {
+            guard let k = normalize(keys[i]) else { return nil }
+            keys[i] = k
         }
         return keys
     }

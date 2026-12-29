@@ -8,6 +8,22 @@ import Testing
         return nil
     }
 
+    @Test func onlyHorizontalSpacesSeparateKeys() {
+        for space in [" ", "\t", "\u{A0}", "\u{2009}", "\u{3000}"] {
+            #expect(Keys.parseCombo("CMD\(space)+\(space)+\(space)") == ["cmd", "+"])
+            #expect(Keys.parseCombo("⇧+\(space)’") == ["shift", "'"])
+        }
+        for space in ["\u{200b}", "\r", "\n", "\u{85}", "\u{2028}", "\u{1f}"] {
+            #expect(Keys.parseCombo("cmd+\(space)q") == nil)
+            #expect(Keys.parseCombo("cmd+\(space)+") == nil)
+        }
+        for s in ["cmd+ q\u{200b}", "\u{200b}cmd+c", "cmd++c", "cmd+ + +", "cmd+ ", "c m d+q", "cmd+\u{301}q"] {
+            #expect(Keys.parseCombo(s) == nil)
+            #expect(cmd("press \(s)") == nil)
+        }
+        #expect(cmd(" press cmd+q\u{200b} ") == nil)
+    }
+
     @Test func bracketedMouseOptions() {
         for (line, canonical) in [
             ("click 3 5 [left]", "click 3 5 left"),

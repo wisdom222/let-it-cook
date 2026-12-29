@@ -5,26 +5,20 @@ import Foundation
 public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     public enum Modifier: String, Codable, CaseIterable, Comparable, Sendable {
         case control, option, shift, cmd
-        public var symbol: String {
+
+        // In standard Mac display order, descending Carbon hotkey bit.
+        fileprivate var info: (symbol: String, word: String, carbon: UInt32) {
             switch self {
-            case .control: return "⌃"
-            case .option: return "⌥"
-            case .shift: return "⇧"
-            case .cmd: return "⌘"
+            case .control: return ("⌃", "Control", 0x1000)
+            case .option: return ("⌥", "Option", 0x0800)
+            case .shift: return ("⇧", "Shift", 0x0200)
+            case .cmd: return ("⌘", "Command", 0x0100)
             }
         }
-        /// Carbon `RegisterEventHotKey` modifier bits (cmdKey, shiftKey, optionKey, controlKey).
-        public var carbon: UInt32 {
-            switch self {
-            case .cmd: return 0x0100
-            case .shift: return 0x0200
-            case .option: return 0x0800
-            case .control: return 0x1000
-            }
-        }
-        public static func < (a: Modifier, b: Modifier) -> Bool {
-            allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
-        }
+
+        public var symbol: String { info.symbol }
+        public var carbon: UInt32 { info.carbon }
+        public static func < (a: Self, b: Self) -> Bool { a.carbon > b.carbon }
     }
 
     public var keyCode: UInt16
@@ -38,22 +32,10 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     /// "ctrl+space" -> Shortcut; nil when a key is unknown or there is no
     /// non-modifier key.
     public init?(_ combo: String) {
-        guard let keys = Keys.parseCombo(combo) else { return nil }
-        var mods = Set<Modifier>()
-        var key: UInt16?
-        for k in keys {
-            switch k {
-            case "control", "rightcontrol": mods.insert(.control)
-            case "option", "rightoption": mods.insert(.option)
-            case "shift", "rightshift": mods.insert(.shift)
-            case "cmd", "rightcmd": mods.insert(.cmd)
-            default:
-                guard key == nil, let c = Keys.codes[k], !Keys.isModifier(k) else { return nil }
-                key = c
-            }
-        }
-        guard let key else { return nil }
-        self.init(keyCode: key, modifiers: mods)
+        guard let keys = Keys.parseCombo(combo), !keys.contains("fn") else { return nil }
+        let main = keys.filter { !Keys.isModifier($0) }
+        guard main.count == 1, let key = Keys.codes[main[0]] else { return nil }
+        self.init(keyCode: key, modifiers: Self.modifiers(fromFlags: Keys.flags(for: keys)))
     }
 
     /// Push to talk, unchanged since 0.1: hold ⌃Space.
@@ -65,14 +47,13 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
 
     public var carbonModifiers: UInt32 { modifiers.reduce(0) { $0 | $1.carbon } }
 
-    /// From NSEvent.ModifierFlags raw bits (same values as CGEventFlags).
+    // NSEvent / CGEvent flags for these four modifiers occupy bits 17...20.
+    private static let flagSets = (0..<16).map { bits in
+        Set(Modifier.allCases.filter { Keys.modifierFlags[$0.rawValue]! & (UInt64(bits) << 17) != 0 })
+    }
+
     public static func modifiers(fromFlags raw: UInt64) -> Set<Modifier> {
-        var m = Set<Modifier>()
-        if raw & 0x0004_0000 != 0 { m.insert(.control) }
-        if raw & 0x0008_0000 != 0 { m.insert(.option) }
-        if raw & 0x0002_0000 != 0 { m.insert(.shift) }
-        if raw & 0x0010_0000 != 0 { m.insert(.cmd) }
-        return m
+        flagSets[Int(raw >> 17 & 15)]
     }
 
     /// "⌃Space", "⌥⌘K".
@@ -82,39 +63,29 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
 
     /// For VoiceOver: "Control and Space", "Option, Command and K".
     public var words: String {
-        let mods = modifiers.sorted().map { m -> String in
-            switch m {
-            case .control: return "Control"
-            case .option: return "Option"
-            case .shift: return "Shift"
-            case .cmd: return "Command"
-            }
-        }
-        let parts = mods + [Self.keyName(keyCode)]
-        if parts.count == 1 { return parts[0] }
-        return parts.dropLast().joined(separator: ", ") + " and " + parts.last!
-    }
-
-    static let named: [UInt16: String] = [
-        49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 53: "Esc", 117: "Fwd Delete",
-        115: "Home", 119: "End", 116: "Page Up", 121: "Page Down",
-        123: "←", 124: "→", 125: "↓", 126: "↑",
-        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
-        101: "F9", 109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15",
-        106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
-    ]
-
-    public static func keyName(_ code: UInt16) -> String {
-        if let n = named[code] { return n }
-        if let k = Keys.codes.first(where: { $0.value == code && $0.key.count == 1 && $0.key != "+" })?.key {
-            return k.uppercased()
-        }
-        return "Key \(code)"
+        let key = Self.keyName(keyCode)
+        if modifiers.isEmpty { return key }
+        return modifiers.sorted().map(\.info.word).joined(separator: ", ") + " and " + key
     }
 
     public static let escapeKeyCode: UInt16 = Keys.escapeKeyCode
-    static let functionKeys: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+    private static let functionKeys: [UInt16] = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+    ]
     public var isFunctionKey: Bool { Self.functionKeys.contains(keyCode) }
+
+    private static let names: [UInt16: String] = {
+        var names: [UInt16: String] = [
+            49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 53: "Esc", 117: "Fwd Delete",
+            115: "Home", 119: "End", 116: "Page Up", 121: "Page Down",
+            123: "←", 124: "→", 125: "↓", 126: "↑",
+        ]
+        for (i, code) in functionKeys.enumerated() { names[code] = "F\(i + 1)" }
+        for (key, code) in Keys.codes where key.count == 1 && key != "+" { names[code] = key.uppercased() }
+        return names
+    }()
+
+    public static func keyName(_ code: UInt16) -> String { names[code] ?? "Key \(code)" }
 }
 
 /// What macOS itself holds on this Mac. With more than one keyboard input
@@ -214,58 +185,47 @@ public enum ShortcutRules {
         public var blocking: Bool
     }
 
-    struct Known {
-        var combo: String
-        var name: String
-        var blocking = true
-    }
-
-    /// Common macOS system and app shortcuts (US layout key codes).
-    static let known: [Known] = [
-        Known(combo: "cmd+space", name: "Spotlight"),
-        Known(combo: "option+cmd+space", name: "Finder search"),
-        Known(combo: "control+cmd+space", name: "Emoji & Symbols"),
-        Known(combo: "cmd+tab", name: "the app switcher"),
-        Known(combo: "shift+cmd+tab", name: "the app switcher"),
-        Known(combo: "cmd+`", name: "switching windows"),
-        Known(combo: "cmd+q", name: "Quit"),
-        Known(combo: "shift+cmd+q", name: "Log Out"),
-        Known(combo: "control+cmd+q", name: "Lock Screen"),
-        Known(combo: "option+cmd+escape", name: "Force Quit"),
-        Known(combo: "cmd+w", name: "Close Window"),
-        Known(combo: "cmd+h", name: "Hide"),
-        Known(combo: "option+cmd+h", name: "Hide Others"),
-        Known(combo: "cmd+m", name: "Minimize"),
-        Known(combo: "cmd+,", name: "Settings in every app"),
-        Known(combo: "control+cmd+f", name: "Full Screen"),
-        Known(combo: "cmd+c", name: "Copy"),
-        Known(combo: "cmd+v", name: "Paste"),
-        Known(combo: "cmd+x", name: "Cut"),
-        Known(combo: "cmd+z", name: "Undo"),
-        Known(combo: "shift+cmd+z", name: "Redo"),
-        Known(combo: "cmd+a", name: "Select All"),
-        Known(combo: "cmd+s", name: "Save"),
-        Known(combo: "cmd+p", name: "Print"),
-        Known(combo: "cmd+n", name: "New"),
-        Known(combo: "cmd+o", name: "Open"),
-        Known(combo: "cmd+f", name: "Find"),
-        Known(combo: "cmd+t", name: "New Tab"),
-        Known(combo: "shift+cmd+3", name: "Screenshot"),
-        Known(combo: "shift+cmd+4", name: "Screenshot"),
-        Known(combo: "shift+cmd+5", name: "Screenshot"),
-        Known(combo: "shift+cmd+/", name: "Help"),
-        Known(combo: "control+up", name: "Mission Control"),
-        Known(combo: "control+down", name: "App Exposé"),
-        Known(combo: "control+left", name: "switching Spaces"),
-        Known(combo: "control+right", name: "switching Spaces"),
-        Known(combo: "control+space", name: "Select the previous input source (only with more than one keyboard input source)", blocking: false),
-        Known(combo: "control+option+space", name: "Select the next input source (only with more than one keyboard input source)", blocking: false),
-    ]
-
-    static let table: [Shortcut: Known] = {
-        var t: [Shortcut: Known] = [:]
-        for k in known { if let s = Shortcut(k.combo) { t[s] = k } }
-        return t
+    /// Common macOS system and app shortcuts, indexed once by all their chords.
+    private static let table: [Shortcut: (name: String, blocking: Bool)] = {
+        var index: [Shortcut: (String, Bool)] = [:]
+        func reserve(_ name: String, _ combos: String..., blocking: Bool = true) {
+            for combo in combos { index[Shortcut(combo)!] = (name, blocking) }
+        }
+        reserve("Spotlight", "cmd+space")
+        reserve("Finder search", "option+cmd+space")
+        reserve("Emoji & Symbols", "control+cmd+space")
+        reserve("the app switcher", "cmd+tab", "shift+cmd+tab")
+        reserve("switching windows", "cmd+`")
+        reserve("Quit", "cmd+q")
+        reserve("Log Out", "shift+cmd+q")
+        reserve("Lock Screen", "control+cmd+q")
+        reserve("Force Quit", "option+cmd+escape")
+        reserve("Close Window", "cmd+w")
+        reserve("Hide", "cmd+h")
+        reserve("Hide Others", "option+cmd+h")
+        reserve("Minimize", "cmd+m")
+        reserve("Settings in every app", "cmd+,")
+        reserve("Full Screen", "control+cmd+f")
+        reserve("Copy", "cmd+c")
+        reserve("Paste", "cmd+v")
+        reserve("Cut", "cmd+x")
+        reserve("Undo", "cmd+z")
+        reserve("Redo", "shift+cmd+z")
+        reserve("Select All", "cmd+a")
+        reserve("Save", "cmd+s")
+        reserve("Print", "cmd+p")
+        reserve("New", "cmd+n")
+        reserve("Open", "cmd+o")
+        reserve("Find", "cmd+f")
+        reserve("New Tab", "cmd+t")
+        reserve("Screenshot", "shift+cmd+3", "shift+cmd+4", "shift+cmd+5")
+        reserve("Help", "shift+cmd+/")
+        reserve("Mission Control", "control+up")
+        reserve("App Exposé", "control+down")
+        reserve("switching Spaces", "control+left", "control+right")
+        reserve("Select the previous input source (only with more than one keyboard input source)", "control+space", blocking: false)
+        reserve("Select the next input source (only with more than one keyboard input source)", "control+option+space", blocking: false)
+        return index
     }()
 
     /// Nil when `s` is fine. `other` is the other Let it Cook shortcut (talk vs stop).
@@ -276,8 +236,7 @@ public enum ShortcutRules {
         if let other, other == s {
             return Conflict(message: "Talk and stop need different shortcuts.", blocking: true)
         }
-        let strong = s.modifiers.subtracting([.shift])
-        if strong.isEmpty && !s.isFunctionKey {
+        if s.modifiers.allSatisfy({ $0 == .shift }) && !s.isFunctionKey {
             return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
         }
         if let k = table[s] {

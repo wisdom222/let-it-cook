@@ -5,6 +5,7 @@ Pure data, no pyobjc import, so the parser and tests can use it anywhere.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 # Contiguous runs of Apple's virtual key codes. Gaps are deliberately
@@ -70,24 +71,28 @@ MODIFIER_FLAGS["fn"] = 0x800000
 MODIFIERS = frozenset(MODIFIER_FLAGS)
 
 
+_NAMES = {key: key for key in KEY_CODES} | ALIASES
+
+
 def normalize_key(name: str) -> str | None:
     """Return the canonical key name, or None if unknown."""
-    key = name.strip().lower()
-    key = ALIASES.get(key, key)
-    return key if key in KEY_CODES else None
+    return _NAMES.get(name.strip().lower())
+
+
+_LINE_BREAK = re.compile(r"[\n-\r\x1c-\x1f\x85\u2028\u2029]")
 
 
 def parse_combo(combo: str) -> list[str] | None:
     """Resolve every component. A trailing double plus means the plus key."""
-    parts = combo.strip().split("+")
+    if _LINE_BREAK.search(combo):
+        return None
+    parts = combo.strip().lower().split("+")
     if len(parts) >= 3 and not parts[-1] and not parts[-2].strip():
         parts[-2:] = ["+"]
-    keys = []
-    for part in parts:
-        if (key := normalize_key(part)) is None:
-            return None
-        keys.append(key)
-    return keys
+    try:
+        return [_NAMES[part.strip()] for part in parts]
+    except KeyError:
+        return None
 
 
 _WIRE = {"+": "plus", ",": "comma", "`": "backtick"}

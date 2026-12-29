@@ -192,15 +192,17 @@ public enum CommandParser {
 
     private static func verbLetter(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c == "_") }
 
+    private static let edges = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{200b}"))
+
     static func clean(_ line: String) -> String {
         var s = line
         if s.first?.isLetter != true || s.last?.isWhitespace == true || s.last == "`" {
-            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            s = s.trimmingCharacters(in: edges)
             if let r = s.range(of: #"^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)"#, options: .regularExpression) {
                 s.removeSubrange(r)
             }
             while s.last == "`" { s.removeLast() }
-            s = s.trimmingCharacters(in: .whitespaces)
+            s = s.trimmingCharacters(in: edges)
         }
         if let first = s.utf8.first, "dDrR".utf8.contains(first),
            s.utf8.contains(UInt8(ascii: "c")) || s.utf8.contains(UInt8(ascii: "C")),

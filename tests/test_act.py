@@ -91,6 +91,15 @@ def test_mac_and_planner_agree_on_every_key_code_alias_and_modifier():
     assert set(ALIASES.values()) <= KEY_CODES.keys()
 
 
+def test_only_horizontal_spaces_separate_keys():
+    for space in [" ", "\t", "\u00a0", "\u2009", "\u3000"]:
+        assert parse_combo(f"CMD{space}+{space}+{space}") == ["cmd", "+"]
+        assert parse_combo(f"⇧+{space}’") == ["shift", "'"]
+    for space in ["\u200b", "\r", "\n", "\u0085", "\u2028", "\x1f"]:
+        assert parse_combo(f"cmd+{space}q") is None
+        assert parse_combo(f"cmd+{space}+") is None
+
+
 def test_parse_combo_plus_and_safety():
     from letitcook.safety.gate import SafetyGate
 
