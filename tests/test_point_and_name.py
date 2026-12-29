@@ -165,6 +165,62 @@ def test_refuses_ambiguous_sensitive_or_hidden_targets(buttons):
 SAVE = dict(SEARCH, title="Save", id="save-button")
 
 
+def capped_buttons(*rows, **flags):
+    controls = {row["n"]: row for row in rows}
+    ordered = [controls.get(i, dict(n=i, role="AXStaticText", title="Row", x=4, y=42, w=3, h=3)) for i in range(1, 151)]
+    return dict(payload(*ordered), truncated=True, **flags)
+
+
+@pytest.mark.parametrize("text,title", [("Press Save", "Save"), ("点击保存", "保存"), ("按一下預覽", "預覽")])
+def test_only_a_private_mac_verified_button_can_run_from_a_capped_view(tmp_path, monkeypatch, text, title):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as mac:
+            s = mac.session
+            data = capped_buttons(dict(SAVE, title=title, unique_button=True))
+            data["frame_seq"] = s.ring.seq
+            for owner, scope in [(False, "app"), (True, "screen"), (True, "app")]:
+                s.owner, s.capture_mode = owner, scope
+                await mac.receive("ax.elements", **data)
+                current = s.current_table()
+                assert current and current.truncated and not current.unobstructed
+                if not owner or scope != "app":
+                    assert instant.named(text, current) is None
+            mac.reply = dict(ok=True, observed={"via": "ax-press"})
+            result = await mac.ask(text)
+            assert result["state"] == "done" and mac.lines == ["press #2"]
+            assert mac.commands[0]["ax_only"] is True
+
+    asyncio.run(run())
+
+
+def test_verified_button_never_relaxes_search_or_untrusted_missing_rows():
+    from letitcook.elements import ElementStore
+
+    store = ElementStore()
+    row = dict(SAVE, unique_button=True)
+    for other in (dict(FIELD, x=-200), dict(FIELD, layer="unknown"), dict(FIELD, dialog="Delete?"), dict(SAVE, n=3)):
+        store.receive(capped_buttons(row, other), private_mac=True)
+        assert not instant.named("Press Save", store.latest)
+    for flags in ({"enabled": False}, {"inexact": True}, {"unique_button": 1}, {"role": "AXLink"}):
+        store.receive(capped_buttons(dict(row, **flags)), private_mac=True)
+        assert not instant.named("Press Save", store.latest)
+    data = capped_buttons(row)
+    data["elements"][-1]["n"] += 1
+    store.receive(data, private_mac=True)
+    assert not instant.named("Press Save", store.latest)
+    store.receive(capped_buttons(FIELD, dict(SEARCH, unique_button=True)), private_mac=True)
+    assert not instant.named('Type "ab" in the Search field', store.latest)
+    assert not instant.named_controls(store.latest, "Search", ("field", "button"), "")
+    data = capped_buttons(dict(row, title="Next"))
+    store.receive(data, private_mac=True)
+    intent = instant.named("Press Next", store.latest)
+    assert intent and intent.press_review(store.latest)
+    store.receive(dict(data, frame_seq=18, unchanged=True), private_mac=True)
+    assert not intent.resolve(store.latest)
+
+
 @pytest.mark.parametrize(
     "phrase,label",
     [
@@ -284,7 +340,9 @@ def test_spoken_save_stays_with_the_original_button(tmp_path, monkeypatch, chang
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["approve", "cancel", "window", "replace", "single", "typed", "off"])
+@pytest.mark.parametrize(
+    "change", ["approve", "cancel", "window", "replace", "single", "typed", "off", "capped", "twin"]
+)
 @pytest.mark.parametrize(
     "text,label,other",
     [("点击上一步按钮", "上一步", "下一步"), ("请点击下一步", "下一步", "上一步"), ("Press Next", "Next", "Previous")],
@@ -297,9 +355,14 @@ def test_spoken_opposite_buttons_need_review(tmp_path, monkeypatch, change, text
             s = sim.session
             s.cfg.stt, s.confirmations = "fake:" + text, change != "off"
             buttons = [dict(SAVE, title=label), dict(SAVE, title=other, n=5)]
-            sim.frame(*buttons[:1] if change == "single" else buttons)
+            if change in ("capped", "twin"):
+                s.owner, s.capture_mode = True, "app"
+                payload = capped_buttons(dict(buttons[0], unique_button=True), frame_seq=s.ring.seq)
+                await sim.receive("ax.elements", **payload)
+            else:
+                sim.frame(*buttons[:1] if change == "single" else buttons)
             sim.reply = dict(ok=True, observed={"via": "ax-press"})
-            review = change in ("approve", "cancel", "window", "replace")
+            review = change in ("approve", "cancel", "window", "replace", "capped", "twin")
             if review:
                 sim.approve = None
                 async with asyncio.timeout(1):
@@ -308,7 +371,9 @@ def test_spoken_opposite_buttons_need_review(tmp_path, monkeypatch, change, text
                     prompt = sim.data("confirm.request")[0]
                     assert prompt["summary"] == f"Press “{label}”?" and not sim.lines
                     assert not sim.data("task.updated")
-                    if change == "replace":
+                    if change == "twin":
+                        await sim.receive("ax.elements", **capped_buttons(*buttons, frame_seq=s.ring.seq))
+                    elif change == "replace":
                         sim.frame(*buttons)
                     elif change == "window":
                         s.ring.newest().meta["window_revision"] = 9
@@ -321,7 +386,7 @@ def test_spoken_opposite_buttons_need_review(tmp_path, monkeypatch, change, text
             if s.job:
                 await s.job
             assert bool(sim.data("confirm.request")) == review
-            assert sim.lines == ([] if change in ("cancel", "window", "replace") else ["press #2"])
+            assert sim.lines == ([] if change in ("cancel", "window", "replace", "twin") else ["press #2"])
             assert not s.pending and not s.turn_busy()
 
     asyncio.run(run())
@@ -384,7 +449,21 @@ def test_exact_match_flows_through_gate_and_carries_table(monkeypatch, request_t
 @pytest.mark.parametrize("when", ["input", "task", "dispatch"])
 @pytest.mark.parametrize(
     "update",
-    ["unchanged", "replaced", "reused_id", "moved", "held", "missing", "truncated", "late", "window", "no_meta"],
+    [
+        "unchanged",
+        "replaced",
+        "reused_id",
+        "moved",
+        "held",
+        "missing",
+        "truncated",
+        "late",
+        "window",
+        "no_meta",
+        "capped",
+        "revoked",
+        "unpaired",
+    ],
 )
 def test_named_action_waits_only_for_its_own_controls(tmp_path, monkeypatch, when, update):
     from test_routines import app
@@ -394,6 +473,11 @@ def test_named_action_waits_only_for_its_own_controls(tmp_path, monkeypatch, whe
             s = sim.session
             if update in ("late", "window", "no_meta"):
                 await sim.receive("media.frame.meta", seq=s.ring.seq)
+            if update in ("capped", "revoked", "unpaired"):
+                s.owner, s.capture_mode = True, "app"
+                data = capped_buttons(dict(SEARCH, unique_button=True), frame_seq=s.ring.seq)
+                await sim.receive("ax.elements", **data)
+                assert "unique_button" not in str(s.current_table().elements)
             original, emit = s.elements.latest, s.emit
             pending = False
 
@@ -439,8 +523,9 @@ def test_named_action_waits_only_for_its_own_controls(tmp_path, monkeypatch, whe
                             frame_seq=s.ring.seq,
                             frame=[128, 96],
                             unchanged=True,
-                            truncated=update == "truncated",
-                        )
+                            truncated=update in ("truncated", "revoked"),
+                        ),
+                        private_mac=update != "unpaired",
                     )
                 if update in ("late", "window"):
                     await asyncio.sleep(0.01)
@@ -448,7 +533,7 @@ def test_named_action_waits_only_for_its_own_controls(tmp_path, monkeypatch, whe
                     meta = dict(window_revision=2) if update == "window" else {}
                     await sim.receive("media.frame.meta", seq=s.ring.seq, **meta)
                 await s.job
-            assert sim.lines == (["press #2"] if update in ("unchanged", "late") else [])
+            assert sim.lines == (["press #2"] if update in ("unchanged", "late", "capped") else [])
             assert sim.data("task.updated")[-1]["state"] == ("done" if sim.lines else "stopped")
 
     asyncio.run(run())

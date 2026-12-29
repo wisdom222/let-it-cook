@@ -868,6 +868,8 @@ For static labels we compared [b2b1f8a](https://github.com/wisdom222/let-it-cook
 
 On Python 3.13.18 with 150 static labels, returning “Ready” by name took 196 µs before and 73 µs after. Returning “系統正常” took 192 and 67 µs. Looking for an absent label took 147 and 24 µs. These are medians of 16 alternating batches of 110 lookups after two warm-up pairs. Successful reads include the privacy checks. With 12 labels the English read took 60 and 49 µs. The probe excludes the Mac accessibility read and speech.
 
+On 416 synthetic macOS control tables in English, simplified and traditional Chinese and German, [216d300](https://github.com/wisdom222/let-it-cook/commit/216d3004e2dcf084c2c11a62fa74bde999634f0f) resolved 12 of 76 eligible named presses. The paired app resolved all 76. Both declined the other 340. The optimized Swift client encoded up to 150 rows from each simulated scan of 0–451 controls. The bundled Python service parsed those messages. The button must fit within those 150 rows and its name must be unique across the complete scan. Omitted text stays on the Mac. This measures matching only and excludes speech, native Accessibility reads and input.
+
 ### Localized application names
 
 The Mac checks filenames, then bundle IDs and Info.plist names, then [localized names](../app/Sources/LetItCookClient/ApplicationNames.swift). It falls back to running apps after a miss. A tie at the first matching level stops lookup. The Mac can skip translation entries that disagree with the query. It checks candidates with Foundation and goes directly to Foundation when there is no entry. It keeps no index between requests.

@@ -1257,10 +1257,11 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp, revision = viewRevision
+        let verifyButtons = config.isPrivate && config.ownerToken?.isEmpty == false
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, verifyButtons: verifyButtons)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }

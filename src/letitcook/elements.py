@@ -102,6 +102,7 @@ class ElementTable:
     t: float = field(default_factory=time.monotonic)
     after_search: str | None = None
     read_seq: int | None = None  # original full read, once a heartbeat advances frame_seq
+    unique_buttons: frozenset[int] = frozenset()  # private Mac proof, never included in planner rows
 
     def observed_after(self, mark, frame, ring) -> bool:
         """A newer heartbeat can preserve a timely AX read, never make a stale read fresh."""
@@ -194,7 +195,7 @@ class ElementTable:
         return "; ".join(parts)
 
 
-def parse_table(data: dict) -> ElementTable:
+def parse_table(data: dict, *, private_mac=False) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
     Keeps elements whose centre lies inside the frame and caps the table at
@@ -216,7 +217,12 @@ def parse_table(data: dict) -> ElementTable:
     source = data.get("after_search")
     if source is not None and (not isinstance(source, str) or not 1 <= len(source) <= 128):
         raise ValueError("invalid search command id")
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, after_search=source)
+    result = ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, after_search=source)
+    if private_mac and result.truncated and not capped and list(out) == list(range(1, MAX_ELEMENTS + 1)):
+        result.unique_buttons = frozenset(
+            e["n"] for e in els if e.get("unique_button") is True and out[e["n"]]["role"] == "AXButton"
+        )
+    return result
 
 
 def parse_controls(els, w: int, h: int, *, numbered=False) -> dict[int, dict]:
@@ -293,7 +299,7 @@ class ElementStore:
         self._changed.set()
         self._replaced.set()
 
-    def receive(self, data: dict) -> None:
+    def receive(self, data: dict, *, private_mac=False) -> None:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
         the table it names still holds for a newer frame."""
         if data.get("unchanged") is True:
@@ -308,13 +314,19 @@ class ElementStore:
                 if t.read_seq is None:
                     t.read_seq = t.frame_seq
                 t.frame_seq = seq
-                if "after_search" in data or "elements" in data or data.get("truncated", False) is not False:
+                if (
+                    "after_search" in data
+                    or "elements" in data
+                    or data.get("truncated", False) is not False
+                    or (t.unique_buttons and not private_mac)
+                ):
                     # Contradictory updates cannot attest or authorize a submission.
                     t.truncated = True
+                    t.unique_buttons = frozenset()
                     t.after_search = None
                 self._changed.set()
             return
-        self.put(parse_table(data))
+        self.put(parse_table(data, private_mac=private_mac))
 
     def clear(self) -> None:
         self.latest = None

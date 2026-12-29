@@ -212,6 +212,52 @@ import Testing
         #expect(!String(decoding: wire, as: UTF8.self).contains("Offscreen only"))
     }
 
+    @Test func aCappedTableCanProveOneButtonOnlyAfterACompleteWalk() throws {
+        let snap = ElementSnapshot(role: "AXButton", name: "Save", frame: [0, 0, 10, 10], enabled: true, pid: 42)
+        func row(_ name: String, role: String = "AXStaticText", index: Int = 1) -> ElementEntry<Int> {
+            let info = AXElementInfo(role: role, title: name, x: 0, y: index * 10, w: 10, h: 10)
+            return ElementEntry(info: info, actionable: role == "AXButton", snapshot: snap, ref: index, window: 1)
+        }
+        let visible = [row("Save", role: "AXButton", index: 0)] + (1..<150).map { row("Label", index: $0) }
+        let tail = row("Unpublished label", index: 150)
+        func read(_ other: ElementEntry<Int>, incomplete: Bool = false) -> [ElementEntry<Int>] {
+            let (rows, cut) = ElementReader.numbered(visible + [other], limit: 150, incomplete: incomplete)
+            #expect(cut && rows.count == 150)
+            return rows
+        }
+        let good = read(tail)
+        #expect(good.first?.info.unique_button == true)
+        let other = ElementReader.numbered(visible + [tail], limit: 150, incomplete: false, verifyButtons: false)
+        #expect(other.1 && other.0.first?.info.unique_button == nil)
+        #expect(!String(decoding: try JSONEncoder().encode(good.map(\.info)), as: UTF8.self).contains("Unpublished"))
+        var store = ElementTableStore<Int>()
+        let id = store.add(good, truncated: true)
+        #expect(store.lookup(table: id, n: 1, axOnly: true)?.ref == 0)
+        for field in [\AXElementInfo.title, \.label, \.placeholder, \.id, \.help, \.value, \.ancestor, \.dialog, \.layer] {
+            var collision = tail
+            collision.info[keyPath: field] = "SA\u{200B}VE"
+            let bad = read(collision)
+            #expect(bad.first?.info.unique_button == nil)
+            #expect(store.matching(bad, truncated: true, sameRef: ==) == nil)
+        }
+        #expect(store.matching(good, truncated: true, sameRef: ==) == id)
+        var replaced = good
+        replaced[0].window = 2
+        #expect(store.matching(replaced, truncated: true, sameRef: ==) == nil)
+        var disabled = good
+        disabled[0].snapshot.enabled = false
+        let blocked = store.add(disabled, truncated: true)
+        #expect(store.lookup(table: blocked, n: 1, axOnly: true) == nil)
+        for spelling in ["　ＳＡＶＥ　", "ＳａＶｅ", "S\u{fe0f}ave", "Sa\u{00ad}ve"] {
+            #expect(read(row(spelling)).first?.info.unique_button == nil)
+        }
+        #expect(ElementReader.HiddenNames.key("Ｓａｖｅ－Ｄｒａｆｔ") == "save draft")
+        let missing = read(tail, incomplete: true)
+        let next = store.add(missing, truncated: true)
+        #expect(store.lookup(table: id, n: 1, axOnly: true) == nil)
+        #expect(store.lookup(table: next, n: 1, axOnly: true) == nil)
+    }
+
     @Test func aDirectButtonRechecksItsWindowInTheExistingNameRead() {
         let original = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
         for other: AnyObject? in [original.element, AXUIElementCreateSystemWide(), nil, "wrong type" as NSString] {

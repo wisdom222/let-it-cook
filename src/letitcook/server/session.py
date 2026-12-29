@@ -1072,7 +1072,7 @@ class Session:
                     return
                 f = self.ring.get(d.get("frame_seq"))
                 if f and self.ring.current(f) and d.get("frame") == [f.width, f.height]:
-                    self.elements.receive(d)
+                    self.elements.receive(d, private_mac=self.owner and self.private_capture)
                     if self.live and d.get("unchanged") is not True:
                         self.ring.notify()  # A pending Live lookup can retry before its next poll.
             case "task.activate" | "task.dismiss" | "task.finish":

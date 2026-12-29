@@ -67,6 +67,8 @@ public enum AXSearch {
         let pid = a.processIdentifier, root = AXNode.application(pid: pid)
         var out = [Row]()
         let windows = root.allWindows
+        // A lock transition can make every AX window reference point back to the app.
+        guard !windows.contains(root) else { return (a.localizedName, [], true) }
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.

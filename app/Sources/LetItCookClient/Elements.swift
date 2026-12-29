@@ -105,21 +105,31 @@ public enum ElementReader {
     struct HiddenNames {
         private var names = Set<String>()
 
-        private func key(_ name: String) -> String {
-            let visible = name.unicodeScalars.filter { $0.properties.generalCategory != .format }
-            return String(visible).split { $0.isWhitespace || $0 == "-" || $0 == "_" }
-                .joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
+        static func key(_ name: String) -> String {
+            // Fold width before comparing separators. Keep ASCII labels off the Foundation path.
+            let folded = name.utf8.allSatisfy { $0 < 127 } ? name.lowercased() :
+                name.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            var bytes = [UInt8](), gap = false
+            bytes.reserveCapacity(folded.utf8.count)
+            for u in folded.unicodeScalars {
+                if !u.isASCII && (u.properties.generalCategory == .format || u.properties.isDefaultIgnorableCodePoint) { continue }
+                let space = u.value < 127 ? u.value <= 32 : u.properties.isWhitespace || u.properties.generalCategory == .control
+                if space || u == "-" || u == "_" { gap = !bytes.isEmpty; continue }
+                if gap { bytes.append(32); gap = false }
+                if u.isASCII { bytes.append(UInt8(u.value)) } else { bytes.append(contentsOf: u.utf8) }
+            }
+            return String(decoding: bytes, as: UTF8.self)
         }
 
         mutating func add(_ name: String) {
-            if !name.isEmpty { names.insert(key(name)) }
+            if !name.isEmpty { names.insert(Self.key(name)) }
         }
 
         func mark<Ref>(_ rows: inout [ElementEntry<Ref>]) {
             guard !names.isEmpty else { return }
             for i in rows.indices where rows[i].info.role == "AXButton" || rows[i].info.role == "AXCheckBox" {
                 let info = rows[i].info
-                if [info.title, info.label].compactMap({ $0 }).contains(where: { names.contains(key($0)) }) {
+                if [info.title, info.label].compactMap({ $0 }).contains(where: { names.contains(Self.key($0)) }) {
                     rows[i].info.inexact = true
                 }
             }
@@ -127,7 +137,8 @@ public enum ElementReader {
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
-    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
+    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit,
+                             verifyButtons: Bool = false)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
         var hidden = HiddenNames()
@@ -136,8 +147,34 @@ public enum ElementReader {
             let snap = control.snapshot(f, pid: node.pid)
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node, window: window)
         }
-        var (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
-        hidden.mark(&numbered)
-        return (numbered, cut || incomplete)
+        return numbered(entries, limit: limit, incomplete: incomplete, hidden: hidden, verifyButtons: verifyButtons)
+    }
+
+    /// Only a wire limit, never an interrupted walk, can leave a provably unique button.
+    static func numbered<Ref>(_ entries: [ElementEntry<Ref>], limit: Int, incomplete: Bool, hidden: HiddenNames = HiddenNames(),
+                              verifyButtons: Bool = true)
+        -> ([ElementEntry<Ref>], Bool)
+    {
+        var (rows, cut) = ElementOrdering.numbered(entries, limit: limit)
+        hidden.mark(&rows)
+        guard cut, !incomplete, verifyButtons, rows.contains(where: { $0.info.role == "AXButton" }) else {
+            return (rows, cut || incomplete)
+        }
+        var owners = [String: Int]()
+        for (i, entry) in entries.enumerated() {
+            let e = entry.info
+            guard e.layer == nil && e.dialog == nil else { return (rows, true) }
+            for case let name? in [e.title, e.label, e.placeholder, e.id, e.help, e.value, e.ancestor] {
+                let key = HiddenNames.key(name)
+                if let previous = owners.updateValue(i, forKey: key), previous != i { owners[key] = -1 }
+            }
+        }
+        for i in rows.indices {
+            let e = rows[i].info
+            guard e.role == "AXButton", e.enabled != false, e.inexact != true, rows[i].window != nil,
+                  let name = e.title ?? e.label, let owner = owners[HiddenNames.key(name)], owner >= 0 else { continue }
+            rows[i].info.unique_button = true
+        }
+        return (rows, true)
     }
 }

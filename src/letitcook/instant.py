@@ -209,7 +209,9 @@ class Intent:
         if key := self.review_key:
             return f"Press the {key.upper()} key?"
         if table and not self.text and (other := _OPPOSITE.get(self.control_label.casefold())):
-            if any(el["role"] == "AXButton" and element_name(el).casefold() == other for el in table.elements.values()):
+            if table.truncated or any(
+                el["role"] == "AXButton" and element_name(el).casefold() == other for el in table.elements.values()
+            ):
                 return f"Press “{self.control_label}”?"
         return None
 
@@ -651,7 +653,7 @@ def named(text, table, *, typed="", short=False) -> Intent | None:
             if pair := named_controls(table, label, ("field", "button"), typed):
                 return Intent("element", text=value, table=table.table, controls=pair, control_label=label)
         raise InstantError("Check the search term, field and button.")
-    if not table or table.truncated or len(text) > 300 or not text.isprintable():
+    if not table or len(text) > 300 or not text.isprintable():
         return None
     bare = False
     if field := _FIELD.fullmatch(s):
@@ -680,7 +682,7 @@ def named(text, table, *, typed="", short=False) -> Intent | None:
 
 def named_controls(table, label, wanted, typed, *, bare=False):
     """Recheck uniqueness before and after submission, independent of row numbering."""
-    if table.truncated:
+    if table.truncated and (wanted != ("button",) or not table.unique_buttons):
         return None
     label = label.casefold()
     hits = {}
@@ -696,7 +698,7 @@ def named_controls(table, label, wanted, typed, *, bare=False):
             continue
         if bare and (kind != "button" or not (el.get("title") or el.get("label"))):
             return None
-        if kind in hits or not visible_control(el, table):
+        if kind in hits or (table.truncated and n not in table.unique_buttons) or not visible_control(el, table):
             return None
         if not (el.get("title") or el.get("label") or el.get("placeholder")):
             return None

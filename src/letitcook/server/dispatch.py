@@ -366,7 +366,9 @@ class WireSink(Executor):
             if latest is None or latest.layout != frame.layout:
                 return ExecResult(cmd, error="stale_target")
             if bound:
-                if table is not checked or not table or table.table != cmd.args["table"] or table.truncated:
+                if table is not checked or not table or table.table != cmd.args["table"]:
+                    return ExecResult(cmd, error="stale_target")
+                if table.truncated and not (button and cmd.args["el"] in table.unique_buttons):
                     return ExecResult(cmd, error="stale_target")
                 if self.search and not table.observed_after(self.edit_mark, latest, s.ring):
                     return ExecResult(cmd, error="stale_target")

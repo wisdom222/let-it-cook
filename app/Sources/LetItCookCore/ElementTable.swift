@@ -130,7 +130,8 @@ public struct ElementTableStore<Ref> {
         let rows = t.entries
         let row = n <= rows.count && rows[n - 1].info.n == n ? rows[n - 1] : rows.last { $0.info.n == n }
         if axOnly, let row, row.info.role == "AXButton" {
-            guard latest == table, !t.truncated, row.info.inexact != true, row.window != nil else { return nil }
+            guard latest == table, row.snapshot.enabled, !t.truncated || row.info.unique_button == true,
+                  row.info.inexact != true, row.window != nil else { return nil }
         }
         return row
     }

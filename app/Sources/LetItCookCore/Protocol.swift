@@ -346,6 +346,8 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var layer: String?
     /// Clipped, shortened, or a button name also used outside the captured area.
     public var inexact: Bool?
+    /// A completed Mac scan found one button with this name, including rows omitted from the table.
+    public var unique_button: Bool?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
                 help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil, inexact: Bool? = nil) {
