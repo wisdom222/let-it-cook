@@ -10,7 +10,7 @@ from test_firstrun import _session
 from letitcook import config as config_mod
 from letitcook.config import Config
 from letitcook.safety import egress
-from letitcook.server.session import LiveStartError
+from letitcook.server.session import LiveStartError, Session
 
 
 def _cfg(**kw):
@@ -174,6 +174,54 @@ def test_an_mcp_caller_cannot_route_a_task_to_an_unconfigured_cloud():
             # The configured and local ones still run.
             out = await s.call("run_task", text="open notes", provider="fake:demo", decider="heuristic")
             assert out is not None
+
+    asyncio.run(run())
+
+
+def test_rejected_mcp_requests_never_prepare_display_capture(monkeypatch):
+    touched = []
+    monkeypatch.setattr("letitcook.capture.displays.desktop_active", lambda: touched.append("desktop") or True)
+
+    def capture(*args):
+        touched.append("capture")
+        raise ValueError("unexpected display access")
+
+    monkeypatch.setattr("letitcook.capture.capturer.Capturer.configured", capture)
+
+    async def run():
+        s = Session(_cfg())
+        try:
+            for op, args in [
+                ("run_task", {"text": "open notes", "provider": "ollama:large:cloud"}),
+                ("run_task", {"text": "open notes", "decider": "structured:ollama:large:cloud"}),
+                ("run_task", {"text": "open notes", "provider": "  "}),
+                ("run_task", {"text": "open notes", "mode": "drive"}),
+                ("run_task", {"text": "open notes", "key": 42}),
+                ("run_task", {"text": "任务清单：\n- [x] 打开日历\n- [X] 清空纸篓"}),
+                ("run_task", {"text": "  "}),
+                ("act", {"lines": []}),
+                ("act", {"lines": ["click 5 2\npress return"]}),
+                ("decide", {"questions": []}),
+                ("decide", {"questions": [{"name": "missing fields"}]}),
+            ]:
+                with pytest.raises((TypeError, ValueError)):
+                    await s.call(op, **args)
+                assert s.capture is None and s.job is None and not s.tasks.list()
+            assert not touched
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_mcp_cannot_resend_finished_items_or_activate_a_previous_user_task():
+    async def run():
+        async with _session(_cfg(), "dry-run") as (_, s):
+            with pytest.raises(ValueError, match="All items checked"):
+                await s.call("run_task", text="☑ Open Notes\n☑ Open Calendar")
+            with pytest.raises(ValueError, match="unsupported task option"):
+                await s.call("run_task", text="open notes", key=1, replay=True)
+            assert not s.tasks.list() and s.job is None
 
     asyncio.run(run())
 

@@ -1523,6 +1523,15 @@ class Session:
             self.job = asyncio.create_task(work)
             return self.describe(task)
 
+    def _task_mode(self, text, mode):
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("empty task")
+        if text == SEARCH_TITLE:
+            raise ValueError("enter a new term in History")
+        mode = mode or self.mode
+        self.validate_mode(mode)
+        return mode
+
     async def start(self, text, **options):
         self.idle()
         return self._schedule(await self._prepare(text, **options))
@@ -1544,12 +1553,7 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
-        if not text.strip():
-            raise ValueError("empty task")
-        if text == SEARCH_TITLE:
-            raise ValueError("enter a new term in History")
-        mode = mode or self.mode
-        self.validate_mode(mode)
+        mode = self._task_mode(text, mode)
         last, self.last_scroll = self.last_scroll, None
         routine = None
         if user and key is None and provider is None:
@@ -2496,11 +2500,32 @@ class Session:
         capture.stop()
         self.ring.set_held(True)
 
+    @staticmethod
+    def _questions(args):
+        if not args.get("questions"):
+            raise ValueError("no questions")
+        return [Question(**q) for q in args["questions"]]
+
     async def call(self, op, **args):
         if self.tasks.closed:
             raise ValueError("task session closed")
-        if self.local and op == "run_task":
-            self.validate_mode(args.get("mode") or self.mode)
+        # Validate tool input and freeze commands before opening the display or waiting for a frame.
+        if op == "run_task":
+            args.pop("user", None)
+            if args.keys() - {"text", "mode", "provider", "decider"}:
+                raise ValueError("unsupported task option")
+            for kind in ("provider", "decider"):
+                if args.get(kind) is not None:
+                    args[kind] = egress.check(kind, args[kind], self.cfg)
+            self.idle()
+            text = args.get("text")
+            self._task_mode(text, args.get("mode"))
+            if checklist.pending(text) == []:
+                raise ValueError("All items checked")
+        elif op == "act":
+            lines = command_batch(args.get("lines"))
+        elif op == "decide" and self.local:
+            questions = self._questions(args)
         if self.local and op in ("observe", "run_task", "act", "decide"):
             from ..capture.capturer import Capturer
             from ..capture.displays import DesktopUnavailable, desktop_active
@@ -2553,22 +2578,10 @@ class Session:
                 await self.stop()
                 return dict(stopped=True)
             case "run_task":
-                args.pop("user", None)
-                # The caller names where frames go only within what the user
-                # configured (public #957): anything else is refused, never
-                # swapped for another backend.
-                for kind in ("provider", "decider"):
-                    if args.get(kind) is not None:
-                        try:
-                            args[kind] = egress.check(kind, args[kind], self.cfg)
-                        except ValueError as exc:
-                            log(f"refused run_task: {exc}")
-                            raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
-                lines = command_batch(args["lines"])
                 self.break_continuity()
                 scope = self.input_scope()
 
@@ -2595,9 +2608,10 @@ class Session:
                     await self.label("Thinking")
                 try:
                     frame = await self.fresh()
+                    if not self.local:  # The Mac's capture hold takes precedence over question errors.
+                        questions = self._questions(args)
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
-                        [Question(**q) for q in args["questions"]],
-                        images=[frame] if frame else [],
+                        questions, images=[frame] if frame else []
                     )
                 finally:
                     if thinking and self.status == "Thinking":

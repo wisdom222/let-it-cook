@@ -34,6 +34,35 @@ def labels(session):
     return [c.kwargs["label"] for c in session.emit.await_args_list if c.args == ("computer.label.updated",)]
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_direct_input_is_frozen_before_waiting_and_rechecks_the_turn(busy):
+    async def run():
+        s = session(Config(provider="fake", decider="local"))
+        lines = ["click 1 2"]
+        raw = AsyncMock(return_value=["simulated"])
+        s.brain = lambda: SimpleNamespace(raw=raw)
+
+        async def wait():
+            lines[0] = "press return"
+            if busy:
+                s.job = asyncio.create_task(asyncio.sleep(60))
+            return s.ring.newest()
+
+        s.ring.wait_first = wait
+        try:
+            if busy:
+                with pytest.raises(ValueError, match="busy"):
+                    await s.call("act", lines=lines)
+                raw.assert_not_called()
+            else:
+                assert await s.call("act", lines=lines) == ["simulated"]
+                assert raw.await_args.args == (("click 1 2",),)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_decide_shows_thinking_then_listening():
     async def run():
         s = session(Config(decider="fake"))
