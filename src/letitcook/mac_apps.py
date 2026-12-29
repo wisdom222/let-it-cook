@@ -22,14 +22,25 @@ MAC_APPS = {
         ("Preview", "预览", "預覽", "預覽程式", "预览程式"),
         ("Messages", "信息", "訊息", "讯息"),
         ("Photos", "照片", "相片"),
+        ("Music", "Apple Music", "音乐", "音樂"),
     )
     for alias in names
 }
 
-# The only bare folder names resolved by the Mac (OpenTarget.folders).
-_FOLDERS = frozenset(
-    "home|home folder|desktop|documents|downloads|pictures|music|movies|public|applications|~".split("|")
-)
+# Music is the player unless the user explicitly asks for the folder.
+FOLDERS = frozenset("home desktop documents downloads pictures movies public applications".split())
+
+
+def open_kind(text: str) -> str:
+    """The workspace receipt required for a validated open command."""
+    name = text.strip().lower()
+    if name.startswith(("http:", "https:")):
+        return "url"
+    if name.startswith("mailto:"):
+        return "draft"
+    if name.startswith(("/", "~/")) or name == "~" or name.endswith(" folder") or name in FOLDERS:
+        return "folder"
+    return "app"
 
 
 def _name(text: str) -> str:
@@ -42,7 +53,8 @@ def same_app(opened: str, front: str, *, reported: bool = False) -> bool:
     if reported:
         return bool(a and a == b)
     current = MAC_APPS.get(b, b)
-    request = opened.strip().lower()
-    if request in _FOLDERS or request.startswith(("/", "~/")):
+    if open_kind(opened) == "folder":
         return current == "Finder"
+    if opened.rstrip().lower().endswith((" app", " application")):
+        a = a.rsplit(" ", 1)[0].rstrip()
     return bool(a and MAC_APPS.get(a, a) == current)

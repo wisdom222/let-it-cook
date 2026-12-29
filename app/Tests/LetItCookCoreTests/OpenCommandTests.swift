@@ -51,4 +51,46 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func musicAndHomeHaveAnAppAndAFolder() {
+        let root = "/System/Applications"
+        func target(_ name: String) -> OpenTarget? {
+            OpenTarget.resolve(name, home: home, isFolder: { folders.contains($0) || $0 == home + "/Music" },
+                               list: { $0 == root ? ["Home.app", "Music.app", "Downloads.app"] : [] })
+        }
+        for name in ["Music", "music.app", "Music app", "MUSIC application"] {
+            #expect(target(name) == .app(path: root + "/Music.app"))
+        }
+        #expect(target("Music folder") == .folder(path: home + "/Music"))
+        #expect(target("Home") == .folder(path: home))
+        #expect(target("home folder") == .folder(path: home))
+        #expect(target("Home app") == .app(path: root + "/Home.app"))
+        #expect(target("Downloads") == .folder(path: home + "/Downloads"))
+        #expect(target("Downloads app") == .app(path: root + "/Downloads.app"))
+        #expect(target("Downloads folder") == .folder(path: home + "/Downloads"))
+        #expect(target("Applications folder") == .folder(path: "/Applications"))
+    }
+
+    @Test func duplicateFileNamesNeverSelectTheFirstInstall() {
+        for query in ["Notes", "notes.app", "NoTeS App"] {
+            let result = OpenTarget.resolve(query, home: home, isFolder: { _ in false },
+                                            list: { apps[$0] ?? ($0 == home + "/Applications" ? ["NOTES.app"] : []) })
+            #expect(result == nil)
+        }
+    }
+
+    @Test func anExplicitFolderNeverFallsThroughToAnApp() {
+        var reads = 0
+        func target(_ name: String) -> OpenTarget? {
+            OpenTarget.resolve(name, home: home, isFolder: { folders.contains($0) }, list: { _ in
+                reads += 1
+                return ["Projects.app", "Notes.app"]
+            })
+        }
+        #expect(target("Projects folder") == .folder(path: home + "/Projects"))
+        for invalid in ["Notes folder", ".. folder", ".hidden folder", "Notes.app folder", "Other/Projects folder"] {
+            #expect(target(invalid) == nil)
+        }
+        #expect(reads == 0)
+    }
 }

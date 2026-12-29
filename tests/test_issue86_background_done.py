@@ -140,6 +140,16 @@ def test_only_exact_mac_names_aliases_and_folder_targets_pass():
     assert same_app("Music", "Music", reported=True)
     assert not same_app("Music", "Finder", reported=True)
     assert not same_app("Chrome", "Google Chrome", reported=True)
+    assert same_app("Music", "音樂")
+    assert same_app("Music folder", "Finder")
+    assert same_app("Home", "Finder")
+    assert same_app("Home.app", "Home")
+    assert same_app("Home app", "Home")
+    assert same_app("Sample App.app", "Sample App")
+    assert not same_app("Sample App.app", "Sample")
+    assert not same_app("Music", "Finder")
+    assert not same_app("Music folder", "Music")
+    assert not same_app("Home.app", "Finder")
     for app, front in (
         ("Mail", "MailMate"),
         ("Safari", "Finder"),

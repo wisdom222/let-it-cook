@@ -4,9 +4,8 @@ import Foundation
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
-/// program); names resolve to a well-known home folder ("downloads",
-/// "desktop") or to `<name>.app` in the usual application folders,
-/// case-insensitively. The client opens folders in Finder and apps with
+/// program). A name can identify an app, a known folder or an explicitly
+/// named directory under home. The client opens folders in Finder and apps with
 /// NSWorkspace; nothing here launches anything.
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
@@ -58,25 +57,36 @@ public enum OpenTarget: Equatable, Sendable {
     /// - Parameters:
     ///   - isFolder: true when `path` is an existing plain folder (not a package).
     ///   - list: the entry names of a directory.
+    ///   - fallback: running and localized names, only after a filename miss.
     public static func resolve(_ name: String, home: String, isFolder: (String) -> Bool,
-                               list: (String) -> [String]) -> OpenTarget? {
+                               list: (String) -> [String], directories: [String]? = nil,
+                               fallback: (String, [String]) -> OpenTarget? = { _, _ in nil }) -> OpenTarget? {
         let n = name.trimmingCharacters(in: .whitespaces)
-        guard !n.isEmpty, !n.contains("\0") else { return nil }
+        guard !n.isEmpty, n.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         if n.hasPrefix("/") || n == "~" || n.hasPrefix("~/") {
             let raw = n.hasPrefix("~") ? home + n.dropFirst() : n
             let path = (raw as NSString).standardizingPath
             return isFolder(path) ? .folder(path: path) : nil
         }
+        guard !n.contains("/"), !n.hasPrefix("~") else { return nil }
         let low = n.lowercased()
-        if let sub = folders[low] {
+        let qualifier = [" folder", " app", " application"].first(where: low.hasSuffix)
+        let query = String(n.dropLast(qualifier?.count ?? 0)).trimmingCharacters(in: .whitespaces)
+        let bare = query.lowercased()
+        guard !bare.isEmpty else { return nil }
+        // Music is normally the player. Home and Downloads normally mean folders.
+        if qualifier == " folder" || (qualifier == nil && bare != "music" && folders[bare] != nil) {
+            guard !bare.hasPrefix("."), !bare.hasSuffix(".app"), !bare.contains(":") else { return nil }
+            let sub = folders[bare] ?? query
             let path = sub.hasPrefix("/") ? sub : sub.isEmpty ? home : home + "/" + sub
-            if isFolder(path) { return .folder(path: path) }
+            return isFolder(path) ? .folder(path: path) : nil
         }
-        guard !n.contains("/") else { return nil }
-        let want = low.hasSuffix(".app") ? low : low + ".app"
-        for dir in appDirectories(home: home) {
-            if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
+        let paths = (directories ?? appDirectories(home: home)).flatMap { dir in
+            list(dir).compactMap { $0.lowercased().hasSuffix(".app") ? dir + "/" + $0 : nil }
         }
-        return nil
+        let suffix = "/" + (bare.hasSuffix(".app") ? bare : bare + ".app")
+        let hits = paths.filter { $0.lowercased().hasSuffix(suffix) }
+        if hits.isEmpty { return fallback(query, paths) }
+        return hits.count == 1 ? .app(path: hits[0]) : nil
     }
 }

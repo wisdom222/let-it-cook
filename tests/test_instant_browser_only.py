@@ -148,7 +148,7 @@ def test_document_find_preserves_an_explicit_application_and_key_chord():
         ("Open Find My", "Find My"),
         ("Open the Find My app", "Find My"),
         ("Open Find All application", "Find All"),
-        ("Open Find Next folder", "Find Next"),
+        ("Open Find Next folder", "Find Next folder"),
         ("Open Find Next.app", "Find Next.app"),
     ]:
         assert instant.match(text, app="Notes", find_menu=True) == instant.Intent("open", text=name)

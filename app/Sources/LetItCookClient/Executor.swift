@@ -822,20 +822,9 @@ public final class Executor {
 
     // MARK: - open "name"
 
-    /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// Resolve an exact local target before asking the workspace to open it.
     public var resolveOpen: (String) -> OpenTarget? = { name in
-        let fm = FileManager.default
-        let isFolder: (String) -> Bool = { p in
-            var dir: ObjCBool = false
-            return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
-        }
-        if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
-            return t
-        }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        ApplicationNames.installed(name) { Apps.find($0)?.bundleURL }
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -1039,10 +1028,10 @@ public final class Executor {
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         let name = url.lastPathComponent
-        return NSWorkspace.shared.runningApplications.first { app in
+        return Apps.unique(NSWorkspace.shared.runningApplications, by: { app in
             guard let file = app.bundleURL, file.lastPathComponent == name else { return false }
             return app.isFinishedLaunching && !app.isTerminated && file.resolvingSymlinksInPath().path == url.path
-        }?.processIdentifier
+        })?.processIdentifier
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)

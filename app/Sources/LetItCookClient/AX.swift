@@ -277,12 +277,19 @@ public enum AXPermission {
 
 /// Finding running apps by name or bundle id.
 public enum Apps {
+    /// A tie at one level must never fall through to a different process.
+    static func unique<T>(_ apps: [T], by rules: ((T) -> Bool)...) -> T? {
+        for rule in rules {
+            let hits = apps.filter(rule)
+            if !hits.isEmpty { return hits.count == 1 ? hits[0] : nil }
+        }
+        return nil
+    }
+
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
         let q = nameOrBundle.lowercased()
-        let apps = NSWorkspace.shared.runningApplications
-        return apps.first { $0.bundleIdentifier?.lowercased() == q }
-            ?? apps.first { $0.localizedName?.lowercased() == q }
-            ?? apps.first { $0.executableURL?.lastPathComponent.lowercased() == q }
+        return unique(NSWorkspace.shared.runningApplications, by: { $0.bundleIdentifier?.lowercased() == q },
+                      { $0.localizedName?.lowercased() == q }, { $0.executableURL?.lastPathComponent.lowercased() == q })
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }

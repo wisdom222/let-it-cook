@@ -65,12 +65,12 @@ import Testing
         let resources = app.appendingPathComponent("Contents/Resources")
         let locale = try otherLocale()
         let strings = resources.appendingPathComponent("\(locale).lproj/InfoPlist.strings")
-        #expect(ApplicationNames.match("Original", url: app) == .localized)
+        #expect(path(ApplicationNames.installed("Original", directories: [dir.path])) == real(app))
         let replacement = ["CFBundleDisplayName": "Revised"]
         try PropertyListSerialization.data(fromPropertyList: replacement, format: .binary, options: 0)
             .write(to: strings, options: .atomic)
-        #expect(ApplicationNames.match("Original", url: app) == nil)
-        #expect(ApplicationNames.match("REVISED", url: app) == .localized)
+        #expect(ApplicationNames.installed("Original", directories: [dir.path]) == nil)
+        #expect(path(ApplicationNames.installed("REVISED", directories: [dir.path])) == real(app))
     }
 
     @Test func oneLocaleCanSupplyTwoNamesFromDifferentFiles() throws {
@@ -81,9 +81,10 @@ import Testing
         let file = app.appendingPathComponent("Contents/Resources/InfoPlist.loctable")
         let table = [try otherLocale(): ["CFBundleName": "Modern"], "LocProvenance": ["CFBundleName": "Metadata"]]
         try PropertyListSerialization.data(fromPropertyList: table, format: .binary, options: 0).write(to: file)
-        #expect(ApplicationNames.match("Classic", url: app) == .localized)
-        #expect(ApplicationNames.match("Modern", url: app) == .localized)
-        #expect(ApplicationNames.match("Metadata", url: app) == nil)
+        for query in ["Classic", "Modern"] {
+            #expect(path(ApplicationNames.installed(query, directories: [dir.path])) == real(app))
+        }
+        #expect(ApplicationNames.installed("Metadata", directories: [dir.path]) == nil)
     }
 
     /// An app's translated name never takes another app's filename, bundle
@@ -93,13 +94,14 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let alpha = try writeApp(in: dir, file: "Alpha", id: "example.alpha", name: "Alpha Writer")
         try writeApp(in: dir, file: "Beta1", localized: "Alpha")
-        try writeApp(in: dir, file: "Beta2", localized: "example.alpha")
+        let other = dir.appendingPathComponent("Extras")
+        let beta = try writeApp(in: other, file: "Beta2", localized: "example.alpha")
         try writeApp(in: dir, file: "Beta3", localized: "Alpha Writer")
         for query in ["Alpha", "alpha.app", "example.alpha", "EXAMPLE.ALPHA", "Alpha Writer"] {
-            #expect(path(ApplicationNames.installed(query, directories: [dir.path])) == real(alpha), "\(query)")
+            #expect(path(ApplicationNames.installed(query, directories: [other.path, dir.path])) == real(alpha), "\(query)")
         }
-        #expect(ApplicationNames.match("example.alpha", url: alpha) == .identity)
-        #expect(ApplicationNames.match("example.alpha", url: dir.appendingPathComponent("Beta2.app")) == .localized)
+        #expect(path(ApplicationNames.installed("example.alpha", directories: [dir.path])) == real(alpha))
+        #expect(path(ApplicationNames.installed("example.alpha", directories: [other.path])) == real(beta))
     }
 
     /// Two apps with the same identity are ambiguous even when a third has
@@ -111,6 +113,50 @@ import Testing
         try writeApp(in: two, file: "Gamma")
         try writeApp(in: one, file: "Delta", localized: "Gamma")
         #expect(ApplicationNames.installed("Gamma", directories: [one.path, two.path]) == nil)
+    }
+
+    @Test func ambiguousInstallsNeverFallThroughToARunningApp() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = try writeApp(in: dir, file: "First", id: "example.both", name: "Both", localized: "Les deux")
+        try writeApp(in: dir, file: "Second", id: "example.both", name: "Both", localized: "Les deux")
+        var requests = [String]()
+        func resolve(_ name: String) -> OpenTarget? {
+            ApplicationNames.installed(name, directories: [dir.path]) { requests.append($0); return a }
+        }
+        for query in ["Both", "example.both", "Les deux", ".private folder", "../First", "~user", "A\0B"] {
+            #expect(resolve(query) == nil)
+        }
+        #expect(path(resolve("First")) == real(a))
+        #expect(requests.isEmpty)
+        #expect(path(resolve("Running title")) == real(a))
+        #expect(requests == ["Running title"])
+    }
+
+    @Test func runningMatchesNeedOneProcessAtTheFirstMatchingLevel() {
+        let processes = ["First", "Second", "Third"]
+        #expect(Apps.unique(processes, by: { $0 == "First" }, { _ in true }) == "First")
+        #expect(Apps.unique(processes, by: { _ in false }, { $0 == "Second" }) == "Second")
+        #expect(Apps.unique(processes, by: { $0 != "Third" }, { $0 == "Third" }) == nil)
+        #expect(Apps.unique(processes, by: { _ in true }) == nil)
+        #expect(Apps.unique(processes, by: { _ in false }) == nil)
+    }
+
+    @Test func namedFoldersRequireAPlainDirectoryInTheHomeFolder() throws {
+        let home = tempDir(), fm = FileManager.default
+        defer { try? fm.removeItem(at: home) }
+        let folder = home.appendingPathComponent("Projects")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: home.appendingPathComponent("Shortcut"), withDestinationURL: folder)
+        try Data([42]).write(to: home.appendingPathComponent("File"))
+        let app = try writeApp(in: home, file: "Fake")
+        func resolve(_ request: String) -> OpenTarget? {
+            OpenTarget.resolve(request, home: home.path, isFolder: ApplicationNames.plainFolder, list: { _ in [] })
+        }
+        #expect(resolve("Projects folder") == .folder(path: folder.path))
+        for name in ["Shortcut folder", "File folder", "Missing folder", "Fake.app folder", app.path] {
+            #expect(resolve(name) == nil)
+        }
     }
 
     // MARK: - Private mode: only the shared app opens, whatever name is used

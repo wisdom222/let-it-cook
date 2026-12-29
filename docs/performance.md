@@ -840,7 +840,7 @@ On Python 3.13.18 with 150 static labels, returning “Ready” by name took 196
 
 ### Localized application names
 
-The Mac consults [installed application names](../app/Sources/LetItCookClient/ApplicationNames.swift) after ordinary filename and running-app lookup fail. Each scan can discard names that disagree with the matching entry in a small translation file. The Mac still checks a candidate with Foundation. It keeps no index between requests. When no entry is available the resolver asks Foundation directly. Filenames, bundle identifiers and Info.plist names take precedence over translations and an ambiguous match at the winning level resolves to nothing.
+The Mac checks filenames, then bundle IDs and Info.plist names, then [localized names](../app/Sources/LetItCookClient/ApplicationNames.swift). It falls back to running apps after a miss. A tie at the first matching level stops lookup. The Mac can skip translation entries that disagree with the query. It checks candidates with Foundation and goes directly to Foundation when there is no entry. It keeps no index between requests.
 
 We compiled both versions with Swift optimization and alternated the order of ten pairs of separate processes. Each process looked up one absent name, then ten localized and absent names. These are process starts on a warm filesystem. None of the trials opened an app.
 
@@ -850,6 +850,21 @@ We compiled both versions with Swift optimization and alternated the order of te
 | Translation files checked first | 103.49 ms | 54.52 / 55.90 ms | 14.96 MiB |
 
 On this Mac the original resolver returned 1,668 distinct translated names counted per bundle across 98 apps. Both implementations gave the same result for every name on its own bundle. The [tests](../app/Tests/LetItCookClientTests/ApplicationNamesTests.swift) also cover ambiguous names, changes on disk, splitting the two keys across formats, and Private mode. These timings exclude transcription, opening the target and ordinary filename matches.
+
+### App and folder requests
+
+Six alternating pairs of optimized Swift processes searched five temporary directories containing 80 app bundles with 12 translations each and no executables. Each process ran 25 lookups per category. The table shows the median of six process medians after one warmup per category. Checking all directories for duplicate filenames adds about 0.10 ms. Resolving bundle identities before translations avoids most of the cost of those lookups.
+
+| Lookup | [a4f080f](https://github.com/wisdom222/let-it-cook/commit/a4f080f) (ms) | One directory pass (ms) |
+|---|---:|---:|
+| Filename | 0.122 | 0.222 |
+| Bundle ID | 12.909 | 0.487 |
+| Info.plist name | 12.912 | 0.484 |
+| Italian name | 13.084 | 12.698 |
+| Simplified Chinese name | 13.028 | 12.621 |
+| Missing name | 13.052 | 12.677 |
+
+We also ran each synthetic English and Chinese clip through SenseVoice Small twice, with automatic and specified language. We replayed both transcripts through the direct command parser and a Swift resolver with fixed apps and folders. With Samantha, Daniel, Tingting and Meijia, correct targets rose from 38 to 121 out of 128 and wrong targets fell from 24 to zero. With different phrases and Karen, Moira, Flo and Eddy, correct targets rose from 37 to 69 out of 144 and wrong targets fell from eight to zero. Only eight of 72 Chinese requests in that second set resolved. Neither version triggered direct commands on the 160 control trials. Misses can still go to a planner. These tests exclude real users, planning and opening windows.
 
 ### Background app launches
 

@@ -17,6 +17,7 @@ from letitcook.act.keys import ALIASES, KEY_CODES
 from letitcook.capture.gate import encode_jpeg
 from letitcook.commands import Command, Rejected, parse_line
 from letitcook.config import Config
+from letitcook.mac_apps import open_kind
 from letitcook.safety.gate import SafetyGate
 from letitcook.server import Hub
 from letitcook.server.dispatch import MissingKey
@@ -209,6 +210,53 @@ def test_switching_tabs_still_navigates_in_place():
 )
 def test_exact_mac_app_lists_keep_the_spoken_order(text, apps):
     assert instant.plan(instant.match(text), 1, 1) == [f'open "{name}"' for name in apps]
+
+
+@pytest.mark.parametrize(
+    "text,target,app",
+    [
+        ("Open Music", "Music", True),
+        ("open my Music folder", "Music folder", False),
+        ("Open the Home application", "Home.app", True),
+        ("Open Home", "Home", False),
+        ("Open Downloads app", "Downloads.app", True),
+        ("Open the downloads folder", "downloads", False),
+        ("请打开音乐。", "Music", True),
+        ("请开启备忘录", "Notes", True),
+        ("打开音乐应用", "Music", True),
+        ("請開啟音樂應用程式", "Music", True),
+        ("Open Apple Music", "Music", True),
+        ("打开音乐资料夹", "Music folder", False),
+        ("打開音樂資料夾", "Music folder", False),
+        ("打开音乐文件夹", "Music folder", False),
+        ("打开下载文件夹", "Downloads", False),
+        ("打開下載資料夾", "Downloads", False),
+        ("请切换到音乐", "Music", True),
+        ("Open my Projects folder", "Projects folder", False),
+        ("Open Notes folder", "Notes folder", False),
+        ("Open my Music folder.", "Music folder", False),
+    ],
+)
+def test_preserve_app_or_folder_in_the_mac_command(text, target, app):
+    intent = instant.match(text, activate=True)
+    assert intent and intent.opens_app is app
+    assert open_kind(intent.text) == ("app" if app else "folder")
+    assert instant.plan(intent, 1, 1) == [f'open "{target}"']
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "打开音乐资料加",
+        "打开音乐文件夹然后删除文件",
+        "不要打开音乐",
+        "打开音乐应用设置",
+        "Opened the Music folder",
+        "Open the music tab",
+    ],
+)
+def test_unclear_or_compound_phrases_do_not_launch_music(text):
+    assert instant.match(text, activate=True) is None
 
 
 @pytest.mark.parametrize(
@@ -750,6 +798,37 @@ def test_no_direct_switch_or_app_list_outside_the_supported_session(monkeypatch,
 
 
 APP_OPEN = {"via": "workspace", "open": "app"}
+
+
+@pytest.mark.parametrize(
+    "spoken,target,kind",
+    [
+        ("打开音乐文件夹", "Music folder", "folder"),
+        ("Open Home app", "Home.app", "app"),
+        ("Open Sample Editor app", "Sample Editor", "app"),
+        ("Open example.org", "https://example.org", "url"),
+        ("Open mailto:info@example.org", "mailto:info@example.org", "draft"),
+    ],
+)
+@pytest.mark.parametrize("via,correct", [("workspace", True), ("workspace", False), ("pid-events", True)])
+def test_shortcuts_require_the_matching_workspace_receipt(monkeypatch, spoken, target, kind, via, correct):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await s.start(spoken, user=True)
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert cmd["line"] == f'open "{target}"'
+            seen = kind if correct else "folder" if kind == "app" else "app"
+            await ack(ws, cmd, observed={"open": seen, "via": via})
+            await asyncio.wait_for(s.job, 1)
+            success = seen == kind and via == "workspace"
+            final = await until(ws, "task.updated", state="done" if success else "stopped")
+            assert final["outcome"] == ("completed" if success else "unverified")
+            assert s.serial == 1 and not s.pending
+
+    asyncio.run(run())
+    assert not net.calls
 
 
 @pytest.mark.parametrize("text", ["switch to Safari", "请切换到日历。"])

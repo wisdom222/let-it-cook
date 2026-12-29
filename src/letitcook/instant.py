@@ -39,7 +39,7 @@ from .act.keys import MODIFIERS, format_combo, parse_combo
 from .act.mapping import Mapping, coordinates
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
-from .mac_apps import MAC_APPS as _MAC_APPS
+from .mac_apps import FOLDERS, MAC_APPS as _MAC_APPS, open_kind
 from .open_links import instant_link, link_error
 from .decide.local import risky
 from .redact import private_text, retainable
@@ -187,7 +187,7 @@ class Intent:
 
     @property
     def opens_app(self) -> bool:
-        return self.kind in ("switch", "open") and self.text.lower() in _MAC_APPS
+        return self.kind in ("switch", "open") and open_kind(self.text) == "app"
 
     @property
     def shortcut_effect(self) -> tuple[str, str] | None:
@@ -261,7 +261,8 @@ _CHINESE = {
     for phrase in alternatives.split()
 }
 _SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
-_APP_SUFFIX = re.compile(r"\sapp(?:lication)?$", re.I)
+_APP_SUFFIX = re.compile(r"(?:\sapp(?:lication)?|[应應]用(?:程序|程式)?)$", re.I)
+_ZH_FOLDER = re.compile(r"(?:音[乐樂]|下[载載])\s*(?:文件|[资資]料)[夹夾]")
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_FIND = re.compile(
     r"(?:帮我|幫我)?(?:打开|打開|开启|開啟|显示|顯示)(?:查找|寻找|尋找)(?:栏|欄|列|框|窗口|视窗|視窗|对话框|對話框|功能)"
@@ -711,10 +712,13 @@ def match(
     if request and "\u3400" <= request[0] <= "\u9fff":
         if phrase.startswith(("输入", "輸入")):
             return _typed(_quoted(phrase[2:]))
-        if phrase.startswith(("打开", "打開", "開啟")):
-            if name := _MAC_APPS.get(phrase[2:].strip().lower()):
+        if phrase.startswith(("打开", "打開", "开启", "開啟")):
+            item = phrase[2:].strip().lower()
+            if name := _MAC_APPS.get(_APP_SUFFIX.sub("", item).rstrip()):
                 return Intent("open", text=name)
-            if apps := _app_list(phrase[2:]):
+            if _ZH_FOLDER.fullmatch(item):
+                return Intent("open", text="Music folder" if item.startswith("音") else "Downloads")
+            if apps := _app_list(item):
                 return apps
         if m := _ZH_SCROLL.fullmatch(phrase):
             sign = 1 if m[1] == "下" else -1
@@ -796,10 +800,12 @@ def match(
             return apps
         # A control name can also be an app or folder. An explicit suffix disambiguates it.
         parts = rest.lower().split()
-        if parts[0] == "the" and parts[-1] in {"bar", "menu", "window", "dialog", "field", "button"}:
+        if parts[0] == "the" and parts[-1] in {"bar", "menu", "tab", "window", "dialog", "field", "button"}:
             return None
         raw = re.sub(r"^(the|my)\s+", "", rest, flags=re.I)
-        name = re.sub(r"\sfolder$", "", _APP_SUFFIX.sub("", raw).rstrip(), flags=re.I).rstrip()
+        local, app = _APP_SUFFIX.subn("", raw)
+        name, folder = re.subn(r"\sfolder$", "", local.rstrip(), flags=re.I)
+        name = name.rstrip()
         if name == raw and re.match(r"find\b", name, re.I) and not name.lower().endswith(".app"):
             if name.lower().split() != ["find", "my"]:
                 return None
@@ -817,7 +823,12 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
-        return Intent("open", text=_MAC_APPS.get(name.lower(), name))
+        key = name.lower()
+        if folder:
+            return Intent("open", text=name if open_kind(name) == "folder" else name + " folder")
+        if app and key in FOLDERS:
+            return Intent("open", text=name + ".app")
+        return Intent("open", text=_MAC_APPS.get(key, name))
 
     if m := _SCROLL.match(low):
         sign = 1 if m[1] == "down" else -1

@@ -17,6 +17,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..commands import command_batch, describe_command, parse_line
 from ..elements import _clean_text
 from ..instant import TargetChanged
+from ..mac_apps import open_kind
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
 from ..tasks.routines import Recording
@@ -431,17 +432,18 @@ class WireSink(Executor):
         if button and s.mode != "dry-run" and observed.get("via") != "ax-press":
             result.error = "action_unverified"
         if cmd.verb == "open":
-            app = observed.get("open") == "app"
-            verified = app and observed.get("via") == "workspace"
-            if self.instant and self.instant.opens_app and s.mode != "dry-run" and not verified:
+            kind, workspace = observed.get("open"), observed.get("via") == "workspace"
+            if self.instant and s.mode != "dry-run" and (not workspace or kind != open_kind(cmd.args["text"])):
                 result.error = "action_unverified"
-            result.background_app_opened = s.mode == "background" and app
+                return result
+            verified = workspace and kind == "app"
+            result.background_app_opened = s.mode == "background" and kind == "app"
             display = observed.get("opened_app")
             if s.mode == "drive" and isinstance(display, str) and len(display) <= 256 and display.isprintable():
                 result.opened_app = display
             if opening and verified and s.same_input(self.key_scope, opening):
                 self._follow_open(opening, result)
-            if verified and s.mode == "drive" and not result.error:
+            if verified and s.mode == "drive":
                 self.launch_scope = s.input_scope()
         return result
 

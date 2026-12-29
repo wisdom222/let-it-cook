@@ -4,10 +4,7 @@ import LetItCookCore
 /// Exact names published by the application, including those for locales
 /// other than the current user's. No substring or frontmost-app fallback.
 enum ApplicationNames {
-    /// How a name matched a bundle. `identity`: its filename, bundle
-    /// identifier, or a name in its own Info.plist. `localized`: only a
-    /// translated name in its bundle resources.
-    enum Match: Equatable { case identity, localized }
+    private static let keys = ["CFBundleDisplayName", "CFBundleName"]
 
     /// Read small translation tables once per lookup. Only Bundle can confirm
     /// a match. An unknown layout or oversized resource uses Bundle directly.
@@ -18,15 +15,7 @@ enum ApplicationNames {
         return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? NSDictionary
     }
 
-    static func match(_ query: String, url: URL) -> Match? {
-        func equal(_ candidate: String?) -> Bool {
-            candidate?.caseInsensitiveCompare(query) == .orderedSame
-        }
-        if equal(url.lastPathComponent) || equal(url.deletingPathExtension().lastPathComponent) { return .identity }
-        guard let bundle = Bundle(url: url) else { return nil }
-        if equal(bundle.bundleIdentifier) { return .identity }
-        let keys = ["CFBundleDisplayName", "CFBundleName"]
-        if keys.contains(where: { equal(bundle.infoDictionary?[$0] as? String) }) { return .identity }
+    private static func localized(_ bundle: Bundle, matching equal: (String?) -> Bool) -> Bool {
         let root = bundle.resourcePath
         var table: NSDictionary?
         if #available(macOS 15.4, *) { table = root.flatMap { translations($0 + "/InfoPlist.loctable") } }
@@ -46,37 +35,32 @@ enum ApplicationNames {
                     value = bundle.url(forResource: tag, withExtension: "lproj")
                         .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
                 }
-                if value != key, equal(value) { return .localized }
+                if value != key, equal(value) { return true }
             }
         }
-        return nil
+        return false
     }
 
-    static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
+    static func plainFolder(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
+        return info?.isDirectory == true && info?.isPackage == false && info?.isSymbolicLink == false
+    }
 
-    /// Fallback when the ordinary filename and running-app lookups miss.
-    /// A localized name never wins over another app's identity: when any
-    /// bundle matches by filename, bundle identifier or Info.plist name, only
-    /// those count. Two matches at the deciding level resolve to nothing.
-    static func installed(_ name: String, directories: [String] = OpenTarget.appDirectories(
-        home: FileManager.default.homeDirectoryForCurrentUser.path
-    )) -> OpenTarget? {
+    /// Read each directory once. Only load translations after all identities miss.
+    static func installed(_ name: String, directories: [String]? = nil,
+                          running: (String) -> URL? = { _ in nil }) -> OpenTarget? {
         let fm = FileManager.default
-        let query = name.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, !query.contains("/"), !query.hasPrefix("~") else { return nil }
-        var identity: [URL] = [], localized: [URL] = []
-        for dir in directories {
-            let urls = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)) ?? []
-            for url in urls where url.pathExtension.lowercased() == "app" {
-                switch match(query, url: url) {
-                case .identity?: identity.append(url)
-                case .localized?: localized.append(url)
-                case nil: break
-                }
+        return OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: plainFolder,
+                                  list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }, directories: directories) { query, paths in
+            func equal(_ candidate: String?) -> Bool { candidate?.caseInsensitiveCompare(query) == .orderedSame }
+            let bundles = paths.compactMap { Bundle(url: URL(fileURLWithPath: $0, isDirectory: true)) }
+            var hits = bundles.filter { bundle in
+                equal(bundle.bundleIdentifier) || keys.contains { equal(bundle.infoDictionary?[$0] as? String) }
             }
+            if hits.isEmpty { hits = bundles.filter { localized($0, matching: equal) } }
+            if hits.isEmpty { return running(query).map { .app(path: $0.path) } }
+            return hits.count == 1 ? .app(path: hits[0].bundlePath) : nil
         }
-        let hits = identity.isEmpty ? localized : identity
-        guard hits.count == 1, let url = hits.first else { return nil }
-        return .app(path: url.path)
     }
 }
