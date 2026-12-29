@@ -18,7 +18,7 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
@@ -386,6 +386,12 @@ import SwiftUI
         updateItem.isEnabled = u.menuEnabled
     }
 
+    func windowWillClose(_ notification: Notification) {
+        if let w = notification.object as? NSWindow, w === windows["disclosure"] || w === windows["onboarding"] {
+            state.cancelDisclosure()
+        }
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
@@ -398,6 +404,7 @@ import SwiftUI
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
+        if name == "disclosure" || name == "onboarding" { w.delegate = self }
         w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)

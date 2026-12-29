@@ -324,20 +324,14 @@ struct SettingsView: View {
                     Text("Private mode: one app").tag(CaptureMode.app)
                 }
                 if state.captureMode == .app {
-                    Picker("App to share", selection: $state.privateApp) {
-                        Text("Pick an app").tag("")
-                        ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
-                    }
+                    SharedAppPicker(selection: $state.privateApp)
                 }
                 Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
                      ? "The service receives the current display and can share it with the planner and safety checker. Let it Cook hides known password managers. Close other sensitive windows first."
                      : "Let it Cook shares only the selected app’s windows and limits actions to that app.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.memoryEnabled {
-                    Text(state.notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent)
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
+                if let memory = state.memoryDisclosure { Text(memory).font(T.callout).foregroundStyle(P.ink2) }
                 if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
                     Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
                         .font(T.callout).foregroundStyle(P.ink2)
@@ -375,13 +369,6 @@ struct SettingsView: View {
                 }
             }
         }
-    }
-
-    /// Running apps for the Private mode picker, keeping the saved one listed.
-    static func appChoices(_ saved: String) -> [String] {
-        var apps = AppState.shareableApps()
-        if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
-        return apps
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {

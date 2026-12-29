@@ -68,10 +68,9 @@ enum SelfTest {
                 let held = !state.disclosureAccepted && state.session == nil && !state.brain.running
                     && state.brain.lastCommand == nil && state.needsDisclosure && disclosureRequests > 0
                 result["disclosure_gate_held"] = held
-                // ShareConsent calls acceptDisclosure(); the
-                // waiting dry run then connects. Onboarding, dry-run page.
+                // Approving this review lets the waiting dry run connect.
                 started = Date()
-                state.acceptDisclosure()
+                state.acceptDisclosure(state.sharingReview)
                 w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: .practice)))
                 poll(state, window: w, out: out, deadline: Date().addingTimeInterval(timeout))
             }

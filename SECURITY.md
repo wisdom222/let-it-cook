@@ -4,6 +4,8 @@ This app can read the screen, receive speech and operate other apps. Start with 
 
 ## Where information goes
 
+**Review Sharing** checks that the request, selected app or display, service address and recipients still match what you reviewed. Return does not grant access by default. Let it Cook ignores its own posted input for this decision. Cancel, Esc or closing the review withdraws waiting requests. Declining an extra Live permission leaves an already approved session connected. A service report with an unsupported role or provider, or invalid host or routing text, stops the connection.
+
 | Feature | Data flow and controls |
 |---|---|
 | Screen and controls | After consent, the client sends frames and accessibility context to the connected service. The built-in service is local. The selected planner or safety checker may receive frames, task text and app context. Private mode shares one selected app at a time. Switching to the whole display requires a display grant for each image recipient. The Mac records microphone and reply-text grants separately. Older approvals without a scope carry over for one-app images only. |

@@ -2,72 +2,68 @@ import LetItCookClient
 import LetItCookCore
 import SwiftUI
 
-/// The one plain screen shown once before any frame is sent: what Let it Cook
-/// sends, and to whom, with a way to switch to Private mode.
-struct ShareConsent: View {
-    @ObservedObject var state: AppState
-    var accepted: () -> Void
-    @ViewState var apps: [String] = []
+/// Keep the current choice visible even if that app has quit.
+struct SharedAppPicker: View {
+    @Binding var selection: String
+    @ViewState private var apps: [String] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(state.disclosureText)
-                .font(T.body).foregroundStyle(P.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.bottom, state.disclosureNewLine == nil ? 10 : 4)
-            if let new = state.disclosureNewLine {
-                Text(new).font(T.callout.weight(.semibold)).foregroundStyle(P.ink).padding(.bottom, 10)
-            }
-            if state.captureMode == .app {
-                HStack(spacing: 8) {
-                    Text("App to share").font(T.callout).foregroundStyle(P.ink2)
-                    Picker("", selection: $state.privateApp) {
-                        Text("Pick an app").tag("")
-                        ForEach(apps, id: \.self) { Text($0).tag($0) }
-                    }
-                    .labelsHidden().frame(width: 200)
-                    .accessibilityLabel("App to share in Private mode")
-                }
-                .padding(.bottom, 6)
-            } else {
-                Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
-            }
-            HStack(spacing: 10) {
-                Button(state.disclosureAction) {
-                    state.acceptDisclosure()
-                    accepted()
-                }
-                .buttonStyle(PrimaryButton())
-                .disabled(!state.hasCaptureTarget)
-                Button(state.captureMode == .screen ? "Use Private Mode" : "Choose Whole Display") {
-                    state.captureMode = state.captureMode == .screen ? .app : .screen
-                }
-                .buttonStyle(LinkButton())
-            }
+        Picker("App to share", selection: $selection) {
+            Text("Pick an app").tag("")
+            if !selection.isEmpty, !apps.contains(selection) { Text(selection).tag(selection) }
+            ForEach(apps, id: \.self) { Text($0).tag($0) }
         }
-        .onAppear { apps = SettingsView.appChoices(state.privateApp) }
+        .onAppear { apps = AppState.shareableApps() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            apps = AppState.shareableApps()
+        }
     }
 }
 
-/// Standalone window for installs that finished onboarding before the
-/// disclosure existed, or skipped it: shown before the first connection.
+/// Keep Cancel and the scope of the decision visible even when the service list scrolls.
 struct DisclosureView: View {
     @ObservedObject var state: AppState
     var done: () -> Void = {}
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let review = state.sharingReview
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 CookMark(size: 28)
-                Text("Before Let it Cook starts").font(T.title).foregroundStyle(P.ink)
+                Text("Review Sharing").font(T.title).accessibilityAddTraits(.isHeader)
             }
-            .padding(.bottom, 14)
-            ScrollView { ShareConsent(state: state, accepted: done).frame(maxWidth: .infinity, alignment: .leading) }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(review.plannerLabel).font(T.callout.weight(.semibold)).foregroundStyle(P.ink2)
+                    Text(review.text).font(T.body).textSelection(.enabled)
+                    if let new = review.change { Text(new).font(T.callout.weight(.semibold)) }
+                    if review.capture == .app {
+                        SharedAppPicker(selection: $state.privateApp).frame(maxWidth: 320)
+                    } else {
+                        Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            HStack(spacing: 10) {
+                Button(review.capture == .screen ? "Use Private Mode" : "Choose Whole Display") {
+                    state.captureMode = review.capture == .screen ? .app : .screen
+                }
+                .buttonStyle(LinkButton())
+                Spacer()
+                Button("Cancel", role: .cancel, action: done).keyboardShortcut(.cancelAction)
+                Button(review.action) {
+                    if state.acceptDisclosure(review) { done() }
+                }
+                .buttonStyle(.borderedProminent).tint(OB.action)
+                .disabled(!state.hasCaptureTarget)
+            }
         }
-        .padding(28)
-        .frame(width: 480, height: 320, alignment: .topLeading)
+        .foregroundStyle(P.ink)
+        .padding(24)
+        .frame(width: 520, height: 320, alignment: .topLeading)
         .background(P.surface)
     }
 }

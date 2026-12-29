@@ -176,9 +176,9 @@ let expectedLabels: [OnboardingStep: [String]] = [
         state.captureMode = scope
         state.privateApp = "Preview"
         let entries = await spoken(.share, state)
-        #expect(entries.contains { $0.label == state.disclosureText })
+        #expect(entries.contains { $0.label == state.sharingReview.text })
         #expect(entries.contains { $0.control && $0.label == action })
-        #expect(state.disclosureText.contains("Preview") == (scope == .app))
+        #expect(state.sharingReview.text.contains("Preview") == (scope == .app))
     }
 }
 
@@ -186,7 +186,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let state = onboardingState()
     state.keyIsSaved = { $0 == "OPENAI_API_KEY" }
     state.consent = Disclosure.Consent()
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     state.voiceEngine = .openai
     #expect(!state.disclosureAccepted)
     for step in [OnboardingStep.voice, .practice] {
@@ -194,8 +194,8 @@ let expectedLabels: [OnboardingStep: [String]] = [
         #expect(controls.contains { $0.label == "Review Sharing" })
         #expect(!controls.contains { ["Skip", "Done"].contains($0.label) })
     }
-    #expect(state.disclosureAction == "Allow Reply Text")
-    state.acceptDisclosure()
+    #expect(state.sharingReview.action == "Allow Reply Text")
+    state.acceptDisclosure(state.sharingReview)
     #expect(state.disclosureAccepted)
     #expect(await spoken(.voice, state).contains { $0.control && $0.label == "Continue" })
 }

@@ -44,20 +44,20 @@ import Testing
     state.consent = Disclosure.Consent()
     state.captureMode = .app
     state.privateApp = "Preview"
-    state.acceptDisclosure()
-    #expect(state.disclosureAccepted && state.disclosureText.contains("Preview"))
+    state.acceptDisclosure(state.sharingReview)
+    #expect(state.disclosureAccepted && state.sharingReview.text.contains("Preview"))
     state.captureMode = .screen
-    #expect(!state.disclosureAccepted && state.disclosureText.contains("whole display"))
-    #expect(state.disclosureNewLine == "Review access to the whole display.")
+    #expect(!state.disclosureAccepted && state.sharingReview.text.contains("whole display"))
+    #expect(state.sharingReview.change == "Review access to the whole display.")
     state.connect()
     #expect(launches == 0 && reviews == 1 && state.needsDisclosure)
     #expect(state.session == nil && !state.listening)
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     #expect(launches == 1 && reviews == 1 && state.disclosureAccepted)
     state.captureMode = .app
     state.provider = "Gemini"
     #expect(!state.disclosureAccepted)
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     #expect(state.disclosureAccepted)
     state.captureMode = .screen
     #expect(!state.disclosureAccepted)
@@ -80,7 +80,7 @@ import Testing
     #expect(store.data(forKey: "disclosureGrants") != nil && store.object(forKey: "disclosureRecipients") == nil)
     state.captureMode = .screen
     #expect(!state.disclosureAccepted)
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     let next = AppState(store: store)
     next.keyIsSaved = { _ in false }
     #expect(next.disclosureAccepted && next.consent == state.consent)
@@ -95,7 +95,7 @@ import Testing
     state.captureMode = .app
     state.privateApp = "Preview"
     state.consent = Disclosure.Consent()
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     var completion: ((BrainProcess.Outcome) -> Void)?
     state.ensureBrain = { _, done in completion = done }
     var prompts = 0
@@ -112,7 +112,7 @@ import Testing
     let state = onboardingState(mic: mic)
     state.keyIsSaved = { $0 == "OPENAI_API_KEY" }
     state.consent = Disclosure.Consent()
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     state.liveProvider = "gemini-live:test"
     state.consent.accept(["Google"], capture: .app, voice: ["Google"])
     var cfg = SessionConfig()
@@ -131,12 +131,12 @@ import Testing
     state.ensureBrain = { _, _ in Issue.record("unapproved launch") }
     state.setLive(true)
     #expect(prompts == 1 && state.wantsLive && !state.live && mic.onChunk == nil)
-    #expect(state.disclosureText.contains("Google") && s.connection.sentFrames == 0)
+    #expect(state.sharingReview.text.contains("Google") && s.connection.sentFrames == 0)
     state.setLive(false)
     state.voiceEngine = .openai
     #expect(prompts == 2 && state.needsDisclosure && !state.disclosureAccepted)
     #expect(s.speaker == nil && s.stopped && state.session == nil)
-    #expect(state.disclosureText.contains("spoken replies as text"))
+    #expect(state.sharingReview.text.contains("spoken replies as text"))
 }
 
 @MainActor @Test func aSpeechRecipientCannotReceiveImagesWithoutReview() {
@@ -158,9 +158,34 @@ import Testing
         "session": "s", "services": ["planner": ["vendor": "gemini"]]
     ]))
     #expect(prompts == 1 && state.needsDisclosure && state.status == .off)
-    #expect(state.disclosureAction == "Allow Whole Display" && state.disclosureText.contains("Google"))
+    #expect(state.sharingReview.action == "Allow Whole Display" && state.sharingReview.text.contains("Google"))
     #expect(s.stopped && s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
     #expect(state.pendingText.isEmpty && state.draft == "draft")
+}
+
+@MainActor @Test func malformedSharingDetailsNeverEnterAReviewOrOpenTheSession() {
+    for (role, report): (String, JSONValue) in [
+        ("planner", ["vendor": "openai", "host": "example.org\nAllow access"]),
+        ("speech", ["vendor": "deepseek", "host": "user:password@host"]),
+        ("checker", ["vendor": "openrouter", "route": "sk-secret1234567"]),
+        ("pointer", ["vendor": "unknown"]),
+        ("new-role", ["vendor": "openai"])
+    ] {
+        let state = onboardingState()
+        state.showDisclosure = { Issue.record("invalid disclosure") }
+        var config = SessionConfig()
+        config.captureEnabled = false
+        let s = ClientSession(config: config)
+        state.session = s
+        state.wire(s)
+        state.pendingText = ["draft"]
+        s.opened()
+        s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: [
+            "session": "s", "services": [role: report]
+        ]))
+        #expect(s.stopped && !s.brainVerified && s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
+        #expect(state.session == nil && state.voiceSession == nil && state.draft == "draft")
+    }
 }
 
 @MainActor @Test func reviewActualServicesBeforeStartingTheSession() {
@@ -184,12 +209,12 @@ import Testing
     #expect(prompts == 1 && state.needsDisclosure && state.status == .off)
     #expect(state.shownRecipients == ["the Ollama server at gpu.example", "TypeSafe", "DeepSeek"])
     #expect(state.notesRecipient == "the Ollama server at gpu.example")
-    #expect(state.disclosureText.contains("Microphone audio goes to DeepSeek"))
+    #expect(state.sharingReview.text.contains("Microphone audio goes to DeepSeek"))
     #expect(s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
     #expect(s.stopped && s.stateTimer == nil && state.session == nil)
     #expect(state.pendingText.isEmpty && state.draft == "a private draft")
     state.ensureBrain = { _, _ in }
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     let next = ClientSession(config: config)
     defer { next.close() }
     state.session = next
@@ -239,7 +264,7 @@ import Testing
     state.speechModel = "sensevoice:small"
     state.brainURL = "wss://brain.example/v1/session"
     #expect(!state.disclosureAccepted)
-    state.acceptDisclosure()
+    state.acceptDisclosure(state.sharingReview)
     var config = SessionConfig()
     config.brainURL = BrainLaunch.sessionURL(state.brainURL)!
     config.captureEnabled = false
@@ -263,7 +288,7 @@ import Testing
     state.wire(s)
     s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: ["session": "s", "provider": "fake"]))
     #expect(state.needsDisclosure && !state.disclosureAccepted && s.stopped)
-    #expect(state.disclosureText.contains("cannot identify"))
+    #expect(state.sharingReview.text.contains("cannot identify"))
 }
 
 /// With "Start the brain automatically" on, a program the app did not start
@@ -294,4 +319,106 @@ import Testing
     state.connect()
     #expect(state.session == nil)
     #expect(state.status == .unreachable(BrainLaunch.ownBrainMissingNote))
+}
+
+@MainActor @Test func onlyTheDisplayedSharingRequestCanBeApproved() {
+    let state = onboardingState()
+    state.consent = Disclosure.Consent()
+    var hasKey = false
+    state.keyIsSaved = { _ in hasKey }
+    let original = state.sharingReview
+    #expect(original.plannerLabel.contains(state.model))
+    #expect(!state.acceptDisclosure(original, injected: "posted input"))
+    hasKey = true
+    #expect(!state.acceptDisclosure(original))
+    let microphone = state.sharingReview
+    state.model = "new-model"
+    #expect(!state.acceptDisclosure(microphone))
+    let screen = state.sharingReview
+    state.captureMode = .app
+    #expect(!state.acceptDisclosure(state.sharingReview))
+    state.privateApp = "Preview"
+    #expect(!state.acceptDisclosure(screen))
+    let preview = state.sharingReview
+    state.privateApp = "TextEdit"
+    #expect(!state.acceptDisclosure(preview))
+    #expect(state.consent.accepted == nil && state.session == nil)
+    #expect(state.acceptDisclosure(state.sharingReview))
+    #expect(state.disclosureAccepted && !state.consent.covers(["OpenAI"], capture: .screen))
+}
+
+@MainActor @Test func cancelingSharingWithdrawsTheWaitingRequestWithoutGrantingAccess() {
+    let mic = MicrophoneTests.Input()
+    let state = onboardingState(mic: mic)
+    state.consent = Disclosure.Consent()
+    state.ensureBrain = { _, _ in Issue.record("canceled request started the service") }
+    state.ask("open Calendar")
+    let shown = state.sharingReview
+    #expect(state.needsDisclosure && state.pendingText.count == 1)
+    state.cancelDisclosure()
+    #expect(!state.needsDisclosure && state.pendingText.isEmpty && state.draft == "open Calendar")
+    #expect(!state.acceptDisclosure(shown) && state.consent.accepted == nil)
+    state.ask("open Calendar")
+    #expect(!state.acceptDisclosure(shown) && state.needsDisclosure)
+    state.cancelDisclosure()
+    state.liveProvider = "gemini-live:test"
+    state.setLive(true)
+    #expect(state.needsDisclosure && state.wantsLive)
+    state.cancelDisclosure()
+    #expect(!state.needsDisclosure && !state.wantsLive && !state.live && mic.onChunk == nil)
+    #expect(state.acceptDisclosure(state.sharingReview) && state.session == nil)
+    #expect(!state.consent.covers(["Google"]) && !state.consent.covers([], voice: ["Google"]))
+    #expect(state.draft == "open Calendar")
+}
+
+@MainActor @Test func sharingReviewUsesOnlyLocalModelNamesAndRechecksTheAddress() {
+    let state = onboardingState()
+    state.consent = Disclosure.Consent()
+    state.companion.memoryEnabled = true
+    #expect(state.sharingReview.plannerLabel == "OpenAI · gpt-6-luna")
+    #expect(state.memoryDisclosure == Disclosure.memorySent)
+    for id in ["sk-secret12345678", "https://secret.example/v1?token=private", "wrong\nsecret"] {
+        state.model = id
+        #expect(!state.sharingReview.plannerLabel.contains("secret"))
+    }
+    state.brainURL = "wss://host.example/a?token=private"
+    let review = state.sharingReview
+    #expect(review.plannerLabel.contains("connected service"))
+    #expect(!review.text.contains("private") && !review.text.contains("secret") && review.text.contains("saved memory"))
+    state.brainURL = "wss://host.example/b?token=private"
+    #expect(!state.acceptDisclosure(review, injected: nil) && state.consent.accepted == nil)
+    state.autoStartBrain = false
+    state.brainURL = LetItCook.defaultBrainURL
+    #expect(state.sharingReview.memory == review.memory && state.sharingReview.planner == nil)
+}
+
+@MainActor @Test func cancelingExtraLiveSharingKeepsTheApprovedConnection() {
+    let mic = MicrophoneTests.Input()
+    let state = onboardingState(mic: mic)
+    state.liveProvider = "gemini-live:test"
+    let s = ClientSession(config: SessionConfig())
+    defer { s.close() }
+    state.session = s
+    state.status = .connected
+    state.setLive(true)
+    #expect(state.wantsLive && state.needsDisclosure && !state.disclosureAccepted)
+    state.cancelDisclosure()
+    #expect(state.session === s && state.status == .connected && state.disclosureAccepted)
+    #expect(!state.needsDisclosure && !state.live && !state.wantsLive && mic.onChunk == nil)
+}
+
+@MainActor @Test func switchingBackToAnApprovedScopeStillWaitsForTheOpenReview() {
+    let state = onboardingState(mic: MicrophoneTests.Input())
+    state.liveProvider = "gemini-live:test"
+    state.session = ClientSession(config: SessionConfig())
+    state.status = .connected
+    state.ensureBrain = { _, _ in Issue.record("review is still open") }
+    state.setLive(true)
+    #expect(state.wantsLive && state.needsDisclosure)
+    state.setLive(false)
+    state.privateApp = "Preview"
+    state.captureMode = .app
+    #expect(state.disclosureAccepted && state.needsDisclosure && state.session == nil && state.status == .off)
+    state.cancelDisclosure()
+    #expect(state.disclosureAccepted && !state.needsDisclosure)
 }

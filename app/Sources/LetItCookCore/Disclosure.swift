@@ -96,7 +96,7 @@ public enum Disclosure {
     }
 
     /// Names used for consent come from the same routes as the sharing indicator.
-    public struct Sharing {
+    public struct Sharing: Equatable {
         public let screen, voice, replies: [String]
         public var recipients: [String] { unique(screen + voice + replies) }
 
@@ -272,6 +272,17 @@ public enum Disclosure {
 extension ServiceDestination {
     fileprivate static let servers = ["ollama": "Ollama", "vllm": "vLLM", "lmstudio": "LM Studio",
                                       "nemotron": "Nemotron", "openai-compatible": "model", "dexter": "Dexter"]
+    /// Service reports become visible text and persisted grant names.
+    fileprivate var reviewable: Bool {
+        guard Disclosure.company(vendor: vendor) != nil || Self.servers[vendor] != nil else { return false }
+        for value in [host, route].compactMap({ $0 }) {
+            guard value.utf8.count <= 253, !value.isEmpty,
+                  value.range(of: #"[^A-Za-z0-9_.:-]"#, options: .regularExpression) == nil,
+                  BrainLaunch.redact(value, secrets: []) == value else { return false }
+        }
+        return true
+    }
+
     public var name: String {
         let label = Disclosure.company(vendor: vendor) ?? Self.servers[vendor] ?? "unrecognized"
         let server = host.map { "the \(label) server at \($0)" }
@@ -283,6 +294,13 @@ extension ServiceDestination {
 }
 
 extension SessionCreated {
+    public var reviewableServices: Bool {
+        services?.allSatisfy { role, service in
+            ["planner", "checker", "pointer", "grounder", "speech", "live_gemini", "live_openai"].contains(role)
+                && service.reviewable
+        } ?? true   // Older peers get a separate unknown-recipient warning.
+    }
+
     /// Older services omitted loopback relays. Respect a cloud tag in their reported model.
     public var reportingCloudRelays: Self {
         var session = self

@@ -410,23 +410,19 @@ final class AppState: ObservableObject {
     var shownRecipients: [String] { shownSharing.recipients }
     var hasCaptureTarget: Bool { captureMode == .screen || sharedApp != nil }
     var disclosureAccepted: Bool { covers(shownSharing) }
-    var disclosureAction: String {
-        let report = shownSharing
-        if hasCaptureTarget && consent.covers(report.screen, capture: captureMode), !covers(report) {
-            let mic = !consent.covers([], capture: captureMode, voice: report.voice)
-            let text = !consent.covers([], capture: captureMode, replies: report.replies)
-            return mic ? (text ? "Allow Audio and Replies" : "Allow Microphone Audio") : "Allow Reply Text"
-        }
-        return captureMode == .app ? "Allow One App" : "Allow Whole Display"
-    }
-
     private func covers(_ report: Disclosure.Sharing) -> Bool {
         hasCaptureTarget && consent.covers(report.screen, capture: captureMode, voice: report.voice, replies: report.replies)
     }
-    /// Set when something wanted to connect before the disclosure was accepted.
-    @Published var needsDisclosure = false
+    /// Reopening an identical review must not revive a canceled request.
+    @Published private var reviewRequest: UUID?
+    var needsDisclosure: Bool { reviewRequest != nil }
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
+
+    private func requestDisclosure() {
+        reviewRequest = UUID()
+        showDisclosure()
+    }
 
     @Published var autoStartBrain: Bool {
         didSet {
@@ -435,7 +431,7 @@ final class AppState: ObservableObject {
             // Changing the owner is not permission to use an existing listener.
             withdrawPending()
             wantsLive = false
-            needsDisclosure = false
+            reviewRequest = nil
             abortMicrophone()
             disconnect()
             brain.stop(wait: false)
@@ -806,12 +802,64 @@ final class AppState: ObservableObject {
         if let remoteBrain { return remoteBrain }
         if let services = voiceSession?.services { return services["planner"]?.name }
         if voiceSession != nil { return "an unverified planner" }
-        return Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        return Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: provider == "Local" ? localBaseURL : nil)
     }
 
-    var disclosureText: String {
-        let memory = companion.memoryEnabled ? (notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent) : nil
-        return shownSharing.summary(capture: captureMode, targetApp: sharedApp, memory: memory)
+    private var builtInService: Bool {
+        if let session { return session.config.ownerToken != nil }
+        return autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
+    }
+
+    var memoryDisclosure: String? {
+        guard companion.memoryEnabled else { return nil }
+        guard builtInService else { return "Let it Cook keeps saved memory on this Mac and doesn’t send it to this service." }
+        return notesRecipient == nil ? Disclosure.memoryLocal : Disclosure.memorySent
+    }
+
+    /// One decision for the routes, scope and model that were actually displayed.
+    struct SharingReview: Equatable {
+        let report: Disclosure.Sharing
+        let capture: CaptureMode
+        let app, live, memory: String?
+        let address: String
+        let planner: BrainLaunch.Provider?
+        let model: String
+        let consent: Disclosure.Consent
+        let request: UUID?
+
+        var plannerLabel: String {
+            guard let planner else { return "Your connected service chooses the planner." }
+            if planner.scripted { return "Demo · Simulated actions" }
+            let name = model.range(of: #"^[a-zA-Z0-9._+:/-]{1,120}$"#, options: .regularExpression) != nil
+                ? BrainLaunch.redact(model, secrets: []) : "Custom model"
+            return "\(planner.name) · \(name)"
+        }
+
+        var text: String { report.summary(capture: capture, targetApp: app, memory: memory) }
+        var action: String {
+            if consent.covers(report.screen, capture: capture) {
+                let mic = !consent.covers([], capture: capture, voice: report.voice)
+                let text = !consent.covers([], capture: capture, replies: report.replies)
+                if mic { return text ? "Allow Audio and Replies" : "Allow Microphone Audio" }
+                if text { return "Allow Reply Text" }
+            }
+            return capture == .app ? "Allow One App" : "Allow Whole Display"
+        }
+
+        var change: String? {
+            guard consent.accepted != nil, capture == .screen || app != nil else { return nil }
+            if let line = Disclosure.newRecipientsLine(consent.unaccepted(report.recipients)) { return line }
+            guard !consent.covers(report.screen, capture: capture, voice: report.voice, replies: report.replies) else { return nil }
+            return capture == .screen && !consent.covers(report.screen)
+                ? "Review access to the whole display." : "Review what each service will receive."
+        }
+    }
+
+    var sharingReview: SharingReview {
+        let planner = builtInService ? BrainLaunch.provider(named: provider) : nil
+        return SharingReview(report: shownSharing, capture: captureMode, app: captureMode == .app ? sharedApp : nil,
+                             live: live || wantsLive ? liveProvider : nil, memory: memoryDisclosure, address: brainURL,
+                             planner: planner, model: planner?.modelID(model) ?? "", consent: consent, request: reviewRequest)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -843,28 +891,32 @@ final class AppState: ObservableObject {
         if session != nil || status == .connecting { connect() }
     }
 
-    func acceptDisclosure() {
-        guard hasCaptureTarget else { return }
+    @discardableResult
+    func acceptDisclosure(_ shown: SharingReview, injected: String? = BuddyModel.liveInjectedReason()) -> Bool {
+        guard injected == nil, hasCaptureTarget, desktop?.check() != false, shown == sharingReview else {
+            objectWillChange.send()  // a key or server setting may have changed outside the app
+            return false
+        }
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive
-        let report = shownSharing
-        consent.accept(report.screen, capture: captureMode, voice: report.voice, replies: report.replies)
-        needsDisclosure = false
+        let report = shown.report
+        consent.accept(report.screen, capture: shown.capture, voice: report.voice, replies: report.replies)
+        reviewRequest = nil
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
         } else if wanted || !pendingText.isEmpty || demo == .running {
             connect()
         }
+        return !needsDisclosure
     }
 
-    var disclosureNewLine: String? {
-        guard hasCaptureTarget && consent.accepted != nil else { return nil }
-        let report = shownSharing
-        if let line = Disclosure.newRecipientsLine(consent.unaccepted(report.recipients)) { return line }
-        guard !covers(report) else { return nil }
-        return captureMode == .screen && !consent.covers(report.screen)
-            ? "Review access to the whole display." : "Review what each service will receive."
+    func cancelDisclosure() {
+        guard needsDisclosure else { return }
+        reviewRequest = nil
+        wantsLive = false
+        withdrawPending("Sharing canceled.")
+        if status != .connected { disconnect() }
     }
 
     var menuBarTitle: String {
@@ -927,6 +979,7 @@ final class AppState: ObservableObject {
 
     /// A lock can also arrive between retries, during service startup or before Live connects.
     func leaveDesktop(_ reason: String = MacDesktop.unavailable) {
+        reviewRequest = nil
         wantsLive = false
         web.clear()
         abortMicrophone()
@@ -969,7 +1022,7 @@ final class AppState: ObservableObject {
         disconnect(retrying: true)
         let attempt = connectionAttempt
         // Nothing is captured or sent before the user accepted the disclosure.
-        guard disclosureAccepted else {
+        guard !needsDisclosure, disclosureAccepted else {
             pauseForReview()
             return
         }
@@ -1028,8 +1081,7 @@ final class AppState: ObservableObject {
         reconnectAttempt = 0
         if live { wantsLive = true }
         abortMicrophone()
-        needsDisclosure = true
-        showDisclosure()
+        requestDisclosure()
     }
 
     var hasBrainConnection: Bool { session != nil || status == .connecting || brain.running }
@@ -1046,11 +1098,11 @@ final class AppState: ObservableObject {
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
     /// A request queued for one target or mode cannot authorize a different one.
-    private func withdrawPending() {
+    private func withdrawPending(_ reason: String = "Settings changed. Check the new session and try again.") {
         if draft.isEmpty, demo != .running, let last = pendingText.last, last.replay != true {
             draft = last.text
         }
-        failPending("Settings changed. Check the new session and try again.")
+        failPending(reason)
     }
 
     func failPending(_ why: String) {
@@ -1130,6 +1182,12 @@ final class AppState: ObservableObject {
         }
         s.events.authorize = { created in
             guard let self = current() else { return false }
+            guard created.reviewableServices else {
+                self.session = nil
+                self.withdrawPending()
+                self.cannotConnect("The service reported an invalid or unsupported destination. Check the service settings.")
+                return false
+            }
             self.voiceSession = created.reportingCloudRelays
             if self.disclosureAccepted { return true }
             self.session = nil
@@ -1163,7 +1221,6 @@ final class AppState: ObservableObject {
             if why == ClientSession.startCancelled { self.stop(); return }
             if why == ClientSession.sharingStopped || why == ClientSession.sharingFailed {
                 self.defaults.set(true, forKey: "sharingPaused")
-                self.needsDisclosure = false
                 self.leaveDesktop(why)
                 self.overlay.model.showError(why)
                 return
@@ -1379,10 +1436,9 @@ final class AppState: ObservableObject {
         }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
-        guard covers(sharing(includeLive: true)) else {
+        guard !needsDisclosure, covers(sharing(includeLive: true)) else {
             wantsLive = true
-            needsDisclosure = true
-            showDisclosure()
+            requestDisclosure()
             return
         }
         if listening { stopListening(cancel: true) }
@@ -1418,7 +1474,7 @@ final class AppState: ObservableObject {
         guard !listening, !live, quote == nil, checkSharing() else { return }
         discardMemoryCard()
         session?.stopSpeaking()  // the talk shortcut silences Let it Cook at once
-        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        guard !needsDisclosure, disclosureAccepted else { requestDisclosure(); return }
         guard let session, status == .connected else {
             if status != .connecting { connect() }
             overlay.model.showError("Hold again when connected")

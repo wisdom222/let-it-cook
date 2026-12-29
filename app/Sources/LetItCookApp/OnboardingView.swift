@@ -24,7 +24,6 @@ struct OnboardingView: View {
     @ViewState var brainDraft = BrainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
-    @ViewState var apps: [String] = []
     @ViewState var guide: GuidePhase
     @ViewState var guideTask: Task<Void, Never>?
     @ViewState var launchAtLogin = false
@@ -71,7 +70,6 @@ struct OnboardingView: View {
         .ignoresSafeArea()
         .onAppear {
             mic.refresh()
-            apps = SettingsView.appChoices(state.privateApp)
             launchAtLogin = state.loginItem.isOn
             launchNote = state.loginItem.note
             if !isStatic { remember(flow.step) }
@@ -115,13 +113,15 @@ struct OnboardingView: View {
 
     var reviewSharing: Bool { flow.step > .share && !facts.consentCovered }
 
-    func primary() {
+    func primary(_ review: AppState.SharingReview?) {
         if reviewSharing {
             move { $0 = .resume(saved: $0.step.key, facts); return true }
             return
         }
         if flow.step == .agent, !brainDraft.apply(state) { return }
-        if flow.step == .share { state.acceptDisclosure() }
+        if flow.step == .share {
+            guard let review, state.acceptDisclosure(review) else { return }
+        }
         move { $0.next(facts) }
     }
 
@@ -136,7 +136,6 @@ struct OnboardingView: View {
     var primaryTitle: String {
         if reviewSharing { return "Review Sharing" }
         switch flow.step {
-        case .share: return state.disclosureAction
         case .practice: return "Done"
         default: return "Continue"
         }
@@ -153,7 +152,7 @@ struct OnboardingView: View {
     var primaryHint: String {
         if reviewSharing { return "Review who receives data with the new settings" }
         switch flow.step {
-        case .share: return "Agrees to what is sent and to whom, then goes on. Nothing is sent before this."
+        case .share: return "Allows the sharing shown here and continues setup."
         case .practice: return "Finishes setup. You can change all of this in Settings."
         case .permissions: return "Goes to Voice"
         default:
@@ -175,7 +174,8 @@ struct OnboardingView: View {
     }
 
     var stepPage: some View {
-        VStack(spacing: 0) {
+        let review = flow.step == .share ? state.sharingReview : nil
+        return VStack(spacing: 0) {
             topBar.padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 12)
             if heroHeight > 0 {
                 hero.frame(height: heroHeight).frame(maxWidth: .infinity).clipped().accessibilityHidden(true)
@@ -183,7 +183,7 @@ struct OnboardingView: View {
             scrolling {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    stepBody.padding(.top, 14)
+                    stepBody(review).padding(.top, 14)
                 }
                 .padding(.horizontal, 40)
                 .padding(.top, 14)
@@ -191,7 +191,7 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Rectangle().fill(OB.line).frame(height: 1).accessibilityHidden(true)
-            footer.padding(.horizontal, 40).padding(.vertical, 14)
+            footer(review).padding(.horizontal, 40).padding(.vertical, 14)
         }
     }
 
@@ -260,8 +260,9 @@ struct OnboardingView: View {
         }
     }
 
-    var footer: some View {
-        HStack(spacing: 14) {
+    func footer(_ review: AppState.SharingReview?) -> some View {
+        let title = review?.action ?? primaryTitle
+        return HStack(spacing: 14) {
             if flow.canGoBack {
                 Button { move { $0.back() } } label: {
                     Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
@@ -279,11 +280,11 @@ struct OnboardingView: View {
                     .buttonStyle(OBTextButton())
                     .obControl("Skip", hint: skipHint)
             }
-            Button(primaryTitle) { primary() }
+            Button(title) { primary(review) }
                 .buttonStyle(OBPrimaryButton())
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(review == nil ? .defaultAction : nil)
                 .disabled(!primaryEnabled)
-                .obControl(primaryTitle, hint: primaryHint + ". Return also does this.")
+                .obControl(title, hint: review == nil ? primaryHint + ". Return also does this." : primaryHint)
         }
     }
 
@@ -306,7 +307,7 @@ struct OnboardingView: View {
     var copy: Copy {
         switch flow.step {
         case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
-        case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
+        case .share: return Copy(title: "What is sent, and to whom", subtitle: "Choose one app or your whole display. Check who receives each kind of data.")
         case .permissions:
             return grantedCount == 3
                 ? Copy(title: "All allowed", subtitle: "Let it Cook can see, hear and act. Nothing more to do here.")
@@ -316,10 +317,10 @@ struct OnboardingView: View {
         }
     }
 
-    @ViewBuilder var stepBody: some View {
+    @ViewBuilder func stepBody(_ review: AppState.SharingReview?) -> some View {
         switch flow.step {
         case .agent: agentStep
-        case .share: shareStep
+        case .share: if let review { shareStep(review) }
         case .permissions: permissionsStep
         case .voice: voiceStep
         case .practice: practiceStep
@@ -328,13 +329,13 @@ struct OnboardingView: View {
 
     // MARK: - 1b. What is sent
 
-    @ViewBuilder var shareStep: some View {
+    @ViewBuilder func shareStep(_ review: AppState.SharingReview) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(state.disclosureText)
+            Text(review.text)
                 .font(.system(.title3, weight: .medium)).foregroundStyle(OB.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .obLabel(state.disclosureText)
+                .obLabel(review.text)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
@@ -342,7 +343,8 @@ struct OnboardingView: View {
                     RoundedRectangle(cornerRadius: 2).fill(OB.action).frame(width: 4).padding(.vertical, 14)
                         .accessibilityHidden(true)
                 }
-            if let new = state.disclosureNewLine {
+            Text(review.plannerLabel).font(.callout.weight(.medium)).foregroundStyle(OB.ink2).obLabel(review.plannerLabel)
+            if let new = review.change {
                 Label(new, systemImage: "exclamationmark.circle.fill")
                     .font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
             }
@@ -368,11 +370,7 @@ struct OnboardingView: View {
                     OBFieldLook(text: state.privateApp.isEmpty ? "Pick an app" : state.privateApp, placeholder: state.privateApp.isEmpty,
                                 menu: true).frame(width: 220)
                 } else {
-                    Picker("App to share", selection: $state.privateApp) {
-                        Text("Pick an app").tag("")
-                        ForEach(apps, id: \.self) { Text($0).tag($0) }
-                    }
-                    .labelsHidden().frame(width: 220)
+                    SharedAppPicker(selection: $state.privateApp).labelsHidden().frame(width: 220)
                 }
             }
             .obControl("App to share in Private mode", hint: "Only this app's windows are sent. The rest is blacked out.")

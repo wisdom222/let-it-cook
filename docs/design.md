@@ -6,6 +6,8 @@ The [Swift app](../app/Sources/LetItCookApp) owns onboarding, consent, shortcuts
 
 The app waits for the child process to report its actual port over a private pipe after the WebSocket and local control socket are listening. If the default port is occupied, macOS can assign a free loopback port. The original address in Settings stays unchanged. A custom port stays fixed. Each connection still needs both owner proofs before capture or input. A changed provider invalidates an unfinished launch. The app creates a fresh owner-only log on each start and reads only its tail for failure messages.
 
+Onboarding and the [sharing window](../app/Sources/LetItCookApp/ShareView.swift) use the same review. The Mac compares it again on approval, including the built-in model and the individual request ID. The service address participates in the check without exposing its path or credentials. A canceled review cannot approve a later request with the same settings. Only the authenticated built-in service can receive a saved memory snapshot.
+
 Shortcuts keep physical key codes in settings. On an input-source change, [the app](../app/Sources/LetItCookApp/ShortcutRecorder.swift) labels each key using its current typing or Command layer and pauses registrations that now conflict. Returning to a compatible layout restores them. If the held talk shortcut becomes unavailable, the Mac discards that recording. Its key release cannot submit audio started by the microphone button.
 
 A spoken request goes through a short sequence.
