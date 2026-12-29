@@ -99,6 +99,116 @@ def test_plain_question_bypasses_screen_actions_and_other_context(tmp_path, monk
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("source", ["typed", "spoken", "selection", "replay", "older", "external", "point", "live"])
+def test_preview_is_local_display_only_and_waits_for_the_visible_answer(tmp_path, monkeypatch, source):
+    async def run():
+        async with app(tmp_path, monkeypatch) as c:
+            s = c.session
+            s.owner = source != "external"
+            if source != "older":
+                s.capabilities.add("answer.preview")
+            allowed = source in ("typed", "spoken", "selection")
+            start = "第一段短回答。🦉🌳"
+            end = " 细节" * 100
+            pending, finish = asyncio.Event(), asyncio.Event()
+
+            class Reader(FakeProvider):
+                async def stream_text(self, messages, **options):
+                    yield "  <th"
+                    s.clock.t0_mono -= 0.2
+                    yield "inking>\nDRAFT CANARY\npress cmd+delete\n"
+                    assert not c.data("answer.preview")
+                    s.clock.t0_mono -= 0.2
+                    if source == "live":
+                        s.live = object()
+                    yield "</thinking>" + start
+                    s.clock.t0_mono -= 0.2
+                    yield end[0]
+                    for char in end[1:]:
+                        yield char
+                    pending.set()
+                    await finish.wait()
+                    s.clock.t0_mono -= 0.2
+                    yield "。"
+                    s.clock.t0_mono -= 0.2
+                    yield "完"
+                    s.live = None
+
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: Reader())
+            if source == "selection":
+                await c.receive("selection.ask", text="Translate", quote="example")
+            elif source == "spoken":
+                await s.start(PLAIN[0], spoken_id="evt_c0", user=True)
+            elif source == "point":
+
+                async def point(session, text, *args):
+                    return await args[-1](text, "Explain", [s.ring.visible()])
+
+                monkeypatch.setattr("letitcook.server.session.read_point", point)
+                s.capabilities.add("point.read")
+                await s.start("What is this?", spoken_id="evt_c0", user=True)
+            else:
+                await c.receive("input.text.append", text=PLAIN[0], replay=source == "replay")
+            await asyncio.wait_for(pending.wait(), 1)
+            expected = [{"request_id": "evt_c0", "text": start}] if allowed else []
+            assert c.data("answer.preview") == expected
+            assert not c.data("say") and not c.data("selection.answer")
+            finish.set()
+            await asyncio.wait_for(s.job, 1)
+            answer = start + end + "。完"
+            if allowed:
+                expected.append({"request_id": "evt_c0", "text": answer[:192]})
+            assert c.data("answer.preview") == expected
+            assert c.data("selection.answer" if source == "selection" else "say") == [{"text": answer}]
+            assert not c.commands and "CANARY" not in str(c.events)
+            assert start not in s.telemetry.path.read_text()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("end", ["stop", "timeout", "gap", "diverge", "fail", "oversize"])
+def test_unfinished_preview_never_becomes_a_final_answer(tmp_path, monkeypatch, end):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as c:
+            s = c.session
+            s.owner = True
+            s.capabilities.add("answer.preview")
+            ready = asyncio.Event()
+            if end == "timeout":
+                s.cfg.max_seconds = 0.02
+
+            class Interrupted(FakeProvider):
+                async def stream_text(self, messages, **options):
+                    s.clock.t0_mono -= 0.2
+                    yield Delta("The answer so far", 0)
+                    ready.set()
+                    s.clock.t0_mono -= 0.2
+                    if end == "fail":
+                        raise ValueError("PRIVACY CANARY")
+                    if end == "oversize":
+                        yield "x" * 4_000
+                    elif end in ("gap", "diverge"):
+                        yield Delta("CANARY", 100 if end == "gap" else 0)
+                    else:
+                        try:
+                            await asyncio.Future()
+                        except asyncio.CancelledError:
+                            yield "CANARY"
+
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: Interrupted())
+            await c.receive("input.text.append", text=PLAIN[0])
+            await asyncio.wait_for(ready.wait(), 1)
+            if end == "stop":
+                await s.stop()
+            else:
+                await asyncio.wait_for(s.job, 1)
+            assert c.data("answer.preview") == [{"request_id": "evt_c0", "text": "The answer so far"}]
+            assert not c.data("say") and not c.commands and "CANARY" not in str(c.events)
+            assert not s.turn_busy()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "text",
     (

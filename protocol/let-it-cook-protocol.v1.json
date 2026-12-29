@@ -72,7 +72,7 @@
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "memory.lookup", "memory.review", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
-          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
+          "computer.safety.finished", "confirm.request", "ink.draw", "say", "answer.preview", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query", "speech.local", "speech.result", "point.check", "point.result"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -113,6 +113,7 @@
         {"if": {"properties": {"type": {"const": "confirm.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmRequest"}}}},
         {"if": {"properties": {"type": {"const": "ink.draw"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/InkDraw"}}}},
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
+        {"if": {"properties": {"type": {"const": "answer.preview"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AnswerPreview"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
@@ -611,6 +612,15 @@
         "ttl_ms": {"type": "integer", "minimum": 0}
       },
       "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}]
+    },
+    "AnswerPreview": {
+      "x-events": ["answer.preview"], "x-direction": "brain-to-client", "x-swift": "AnswerPreview",
+      "type": "object", "required": ["request_id", "text"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "text": {"type": "string", "minLength": 1, "maxLength": 192}
+      },
+      "examples": [{"request_id": "evt_42", "text": "水在结冰时会膨胀"}]
     },
     "Say": {
       "x-events": ["say", "selection.answer"], "x-direction": "brain-to-client", "x-swift": "SayEvent",

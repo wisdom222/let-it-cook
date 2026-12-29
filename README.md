@@ -86,6 +86,8 @@ For “What is this?” or “这个按钮有什么用？”, point before holdi
 
 For a question about general knowledge, try “Without looking at my screen, explain tides” or “不看屏幕，解释一下潮汐”. The built-in service sends only the question and a short instruction to the configured answer model. It can also recognize some self-contained questions automatically. Other wording or a transcription error may still lead to screen sharing. This shortcut leaves local capture, History and any active Live stream unchanged.
 
+For general questions and questions about selected text, the buddy can show the opening words followed by an ellipsis while the answer arrives. Stop clears this preview. Only the finished answer can reach the answer card or speech. Pointing questions wait for the Mac to recheck the target.
+
 **Dry-run** plans without posting input. **Guide** answers, points and draws. **Background** can interact with the target while you work. **Drive** takes control of foreground input after separate consent. **Live** streams audio and screen context to the selected real-time service while enabled. Check the sharing indicator and review confirmations.
 
 Live reading requires the built-in service and excludes sessions that share Let it Cook’s own windows. The Mac keeps the open reply and at most one unread reply in memory until you disconnect, even after you turn off Live. Interrupted or incomplete transcripts and replies over 64 KiB are unavailable for reading.

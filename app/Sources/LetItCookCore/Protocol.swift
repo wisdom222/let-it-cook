@@ -35,6 +35,7 @@ public enum EventType {
     public static let memoryLookup = "memory.lookup"
     public static let memoryReview = "memory.review"
     public static let selectionAnswer = "selection.answer"
+    public static let answerPreview = "answer.preview"
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
@@ -104,6 +105,7 @@ package struct BrainEvent: Decodable, Sendable {
         EventType.labelUpdated: LabelUpdated.self, EventType.commands: CommandsEvent.self, EventType.safetyStarted: SafetyEvent.self,
         EventType.safetyFinished: SafetyEvent.self, EventType.confirmRequest: ConfirmRequest.self, EventType.inkDraw: InkDraw.self,
         EventType.memoryLookup: MemoryLookup.self, EventType.memoryReview: MemoryReview.self, EventType.selectionAnswer: SayEvent.self,
+        EventType.answerPreview: AnswerPreview.self,
         EventType.say: SayEvent.self, EventType.taskUpdated: TaskUpdated.self, EventType.axQuery: AXQuery.self,
         EventType.liveState: LiveState.self, EventType.liveTranscript: LiveTranscript.self, EventType.liveActivity: LiveActivity.self,
         EventType.clockReport: ClockReport.self, EventType.error: ErrorEvent.self,
@@ -738,6 +740,11 @@ public struct InkDraw: Codable, Equatable, Sendable {
 }
 
 public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
+
+public struct AnswerPreview: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var text: String
+}
 
 public struct RoutineStep: Codable, Equatable, Sendable {
     public var action: String

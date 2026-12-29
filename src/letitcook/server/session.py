@@ -921,7 +921,7 @@ class Session:
                     raise ValueError("invalid selection or question")
                 self.require_key(self.cfg.provider)
                 self.break_continuity()
-                self.job = asyncio.create_task(self.read_answer(text, selected=quote_text))
+                self.job = asyncio.create_task(self.read_answer(text, selected=quote_text, preview_id=event.get("id")))
             case "input.text.append":
                 if self.query_review or "search_term" in d:
                     return self.run_query(d)
@@ -948,6 +948,7 @@ class Session:
                     d["text"],
                     user=not replay,
                     replay=replay,
+                    preview_id=None if replay else event.get("id"),
                     point=None if replay else _point(d.get("pointer")),
                     routine_only=required,
                 )
@@ -1306,7 +1307,7 @@ class Session:
         self._history.append((min(now + HISTORY_TTL_S, self._turn_until), self._memory_until, self.mode, row))
         del self._history[: -(2 if guide else TASK_HISTORY)]
 
-    async def read_answer(self, text, *, selected=None, task=None, pointed=None):
+    async def read_answer(self, text, *, selected=None, task=None, pointed=None, preview_id=None):
         """Share only the chosen context. An answer never enters the action parser."""
         status, turns = "stopped", 0
 
@@ -1327,13 +1328,31 @@ class Session:
             # Some planning adapters expose a command tool even when tools=().
             stream = getattr(model, "stream_text", model.stream)
             options = {"allow_retry": no_retry} if images and getattr(model, "supports_retry_check", False) else {}
+            # A pointed answer still needs its final Mac window and pixel check.
+            preview = _request_id(preview_id) and self.owner and not pointed and "answer.preview" in self.capabilities
+            if preview:
+                next_preview = self.clock.now() + 0.1
+                shown = 0
             async for part in stream(messages, images=images, tools=(), max_tokens=800, **options):
-                result.feed(part)
-                if len(result) > 4_000:
-                    break
+                added = result.feed(part)
+                if result.diverged or len(result) > 4_000:
+                    raise ValueError("incomplete answer")
+                if preview and shown < 192 and added and not result.missing and self.clock.now() >= next_preview:
+                    if self.stopping or limit.expired() or asyncio.current_task().cancelling():
+                        raise asyncio.CancelledError
+                    next_preview = self.clock.now() + 0.1
+                    visible = visible_reply(result.text)
+                    if (
+                        len(visible) > max(5, shown)
+                        and "<" not in visible
+                        and self.live is None
+                        and self._opening is None
+                    ):
+                        shown = min(192, len(visible))
+                        await self.emit("answer.preview", request_id=preview_id, text=visible[:shown])
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
-            if result.missing or result.diverged or not (answer := visible_reply(result.text[:4_000])):
+            if result.missing or not (answer := visible_reply(result.text)):
                 raise ValueError("incomplete answer")
             return answer
 
@@ -1518,6 +1537,7 @@ class Session:
         point=None,
         routine_only=False,
         spoken_id=None,
+        preview_id=None,
     ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1622,7 +1642,7 @@ class Session:
         if question or pointed:
             self.break_continuity()
             t = self._begin_task(text, user, key)
-            return t, self.read_answer(text, task=t, pointed=pointed)
+            return t, self.read_answer(text, task=t, pointed=pointed, preview_id=spoken_id or preview_id)
         try:
             b = self.brain(
                 provider,

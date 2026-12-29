@@ -24,6 +24,61 @@ import Testing
         s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": .bool(on)]))
     }
 
+    @Test func previewsOnlyReplaceTheCurrentBubbleAndNeverFireTheFinalCallbacks() throws {
+        var cfg = SessionConfig()
+        cfg.ownerToken = "local"
+        cfg.captureEnabled = false
+        cfg.inputTap = false
+        cfg.capture.includeOwnWindows = false
+        let s = verifiedSession(config: cfg, overlay: OverlayController())
+        let m = try #require(s.overlay?.model)
+        var sent = "", spoken = [String](), selections = [String]()
+        s.events.say = { spoken.append($0) }
+        s.events.selectionAnswer = { selections.append($0) }
+        s.connection.sentTap = { sent = $0.id }
+        let preview = EventType.answerPreview
+        #expect(s.capabilities.contains(preview))
+        func display(_ id: String, _ text: String = "一段简短说明👩🏽‍") {
+            let data: JSONValue = ["request_id": .string(id), "text": .string(text)]
+            s.handle(Envelope(type: preview, ts: 0, data: data))
+        }
+        for finish in ["stop", "error", "replace", "done", "rest", "takeover"] {
+            s.sendText("What do owls eat?")
+            let id = sent
+            label(s, "Thinking")
+            display("wrong")
+            display(id, String(repeating: "a", count: 193))
+            #expect(m.bubble == nil)
+            display(id)
+            #expect(m.bubble?.shown(at: BuddyModel.now) == "一段简短说明…")
+            display(id, "第一句。" + String(repeating: "潮汐。", count: 60))
+            #expect(m.bubble?.shown(at: BuddyModel.now).hasPrefix("第一句。") == true)
+            #expect(selections.isEmpty && spoken.isEmpty)
+            switch finish {
+            case "stop": s.stopSpeaking()
+            case "takeover": s.halt(nack: .userInput)
+            case "error": s.handle(Envelope(type: EventType.error, ts: 0, data: ["code": "task", "message": "Stopped"]))
+            case "replace": s.sendText("What do foxes eat?")
+            case "rest": label(s, "Listening")
+            default:
+                s.handle(Envelope(type: EventType.say, ts: 0, data: ["text": "A complete answer"]))
+                display(id)
+                #expect(m.bubble?.shown(at: BuddyModel.now) == "A complete answer")
+                #expect(spoken == ["A complete answer"] && selections.isEmpty)
+                spoken.removeAll()
+                m.bubble = nil
+            }
+            display(id)
+            #expect(m.bubble == nil)
+        }
+        cfg.capture.includeOwnWindows = true
+        #expect(!verifiedSession(config: cfg, overlay: OverlayController()).capabilities.contains(preview))
+        cfg.capture.includeOwnWindows = false
+        #expect(!verifiedSession(config: cfg).capabilities.contains(preview))
+        cfg.ownerToken = nil
+        #expect(!verifiedSession(config: cfg, overlay: OverlayController()).capabilities.contains(preview))
+    }
+
     @Test func restingLabelWithTheMicrophoneClosedShowsIdleNotListening() throws {
         let s = session()
         let model = try #require(s.overlay?.model)

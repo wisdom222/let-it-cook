@@ -28,7 +28,7 @@ import Testing
         ConfirmReply.self, DrawEvent.self, InputTextAppend.self, ClientState.self, FrameMeta.self,
         LiveStart.self, AXElementInfo.self, AXResult.self, AXElements.self, MemoryLookup.self, MemoryReview.self,
         SessionCreated.self, LabelUpdated.self, CommandsEvent.self, WireCommand.self, SafetyEvent.self,
-        ConfirmRequest.self, InkDraw.self, SayEvent.self, TaskUpdated.self, ClockReport.self, ErrorEvent.self,
+        ConfirmRequest.self, InkDraw.self, SayEvent.self, AnswerPreview.self, TaskUpdated.self, ClockReport.self, ErrorEvent.self,
         LiveState.self, LiveTranscript.self, LiveActivity.self, AXQuery.self, SpeechLocal.self, PointCheck.self, PointResult.self,
     ]
     static let decoders = Dictionary(uniqueKeysWithValues: types.map { (String(describing: $0), $0) })

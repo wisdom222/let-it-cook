@@ -235,6 +235,14 @@ public final class ClientSession {
         return capturer?.failure.map { $0 == .temporary } ?? true
     }
     var pendingLookup: (id: String, until: ContinuousClock.Instant)?
+    private var canPreviewAnswers: Bool {
+        overlay != nil && config.ownerToken?.isEmpty == false && !config.capture.includeOwnWindows
+    }
+    private var answerRequestID: String? {
+        didSet {
+            if overlay?.model.bubble?.style == .preview { overlay?.model.bubble = nil }
+        }
+    }
     /// The owner proof the brain must send back (nil: no owner token, any brain).
     var expectedBrainProof: String?
 
@@ -396,6 +404,7 @@ public final class ClientSession {
             if !config.capture.includeOwnWindows { c.append("routines.query") }
         }
         if overlay != nil {
+            if canPreviewAnswers { c.append(EventType.answerPreview) }
             if config.isPrivate, config.ownerToken != nil, !config.capture.includeOwnWindows { c.append("search.edit") }
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -771,6 +780,7 @@ public final class ClientSession {
                 if self?.retryAudio?.id == id { self?.discardAudioRetry() }
             }
         }
+        if lookup || type == EventType.selectionAsk, canPreviewAnswers { answerRequestID = id }
         if lookup, config.ownerToken != nil, events.memoryLookup != nil || events.memoryReview != nil {
             pendingLookup = (id, .now + .seconds(30))
         } else if type == EventType.memorySet || type == EventType.liveStart || type == EventType.inputTextAppend {
@@ -930,6 +940,7 @@ public final class ClientSession {
     }
 
     private func clearPendingInput() {
+        answerRequestID = nil
         passwordReview = nil
         cancelFirstText()
         pin = nil
@@ -1462,6 +1473,7 @@ public final class ClientSession {
         case let l as LabelUpdated:
             // The first response can take seconds. A confirmation
             // is waiting for the user to click or type.
+            if planning, l.label == "Paused" || l.label == "Listening" { answerRequestID = nil }
             planning = l.label == "Thinking" || l.label == "Working"
             if l.label == "Paused" { cancelFirstText() }
             if l.label == "Paused" || l.label == "Listening" {
@@ -1505,8 +1517,13 @@ public final class ClientSession {
                 pendingLookup = nil
                 events.memoryLookup?(lookup.slot)
             }
+        case let p as AnswerPreview:
+            guard planning, !stopped, !takeoverPending, live == nil, liveRequest == nil, !microphoneOpen(),
+                  p.request_id == answerRequestID, (1...192).contains(p.text.unicodeScalars.count) else { return }
+            overlay?.model.previewAnswer(p.text)
         case let s as SayEvent where env.type == EventType.selectionAnswer:
             guard !stopped, config.ownerToken?.isEmpty == false, sessionID != nil, live == nil, liveRequest == nil else { return }
+            answerRequestID = nil
             overlay?.model.say(s.text)
             events.selectionAnswer(s.text)
         case let s as SayEvent: say(s.text)
@@ -1538,6 +1555,7 @@ public final class ClientSession {
             events.liveActivity(a)
         case let c as ClockReport: events.clock(c)
         case let e as ErrorEvent:
+            answerRequestID = nil
             if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
             // A plain line that fits; the app puts the whole reason in the answer card.
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
@@ -1630,6 +1648,7 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         guard !stopped else { return }
+        answerRequestID = nil
         captionTick = nil
         if live == nil, let speaker {
             speaker.speak(text)

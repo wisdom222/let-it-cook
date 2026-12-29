@@ -35,7 +35,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable, Sendable { case transcript, say, spoken }
+        public enum Style: Equatable, Sendable { case transcript, say, spoken, preview }
         let style: Style
         let start: Double
         let pages: [String]
@@ -45,6 +45,11 @@ public final class BuddyModel: ObservableObject {
         init(text: String, style: Style, start: Double) {
             self.style = style
             self.start = start
+            if style == .preview {
+                // Keep the opening in view. The next token might extend the last character.
+                pages = [text.dropLast() + "…"]
+                return
+            }
             let s = (style == .say ? text : String(text.suffix(180))) as NSString
             let font = NSFont.systemFont(ofSize: 14, weight: .medium)
             let layout = CTTypesetterCreateWithAttributedString(NSAttributedString(string: s as String, attributes: [.font: font]))
@@ -186,6 +191,7 @@ public final class BuddyModel: ObservableObject {
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    func previewAnswer(_ text: String) { bubble = Bubble(text: text, style: .preview, start: Self.now) }
     public func caption(_ text: String) { bubble = Bubble(text: text, style: .spoken, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
