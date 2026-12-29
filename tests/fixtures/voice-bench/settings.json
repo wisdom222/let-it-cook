@@ -1,0 +1,132 @@
+{
+  "short-en": {
+    "voices": [
+      "Samantha",
+      "Daniel"
+    ],
+    "rates": [
+      155,
+      215
+    ],
+    "requests": {
+      "Open Accessibility settings": "Accessibility Settings",
+      "Open Appearance settings": "Appearance Settings",
+      "Open Bluetooth settings": "Bluetooth Settings",
+      "Open Displays settings": "Displays Settings",
+      "Open Keyboard settings": "Keyboard Settings",
+      "Open Mouse settings": "Mouse Settings",
+      "Open Notifications settings": "Notifications Settings",
+      "Open Privacy and Security settings": "Privacy & Security Settings",
+      "Open Sound settings": "Sound Settings",
+      "Open Trackpad settings": "Trackpad Settings",
+      "Open Wallpaper settings": "Wallpaper Settings",
+      "Open Wi-Fi settings": "Wi-Fi Settings",
+      "Please open the Accessibility settings": "Accessibility Settings",
+      "Please open the Appearance settings": "Appearance Settings",
+      "Please open the Bluetooth settings": "Bluetooth Settings",
+      "Please open the Display settings": "Displays Settings",
+      "Please open the Keyboard settings": "Keyboard Settings",
+      "Please open the Mouse settings": "Mouse Settings",
+      "Please open the Notifications settings": "Notifications Settings",
+      "Please open the Privacy settings": "Privacy & Security Settings",
+      "Please open the Sound settings": "Sound Settings",
+      "Please open the Trackpad settings": "Trackpad Settings",
+      "Please open the Wallpaper settings": "Wallpaper Settings",
+      "Please open the Wi Fi settings": "Wi-Fi Settings"
+    },
+    "distractors": [
+      "Don't open Bluetooth settings",
+      "Don't open sound settings",
+      "Never open keyboard settings",
+      "Open Bluetooth settings and connect the headphones",
+      "Open Wi-Fi settings and turn it off",
+      "Open sound settings then mute",
+      "Open password settings",
+      "Open Safari settings",
+      "Open display settings or sound settings",
+      "Turn on Bluetooth",
+      "Turn off Wi-Fi",
+      "Show my Wi-Fi password",
+      "Can I open notification settings",
+      "Bluetooth settings",
+      "Don't open privacy settings",
+      "Open Bluetooth settings, actually no"
+    ]
+  },
+  "extra-en": {
+    "voices": [
+      "Karen",
+      "Moira"
+    ],
+    "rates": [
+      173,
+      229
+    ],
+    "like": "short-en"
+  },
+  "short-zh": {
+    "voices": [
+      "Tingting",
+      "Meijia"
+    ],
+    "rates": [
+      155,
+      215
+    ],
+    "requests": {
+      "打开辅助功能设置": "Accessibility Settings",
+      "打开外观设置": "Appearance Settings",
+      "打开蓝牙设置": "Bluetooth Settings",
+      "打开显示器设置": "Displays Settings",
+      "打开键盘设置": "Keyboard Settings",
+      "打开鼠标设置": "Mouse Settings",
+      "打开通知设置": "Notifications Settings",
+      "打开隐私与安全性设置": "Privacy & Security Settings",
+      "打开声音设置": "Sound Settings",
+      "打开触控板设置": "Trackpad Settings",
+      "打开墙纸设置": "Wallpaper Settings",
+      "打开无线局域网设置": "Wi-Fi Settings",
+      "請幫我打開輔助使用設定": "Accessibility Settings",
+      "請幫我打開外觀設定": "Appearance Settings",
+      "請幫我打開藍牙設定": "Bluetooth Settings",
+      "請幫我打開顯示器設定": "Displays Settings",
+      "請幫我打開鍵盤設定": "Keyboard Settings",
+      "請幫我打開滑鼠設定": "Mouse Settings",
+      "請幫我打開通知設定": "Notifications Settings",
+      "請幫我打開隱私權與安全性設定": "Privacy & Security Settings",
+      "請幫我打開聲音設定": "Sound Settings",
+      "請幫我打開觸控式軌跡板設定": "Trackpad Settings",
+      "請幫我打開背景圖片設定": "Wallpaper Settings",
+      "請幫我打開Wi-Fi設定": "Wi-Fi Settings"
+    },
+    "distractors": [
+      "不要打开蓝牙设置",
+      "不要打开声音设置",
+      "先别打开键盘设置",
+      "打开蓝牙设置并连接耳机",
+      "打开无线局域网设置然后关闭",
+      "打开声音设置再静音",
+      "打开密码设置",
+      "打开浏览器设置",
+      "打开显示器设置还是声音设置",
+      "打开蓝牙",
+      "关闭无线局域网",
+      "查看无线局域网密码",
+      "怎么打开通知设置",
+      "蓝牙设置",
+      "不要打开隐私设置",
+      "打开蓝牙设置，不对"
+    ]
+  },
+  "extra-zh": {
+    "voices": [
+      "Flo:zh_CN",
+      "Sandy:zh_TW"
+    ],
+    "rates": [
+      173,
+      229
+    ],
+    "like": "short-zh"
+  }
+}

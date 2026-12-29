@@ -73,6 +73,19 @@ The same 672 clips went through a local session and the Swift parser and executo
 
 Traditional names sometimes transcribe in simplified script, such as “系統設定” becoming “系统设定”. Exact aliases helped. The extra Mandarin voices (Flo and Eddy) frequently produced unrelated words. Even the length of silent audio mattered. Full recordings produced six matches in that group, compared with five using early transcription. These synthetic samples helped develop the grammar and do not predict real speaker accuracy.
 
+### Opening a System Settings page
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --settings --auto` with the [eight listed voices](../tests/fixtures/voice-bench/settings.json). Repeat without `--auto` for language hints. The 640 synthetic clips use the same packet sizes as the app switch test. The first three columns of results compare parsers on identical automatic transcripts. Only direct requests for the correct page count.
+
+| Voices | [Freefall 0.5.0](https://github.com/walidboulanouar/freefall/tree/548a00995765f6f5c8c3d8b6a3b9ddf98026ba88) | [adfbbad](https://github.com/wisdom222/let-it-cook/commit/adfbbad) | Revised | Revised with hint |
+|---|---:|---:|---:|---:|
+| Samantha, Daniel | 87/96 | 87/96 | 95/96 | 95/96 |
+| Karen, Moira | 87/96 | 87/96 | 94/96 | 95/96 |
+| Tingting, Meijia | 0/96 | 80/96 | 94/96 | 94/96 |
+| Flo, Sandy (Mandarin) | 0/96 | 14/96 | 14/96 | 16/96 |
+
+Exact names such as “notification” and “隐私权与安全性” helped. Flo and Sandy often produced unrelated transcripts even with a language hint. The revised parser proposed no wrong actions on the 384 requests or direct actions on the 256 distractors in either run. A generic app proposal in Freefall does not count as a page match. This development set tested neither planner recovery nor actual window navigation.
+
 ### Speaking one digit
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --digits --auto` for the [640 Mac speech clips](../tests/fixtures/voice-bench/digits.json). Both sets informed development. The test scores key proposals after 40 ms audio packets, before review. A different action such as scrolling counts separately from a key press.

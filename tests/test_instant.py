@@ -113,6 +113,12 @@ def test_settings_need_one_named_page_and_mac_support():
     for text in ("請打開 藍牙 設定。", "Open Bluetooth settings, please!", "打开 Bluetooth 设置"):
         assert instant.match(text, settings=True).text == "Bluetooth Settings"
     for text in (
+        "不要打开隐私权与安全性设定",
+        "Don't open Wi-Fi settings",
+        "Open Privacy & Security settings, actually don't",
+    ):
+        assert instant.needs_restatement(text)
+    for text in (
         "打开蓝牙",
         "关闭蓝牙",
         "打开蓝牙设置并连接设备",

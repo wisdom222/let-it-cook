@@ -566,7 +566,7 @@ def _action_phrase(s: str) -> bool:
         or re.fullmatch(r"type \w+", s, re.I)
         or (re.fullmatch(r"open(?:\s+\w+){1,4}", s, re.I) and not _TASKY.search(s))
         or re.fullmatch(r"open \w+ (?:and|in) \w+", s, re.I)
-        or match(s, activate=True, find_menu=True, save_menu=True)
+        or match(s, activate=True, find_menu=True, save_menu=True, settings=True)
     )
 
 
