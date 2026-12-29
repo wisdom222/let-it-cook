@@ -80,6 +80,18 @@ def test_schema_is_valid_and_examples_validate():
     assert checked >= 30
 
 
+def test_json_edit_uses_only_a_bounded_request_and_a_reviewed_mac_target():
+    validator = Draft202012Validator({"$defs": DEFS, "$ref": "#/$defs/WireCommand"})
+    cmd = dict(cmd_id="e1", line='type "false"', mode="background", front_revision=8, frame_seq=31)
+    edit = dict(file="设置.json", key="enabled", value="false")
+    good = dict(cmd, json_edit=edit)
+    assert validator.is_valid(good)
+    for field in ("mode", "front_revision", "frame_seq"):
+        assert not validator.is_valid({k: v for k, v in good.items() if k != field})
+    for change in (dict(value=True), dict(value="01"), dict(key=""), dict(file="../x.json"), dict(text="secret")):
+        assert not validator.is_valid(dict(cmd, json_edit=edit | change))
+
+
 def test_envelope_enum_and_dispatch_cover_every_event_once():
     c2b, b2c = events(C2B), events(B2C)
     assert not set(c2b) & set(b2c)

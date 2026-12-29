@@ -238,6 +238,7 @@ class WireSink(Executor):
     live_aim = None
     launch_scope = None
     final_save = None  # original document for an explicit edit-and-save task
+    json_edit = None  # only user-specified fields, never text from the document
     edit_sent = False
     checklist = None
 
@@ -407,6 +408,10 @@ class WireSink(Executor):
                 return self._target_changed(cmd)
             if self.shortcut_verified:
                 return ExecResult(cmd, error="action_unverified")  # do not repeat the edit or save
+            if self.json_edit:
+                if "front_revision" not in item:
+                    return self._target_changed(cmd)
+                item["json_edit"] = self.json_edit
             keys = tuple(_unside(k) for k in cmd.args.get("keys", ()))
             if "cmd" in keys and "s" in keys:
                 if len(keys) != 2 or not self.edit_sent:
@@ -436,6 +441,7 @@ class WireSink(Executor):
             self.shortcut_verified = (
                 (not menu or s.state.get(menu) is True)
                 and observed.get(effect[0]) == effect[1]
+                and (not self.json_edit or observed.get("json") == "matched")
                 and observed.get("via") == ("ax-press" if menu else keys_via)
             )
         if cmd.verb in MUTATING:

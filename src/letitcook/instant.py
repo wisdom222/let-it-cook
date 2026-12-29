@@ -287,6 +287,28 @@ _EDIT_SAVE = re.compile(
 )
 
 
+# Match only a named, top-level setting in the current editor. Preserve case in both names.
+_JSON_FILE = r"(?P<file>[\w-][\w.-]{0,95}\.json)"
+_JSON_KEY = r"""(?P<q>["'`]?)(?P<key>[\w.-]{1,96})(?P=q)"""
+_JSON_VALUE = r"(?P<value>true|false|0|-?[1-9][0-9]{0,17})"
+_JSON_EDIT = (
+    re.compile(rf"(?:set|change) {_JSON_KEY} to {_JSON_VALUE} in {_JSON_FILE} and save(?: it)?", re.I),
+    re.compile(
+        rf"(?:把|将|將) *{_JSON_FILE} *(?:中|里|裡)的 *{_JSON_KEY} *(?:改|[设設])[为為] *{_JSON_VALUE} *[并並](?:保存|儲存)",
+        re.I,
+    ),
+)
+
+
+def json_edit(text: str) -> dict[str, str] | None:
+    if ".json" in text.lower():
+        request = _request(text).rstrip(".!。！")
+        for pattern in _JSON_EDIT:
+            if match := pattern.fullmatch(request):
+                return {"file": match["file"], "key": match["key"], "value": match["value"].lower()}
+    return None
+
+
 def ends_with_save(text: str) -> bool:
     """Only veto a premature finish. The planner must still request the save."""
     return bool(_EDIT_SAVE.fullmatch(_request(text).rstrip(".!。！").lower()))

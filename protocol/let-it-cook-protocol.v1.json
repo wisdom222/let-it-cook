@@ -341,7 +341,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window. With save_menu, save=clean and via=ax-press mean the same named document cleared its modified mark. A successful launch of a known app requires via=workspace and open=app on this command. A simulated launch uses via=dry-run."}
+        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window. With save_menu, save=clean and via=ax-press mean the same named document cleared its modified mark. For a requested JSON edit, json=matched also requires the specified property before and after Save. A successful launch of a known app requires via=workspace and open=app on this command. A simulated launch uses via=dry-run."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0003", "ok": true, "at": 3.0, "observed": {"via": "workspace", "open": "app"}}]
     },
@@ -536,6 +536,15 @@
         "password_field": {"type": "boolean", "description": "Require the same secure field and a matching local approval. This flag cannot grant approval."},
         "edit_only": {"type": "boolean", "description": "Before posting Delete or Forward Delete, require keyboard focus in a non-secure Mac text field."},
         "save_menu": {"type": "boolean", "description": "For press cmd+s, require a modified named document and the enabled Save menu command. Never synthesize the chord."},
+        "json_edit": {
+          "description": "With save.json, match the requested basename before editing. Save requires a local check of the top-level property before and after. Return only observed.json = matched.",
+          "type": "object", "required": ["file", "key", "value"], "additionalProperties": false,
+          "properties": {
+            "file": {"type": "string", "maxLength": 101, "pattern": "^[^./\\\\][^/\\\\]*\\.[jJ][sS][oO][nN]$"},
+            "key": {"type": "string", "minLength": 1, "maxLength": 96},
+            "value": {"type": "string", "pattern": "^(?:true|false|0|-?[1-9][0-9]{0,17})$"}
+          }
+        },
         "find_menu": {"type": "boolean", "description": "For press cmd+f, require the reported window and its enabled Find menu item. Use AXPress once and never synthesize the chord."},
         "tab_action": {"enum": ["next", "previous", "new"], "description": "For a direct tab request, check the native selection in the same window. Return observed.tab only when the transition matches."},
         "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
@@ -564,6 +573,8 @@
           {"required": ["save_menu"], "properties": {"save_menu": {"const": true}, "find_menu": {"const": false}, "line": {"const": "press cmd+s"}}}
         ]},
       "dependentSchemas": {
+        "json_edit": {"required": ["front_revision", "frame_seq", "mode"],
+          "properties": {"mode": {"enum": ["background", "drive"]}, "find_menu": {"const": false}, "browser_only": {"const": false}}},
         "tab_action": {"oneOf": [
           {"properties": {"tab_action": {"const": "next"}, "line": {"const": "press control+tab"}, "browser_only": {"const": false}}},
           {"properties": {"tab_action": {"const": "previous"}, "line": {"const": "press control+shift+tab"}, "browser_only": {"const": false}}},
@@ -575,6 +586,8 @@
         {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true},
         {"cmd_id": "0005", "line": "press cmd+f", "frame_seq": 19, "mode": "background", "front_revision": 3, "find_menu": true},
         {"cmd_id": "0008", "line": "press cmd+s", "frame_seq": 20, "mode": "drive", "front_revision": 4, "save_menu": true},
+        {"cmd_id": "0009", "line": "press cmd+s", "frame_seq": 21, "mode": "drive", "front_revision": 4, "save_menu": true,
+         "json_edit": {"file": "settings.json", "key": "debug", "value": "false"}},
         {"cmd_id": "0006", "line": "press control+tab", "frame_seq": 20, "mode": "drive", "front_revision": 4, "tab_action": "next"},
         {"cmd_id": "0007", "line": "press cmd+t", "mode": "background", "browser_only": true, "tab_action": "new"}
       ]

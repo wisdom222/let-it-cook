@@ -675,6 +675,11 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var find_menu: Bool?
     /// Use only the reported document and its enabled Save item.
     public var save_menu: Bool?
+    /// A named property from the user's request. Only a match result travels back.
+    public struct JSONEdit: Codable, Equatable, Sendable {
+        public let file, key, value: String
+    }
+    public var json_edit: JSONEdit?
     /// Only semantic tab requests ask for a selection check.
     public var tab_action: String?
     /// The push-to-talk event whose window the Mac must still see at this point.

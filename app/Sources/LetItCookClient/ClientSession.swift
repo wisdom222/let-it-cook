@@ -393,7 +393,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = LetItCook.capabilities
         c.append("point.window")
-        if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final"] }
+        if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final", "save.json"] }
         if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
            config.captureMode == .screen, config.targetApp == nil {
             c.append("open.active")
@@ -1894,15 +1894,22 @@ public final class ClientSession {
             return finish(cmd, .staleTarget)
         }
         var menu: (DocumentMenu, DocumentWindow)?
-        if cmd.find_menu == true || cmd.save_menu == true {
-            let save = cmd.save_menu == true
-            let action: DocumentMenu = save ? .save : .find
-            guard share, offersMenus, cmd.browser_only != true, cmd.find_menu != cmd.save_menu,
-                  command == action.command,
-                  (save ? lastState?.save_menu : lastState?.find_menu) == true,
-                  let frontDocument, cmd.front_revision != nil, cmd.frame_seq != nil, mapping != nil,
-                  cmd.mode == config.mode.rawValue else { return finish(cmd, .staleTarget) }
-            menu = (action, frontDocument)
+        let find = cmd.find_menu == true, save = cmd.save_menu == true
+        if find || save || cmd.json_edit != nil {
+            guard share, offersMenus, cmd.browser_only != true, let frontDocument,
+                  cmd.front_revision != nil, cmd.frame_seq != nil, mapping != nil, cmd.mode == config.mode.rawValue,
+                  (find ? lastState?.find_menu : lastState?.save_menu) == true else { return finish(cmd, .staleTarget) }
+            if let json = cmd.json_edit {
+                guard !find, json.matches(file: frontDocument.file) else { return finish(cmd, .staleTarget) }
+                if !save, case .press(let keys) = command, keys.contains("s"), keys.contains("cmd") || keys.contains("rightcmd") {
+                    return finish(cmd, .staleTarget)
+                }
+            }
+            if find || save {
+                let action: DocumentMenu = save ? .save : .find
+                guard find != save, command == action.command else { return finish(cmd, .staleTarget) }
+                menu = (action, frontDocument)
+            }
         }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type = command {
@@ -1978,6 +1985,7 @@ public final class ClientSession {
             ?? command.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)
         let save = menu?.0 == .save
+        let editing = cmd.json_edit != nil && !save ? frontDocument : nil
         let checking = tab != nil || menu != nil || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
         let revision = viewRevision, hidden = controlsHidden
         let keys = ["type", "press", "hold"].contains(command.verb)
@@ -2043,7 +2051,7 @@ public final class ClientSession {
                 backend.beforeShortcut = { pid in
                     do {
                         if save {
-                            proof = menu?.1.saveCheck()
+                            proof = menu?.1.saveCheck(json: cmd.json_edit)
                             return proof != nil
                         }
                         proof = try self.readShortcut(pid, menu?.1.window, tab) { backend.interrupted }
@@ -2062,7 +2070,7 @@ public final class ClientSession {
             let out: ExecOutcome
             if let password, self.clock.now() > password.until {
                 out = .refused("input_focus_changed")
-            } else if backend.interrupted || (pointID != nil && !backend.held.isEmpty) {
+            } else if backend.interrupted || (pointID != nil && !backend.held.isEmpty) || editing?.current(in: recipient?.pid) == false {
                 out = .staleTarget
             } else if let entry {
                 out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
@@ -2094,7 +2102,10 @@ public final class ClientSession {
                                 result = out
                                 result.observed["destination"] = "matched"
                             } else if let tab { result.observed["tab"] = tab.rawValue }
-                            else if save { result.observed["save"] = "clean" }
+                            else if save {
+                                result.observed["save"] = "clean"
+                                if cmd.json_edit != nil { result.observed["json"] = "matched" }
+                            }
                             else { result.observed["find"] = "focused" }
                         }
                         self.finish(cmd, result)

@@ -24,13 +24,30 @@ struct DocumentWindow: Equatable {
         return AXNode.flag(fields[kAXEditedAttribute])
     }
 
+    /// Recheck the live window even if the next focus notification is still queued.
+    func focusedEditor(_ root: AXNode, until: DispatchTime) -> AXNode? {
+        guard let file, !IsSecureEventInputEnabled(), let (active, focus) = root.focusedControl, active == window,
+              FindBar.contains(focus, in: window, requireFind: false, stopped: { .now() >= until }),
+              window.attr(kAXDocumentAttribute) as? String == file, .now() < until else { return nil }
+        return focus
+    }
+
+    func current(in pid: pid_t?) -> Bool {
+        guard let pid, pid == window.pid else { return false }
+        let root = AXNode.application(pid: pid)
+        return root.limitShortcutWait() && window.limitShortcutWait()
+            && focusedEditor(root, until: .now() + .milliseconds(100)) != nil
+    }
+
     /// AXEdited belongs to the window's accessibility close button, not the window.
-    func saveCheck() -> ShortcutCheck? {
+    func saveCheck(json: WireCommand.JSONEdit? = nil) -> ShortcutCheck? {
         let pid = window.pid
-        guard let file, let app = ProcessIdentity.of(pid), let owner = NSRunningApplication(processIdentifier: pid) else { return nil }
+        guard let file, json?.matches(file: file) != false, let app = ProcessIdentity.of(pid),
+              let owner = NSRunningApplication(processIdentifier: pid) else { return nil }
         let root = AXNode.application(pid: pid)
         let keys = AXNode.roleKeys + FindBar.visibility + FindBar.windowKeys + [kAXDocumentAttribute, kAXCloseButtonAttribute]
         guard root.limitShortcutWait(), window.limitShortcutWait() else { return nil }
+        var editor: AXNode?
         return Self.saveCheck(app: app) {
             let until = DispatchTime.now() + .milliseconds(100)
             guard owner.isActive, !owner.isHidden, !IsSecureEventInputEnabled(),
@@ -38,9 +55,13 @@ struct DocumentWindow: Equatable {
                   fields[kAXDocumentAttribute] as? String == file,
                   let close = try? window.link(fields[kAXCloseButtonAttribute]), close.limitShortcutWait(),
                   let button = close.read(Self.buttonKeys), (try? close.link(button[kAXWindowAttribute])) == window,
-                  let dirty = Self.edited(button), let (active, focus) = root.focusedControl, active == window,
-                  FindBar.contains(focus, in: window, requireFind: false, stopped: { .now() >= until }),
-                  window.attr(kAXDocumentAttribute) as? String == file, .now() < until else { return nil }
+                  let dirty = Self.edited(button), let focus = focusedEditor(root, until: until) else { return nil }
+            if let json {
+                guard editor == nil || editor == focus, focus.isSettable(kAXValueAttribute), json.matches(focus.read),
+                      .now() < until, window.attr(kAXDocumentAttribute) as? String == file,
+                      root.matchesFocus(focus) == true, !IsSecureEventInputEnabled(), .now() < until else { return nil }
+                editor = focus
+            }
             return (close, dirty)
         }
     }
@@ -57,7 +78,61 @@ struct DocumentWindow: Equatable {
     }
 }
 
-/// Resolve a native document command without reading document text or typing a shortcut.
+extension WireCommand.JSONEdit {
+    func matches(file address: String?) -> Bool {
+        guard let address, let name = URL(string: address)?.lastPathComponent else { return false }
+        return file.lowercased().hasSuffix(".json") && name.utf8.elementsEqual(file.utf8)
+    }
+
+    /// Read only a small, focused editor after checking its role and length. No disk access.
+    func matches(_ read: ([String]) -> AXNode.Attributes?) -> Bool {
+        let keys = AXNode.roleKeys + FindBar.visibility + [kAXFocusedAttribute, kAXEnabledAttribute, kAXNumberOfCharactersAttribute]
+        func length(_ data: AXNode.Attributes) -> Int? {
+            guard FindBar.permits(data), data[kAXRoleAttribute] as? String == kAXTextAreaRole,
+                  AXNode.flag(data[kAXFocusedAttribute]) == true, AXNode.flag(data[kAXEnabledAttribute], default: true) == true
+            else { return nil }
+            return data[kAXNumberOfCharactersAttribute] as? Int
+        }
+        guard let first = read(keys), let size = length(first), (2...16384).contains(size),
+              let second = read(keys + [kAXValueAttribute]), length(second) == size,
+              let text = second[kAXValueAttribute] as? NSString, text.length == size else { return false }
+        return matches(text: text as String)
+    }
+
+    func matches(text: String) -> Bool {
+        // Foundation coalesces duplicate keys and accepts trailing commas. Count actual
+        // top-level properties before decoding, ignoring punctuation in strings.
+        var depth = 0, properties = 0, quoted = false, escaped = false, comma = false
+        for c in text.unicodeScalars {
+            if quoted {
+                if escaped { escaped = false }
+                else if c == "\\" { escaped = true }
+                else if c == "\"" { quoted = false }
+                continue
+            }
+            if c.properties.isWhitespace { continue }
+            switch c {
+            case "\"": quoted = true
+            case "{", "[":
+                depth += 1
+                if depth > 64 { return false }
+            case "}", "]":
+                if comma { return false }
+                depth -= 1
+            case ":" where depth == 1: properties += 1
+            default: break
+            }
+            comma = c == ","
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              object.count == properties, let number = object[key] as? NSNumber,
+              object.keys.contains(where: { $0.utf8.elementsEqual(key.utf8) }) else { return false }
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return value == (number.boolValue ? "true" : "false") }
+        return !CFNumberIsFloatType(number) && number.stringValue == value
+    }
+}
+
+/// Resolve a native document command without typing a shortcut.
 enum DocumentMenu: String {
     case find, save
 

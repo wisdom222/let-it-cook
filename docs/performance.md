@@ -387,6 +387,18 @@ An offline comparison using the [session test fixture](../tests/test_input_targe
 
 With the checks, 112 requests ended unverified and 32 stopped. Waiting for a save can require an extra planner call where the earlier service accepted an unfinished task. A successful native save still needs a content check. These counts exclude safety scoring and measure orchestration only. They cannot establish accuracy on actual documents or live model latency.
 
+### Checking a JSON value before and after Save
+
+We ran 256 scenarios twice with a hidden AppKit window, simulated Accessibility responses, a menu handler and a recording input backend. Background and Drive each used four menu languages. The same build used either the ordinary Save checks or the additional named JSON requirement. The handler cleared a window’s edit mark without writing to disk.
+
+| Scenario | Ordinary Save | JSON check |
+|---|---:|---:|
+| Confirmed valid saves out of 32 | 32 | 32 |
+| Save actions sent in 120 cases with an invalid or unreadable target, document or value | 112 | 0 |
+| Clean results in 104 other failures, including a changed value after Save | 8 | 0 |
+
+A clean result alone describes the edit mark. The [session](../tests/test_input_target.py) also needs the property check for supported JSON requests. In 48 separate queue trials, four valid inputs reached the recorder, while all 44 changed targets or invalid shortcuts stopped before input. A separate comparison against Python JSON decoding with duplicate top-level keys rejected agreed on 10,876 synthetic strings, including 3,125 matches. These tests exercise routing and validation with fixtures. They do not measure real editor task success.
+
 ### Checking a tab change
 
 Each service received 2,304 synthetic Background requests for next, previous and new tabs or the corresponding explicit chords. The 16 cases per chord ran 48 times. No model ran. Each service received 9,280,368 JPEG bytes and issued one chord per request. All kept the 288 matching immediate or delayed receipts and 144 explicit key requests. The other receipts included a wrong direction, old command ID, changed recipient, unrelated focus and wrong input route.

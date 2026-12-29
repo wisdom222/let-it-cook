@@ -35,6 +35,10 @@ async def setup(tmp_path, mode="drive", *, bound=False):
     "scenario,attempts,outcome",
     [
         ("steps", 1, "completed"),
+        ("json", 1, "completed"),
+        ("json_clean_only", 1, "unverified"),
+        ("json_wrong", 1, "unverified"),
+        ("json_omitted", 0, "unverified"),
         ("single", 1, "completed"),
         ("save_without_done", 1, "completed"),
         ("single_reject", 1, "unverified"),
@@ -73,7 +77,12 @@ def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypat
         s.owner = True
         s.cfg.provider = "ollama:fixture"
         await state("TextEdit", front_revision=5, keys_front=True, save_menu=True)
+        json_task = scenario.startswith("json")
+        if json_task:
+            s.capabilities.add("save.json")
         edit = "press cmd+a" if scenario == "select" else 'type "Title"'
+        if json_task:
+            edit = 'type "true"'
         save = "press cmd+s"
         chord = {
             "right_cmd": "press rightcmd+s",
@@ -88,7 +97,7 @@ def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypat
             lines = [f"{edit}\n{save}\n", done + "\n"]
         elif scenario == "duplicate":
             lines = [f"{edit}\n{save}\n{edit}\n{save}\n{done}\n"]
-        elif scenario == "omitted":
+        elif scenario in ("omitted", "json_omitted"):
             lines = [f"{edit}\n{done}\n"]
         else:
             lines = [edit + "\n", f"{chord}\n{done}\n"]
@@ -130,6 +139,10 @@ def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypat
                         await state("TextEdit", front_revision=6, keys_front=True, save_menu=True)
                     if line == save:
                         result = {"via": "ax-press", "save": "clean"}
+                        if scenario == "json":
+                            result["json"] = "matched"
+                        if scenario == "json_wrong":
+                            result["json"] = True
                         if scenario == "uncertain":
                             result.pop("save")
                         if scenario == "wrong":
@@ -155,9 +168,17 @@ def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypat
             monkeypatch.setattr(SafetyGate, "assess", review)
             app.approve = False
         try:
-            result = await app.ask(
-                "输入标题，然后保存当前文档" if mode == "drive" else "Type Title and save this document"
-            )
+            task = "输入标题，然后保存当前文档" if mode == "drive" else "Type Title and save this document"
+            if json_task:
+                task = (
+                    "把 设置.json 中的 Debug 改为 true 并保存"
+                    if mode == "drive"
+                    else "Set Debug to true in 设置.json and save"
+                )
+            result = await app.ask(task)
+            expected = {"file": "设置.json", "key": "Debug", "value": "true"} if json_task else None
+            for c in app.commands:
+                assert c.get("json_edit") == (expected if c["line"] in (edit, save) else None), c
             actual = [c for c in app.commands if c["line"] == save]
             assert app.lines.count(edit) == 1, (app.lines, result)
             assert chord == save or chord not in app.lines
@@ -190,6 +211,7 @@ def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypat
     ],
 )
 def test_final_save_is_an_explicit_edit_followed_by_a_document_save(text):
+    """Ordinary saves never request a JSON editor check."""
     from letitcook import instant
 
     assert instant.ends_with_save(text)
@@ -221,6 +243,43 @@ def test_other_requests_do_not_impose_a_document_save(text):
     from letitcook import instant
 
     assert not instant.ends_with_save(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Please change "Debug.mode" to FALSE in Local.json and save it.',
+        "Set `Debug.mode` to false in Local.json and save",
+        "請將 Local.json 中的 Debug.mode 設為 false 並儲存",
+        "请把Local.json里的Debug.mode改为false并保存。",
+    ],
+)
+def test_exact_json_edit_preserves_names(text):
+    from letitcook.instant import json_edit
+
+    assert json_edit(text) == {"file": "Local.json", "key": "Debug.mode", "value": "false"}
+    assert json_edit("Set attempts to -8 in retry.json and save")["value"] == "-8"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't set x to true in a.json and save",
+        "Set x to true in ../a.json and save",
+        'Set x to "true" in a.json and save',
+        "Set x to 01 in a.json and save",
+        "Set x to 1.0 in a.json and save",
+        "Set x to true in a.json and save as b.json",
+        "Set x to true in a.json and save then quit",
+        "Set x to true in a.json and save?",
+        "请把设置.json中的debug改为true但不要保存",
+        "把设置.json中的debug改为true并另存为副本",
+    ],
+)
+def test_json_edit_does_not_infer_a_path_type_or_save(text):
+    from letitcook.instant import json_edit
+
+    assert json_edit(text) is None
 
 
 def planned(app, lines):

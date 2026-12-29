@@ -1586,6 +1586,7 @@ class Session:
             valid = self.owner and self.live is None and _request_id(spoken_id)
             pointed = kind, point if valid else None, spoken_id
         final_save = False
+        json_edit = None
         if direct and key is None and not question and not pointed:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
@@ -1603,7 +1604,9 @@ class Session:
                 and (mode == "drive" or mode == "background" and self.state.get("keys_front") is True)
             )
             save_menu = menu and self.state.get("save_menu") is True
-            final_save = save_menu and instant.ends_with_save(text)
+            if save_menu and "save.json" in self.capabilities:
+                json_edit = instant.json_edit(text)
+            final_save = save_menu and (json_edit is not None or instant.ends_with_save(text))
             intent = instant.match(
                 text,
                 last_scroll=scroll,
@@ -1678,6 +1681,7 @@ class Session:
             raise
         if final_save:
             b.executor.final_save = b.executor.input_scope
+            b.executor.json_edit = json_edit
         t = self._begin_task(routine.request if routine_only else text, user and not routine_only, key)
         if (
             not routine

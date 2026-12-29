@@ -6,6 +6,69 @@ import Testing
 @testable import LetItCookCore
 
 extension FlightDispatchTests {
+    @Test func jsonSaveRequiresOneExactTopLevelValue() {
+        let check = WireCommand.JSONEdit(file: "设置.json", key: "Debug", value: "true")
+        #expect(check.matches(file: "file:///tmp/%E8%AE%BE%E7%BD%AE.json"))
+        #expect(!check.matches(file: "file:///tmp/other.json"))
+        #expect(!check.matches(file: nil))
+        for text in [#"{"Debug":true}"#, #"{"Debug":true, "items":[{"Debug":0}], "str":"}:, \"["}"#,
+                     #" {"\u0044ebug": true} "#] {
+            #expect(check.matches(text: text), "\(text)")
+        }
+        for text in [#"{"debug":true}"#, #"{"Debug":1}"#, #"{"Debug":"true"}"#, #"{"Debug":null}"#,
+                     #"{"Debug":true, "Debug":true}"#, #"{"Debug":true,"\u0044ebug":false}"#,
+                     #"{"other":{"Debug":true}}"#, #"{"Debug":true,}"#, #"{"Debug":true,"x":[0, ]}"#,
+                     #"{"Debug":true} {}"#, #"{"Debug":true"#, #"[{"Debug":true}]"#] {
+            #expect(!check.matches(text: text), "\(text)")
+        }
+        let integer = WireCommand.JSONEdit(file: "settings.json", key: "n", value: "1")
+        #expect(integer.matches(text: #"{"n":1}"#))
+        let accent = WireCommand.JSONEdit(file: "a.json", key: "é", value: "1")
+        #expect(!accent.matches(text: #"{"e\u0301":1}"#))
+        for other in ["1.0", "1e0", "true", #""1""#, "11", "1.000000000000000001"] {
+            #expect(!integer.matches(text: "{\"n\":\(other)}"))
+        }
+    }
+
+    @MainActor @Test func jsonSaveChecksTheEditorBeforeRequestingItsContents() throws {
+        let area = NSTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 200))
+        area.string = #"{"debug":-12,"text":"你好 🍳"}"#
+        let edit = WireCommand.JSONEdit(file: "settings.json", key: "debug", value: "-12")
+        let valid: AXNode.Attributes = [
+            kAXRoleAttribute: try #require(area.accessibilityRole()).rawValue as NSString,
+            kAXFocusedAttribute: kCFBooleanTrue,  // NSTextView may omit AXEnabled.
+            kAXNumberOfCharactersAttribute: NSNumber(value: area.accessibilityNumberOfCharacters()),
+        ]
+        var reads = 0
+        func check(_ first: AXNode.Attributes, _ second: AXNode.Attributes) -> Bool {
+            edit.matches { keys in
+                guard keys.contains(kAXValueAttribute) else { return first }
+                reads += 1
+                var data = second
+                data[kAXValueAttribute] = area.accessibilityValue() as AnyObject?
+                return data
+            }
+        }
+        #expect(check(valid, valid))
+        #expect(reads == 1)
+        let bad: AXNode.Attributes = [
+            kAXRoleAttribute: kAXTextFieldRole as NSString, kAXSubroleAttribute: "AXSecureTextField" as NSString,
+            "AXProtectedContent": kCFBooleanTrue, "AXHidden": kCFBooleanTrue,
+            kAXFocusedAttribute: kCFBooleanFalse, kAXEnabledAttribute: kCFBooleanFalse,
+            kAXNumberOfCharactersAttribute: NSNumber(value: 16385),
+        ]
+        for (key, value) in bad {
+            var changed = valid
+            changed[key] = value
+            reads = 0
+            #expect(!check(changed, valid))
+            #expect(reads == 0)
+            #expect(!check(valid, changed))
+        }
+        area.string += " "
+        #expect(!check(valid, valid))
+    }
+
     @Test func findOnlyInAnOrdinaryDocument() {
         let window: AXNode.Attributes = [
             kAXRoleAttribute: kAXWindowRole as NSString, kAXSubroleAttribute: kAXStandardWindowSubrole as NSString,
@@ -123,7 +186,8 @@ extension FlightDispatchTests {
 
     @MainActor @Test(arguments: [InputMode.background, .drive],
                      ["self", "different", "return", "moved", "lost", "held", "replaced", "mode", "old", "browser",
-                      "other", "revision", "missing", "unverified", "mapping", "target", "both", "file", "fileReturn"])
+                      "other", "revision", "missing", "unverified", "mapping", "target", "both", "file", "fileReturn", "jsonFile",
+                      "jsonEdit", "jsonKeys"])
     func documentMenuCannotFallBackToKeys(mode: InputMode, change: String) async throws {
         for menu in [DocumentMenu.find, .save] {
             try await rejectMenu(menu, mode: mode, change: change)
@@ -149,17 +213,24 @@ extension FlightDispatchTests {
         s.history.record(seq: 1, ts: 0, changedRect: nil)
         s.publishState()
         let original = AXNode.application(pid: getpid())  // never inspect another process
-        let doc = DocumentWindow(window: original, file: "file:///private/one.txt")
+        let name = change.hasPrefix("json") ? "one.json" : "one.txt"
+        let doc = DocumentWindow(window: original, file: "file:///private/\(name)")
         s.noteDocument(doc)
         s.publishState()
         #expect((s.lastState?.save_menu == true) == (change != "unverified" && change != "target"))
-        #expect(try !String(decoding: JSONEncoder().encode(s.lastState), as: UTF8.self).contains("one.txt"))
+        #expect(try !String(decoding: JSONEncoder().encode(s.lastState), as: UTF8.self).contains(name))
         #expect((s.lastState?.find_menu == true) == (change != "unverified" && change != "target"))
         var c = WireCommand(cmdID: "menu", line: menu == .find ? "press cmd+f" : "press cmd+s", frameSeq: 1, mode: mode.rawValue)
         c.find_menu = menu == .find || change == "both"
         c.save_menu = menu == .save || change == "both"
         c.front_revision = s.lastState?.front_revision
         switch change {
+        case "jsonFile": c.json_edit = .init(file: "other.json", key: "debug", value: "true")
+        case "jsonEdit", "jsonKeys":
+            c.json_edit = .init(file: name, key: "debug", value: "true")
+            c.line = change == "jsonEdit" ? "type \"false\"" : "press rightcmd+s"
+            c.find_menu = nil
+            c.save_menu = nil
         case "mode": c.mode = "dry-run"
         case "old": c.frame_seq = 0
         case "missing": c.frame_seq = nil
@@ -177,6 +248,7 @@ extension FlightDispatchTests {
         s.queue = [c]
         s.pump()
         switch change {
+        case "jsonEdit": s.noteDocument(.init(window: original, file: "file:///private/other.json"))
         case "different", "return":
             s.noteDocument(.init(window: .application(pid: .max), file: doc.file))
             if change == "return" { s.noteDocument(doc) }
