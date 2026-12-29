@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, AsyncIterator
 
@@ -15,8 +16,10 @@ from . import detach
 from .base import ProviderError, StreamTiming, require_key
 
 USER_AGENT = "letitcook/0.1"
+MAX_EVENT_BYTES = 16 << 20  # one SSE object, independent of the total number of tokens
 
 _clients: dict[tuple[asyncio.AbstractEventLoop, str], httpx.AsyncClient] = {}
+_tails: set[asyncio.Task] = set()
 
 
 class SSEProvider:
@@ -84,6 +87,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         local = _is_loopback(httpx.URL(base_url).host)
         c = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=10, read=300 if local else 60, write=30, pool=10),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=4, keepalive_expiry=120),
             # Keep sockets warm without carrying server cookies across Mac tasks.
             cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
             headers={"user-agent": USER_AGENT},
@@ -95,7 +99,15 @@ def client(base_url: str = "") -> httpx.AsyncClient:
 
 async def aclose_all() -> None:
     """Leave other loops' transports alone, even when the origin is identical."""
-    await asyncio.gather(*(c.aclose() for c in detach(_clients)), return_exceptions=True)
+    clients = detach(_clients)
+    loop = asyncio.get_running_loop()
+    tails = [t for t in _tails.copy() if t.get_loop() is loop]
+    if tails:
+        await asyncio.sleep(0)  # let a just-scheduled cleanup enter its context
+        for task in tails:
+            task.cancel()
+        await asyncio.gather(*tails, return_exceptions=True)
+    await asyncio.gather(*(c.aclose() for c in clients), return_exceptions=True)
 
 
 def _safe_error_text(body: bytes, limit: int = 400, *, extra=()) -> str:
@@ -160,15 +172,48 @@ def first_choice(items, vendor: str) -> dict | None:
     return first if indexed or not items else items[0]
 
 
-async def _finish_stream(lines):
-    """Reach HTTP EOF for reuse. Never wait on an open-ended stream."""
-    try:
-        async with asyncio.timeout(0.02):
-            for _ in range(4):
-                if await anext(lines, None) is None:
-                    break
-    except (TimeoutError, httpx.HTTPError):
-        pass  # the terminal event was already received
+async def _finish_stream(stack, chunks):
+    """Only after a terminal event, release the socket without delaying the reply."""
+
+    async def finish():
+        try:
+            async with cleanup, asyncio.timeout(0.25):
+                for _ in range(4):
+                    if await anext(chunks, None) is None:
+                        break
+        except (TimeoutError, httpx.HTTPError):
+            pass
+
+    cleanup = stack.pop_all()
+    task = asyncio.create_task(finish())
+    _tails.add(task)
+    task.add_done_callback(_tails.discard)
+    await asyncio.wait((task,), timeout=0)  # reuse an already buffered EOF without waiting for network I/O
+
+
+async def _sse_lines(chunks):
+    """SSE uses CR, LF or CRLF. Other Unicode line breaks belong to the JSON text."""
+    buf = bytearray()
+    cr, first = False, True
+    async for chunk in chunks:
+        if cr:
+            chunk = chunk.removeprefix(b"\n")
+        cr = chunk.endswith(b"\r")
+        parts = chunk.splitlines()
+        tail = parts.pop() if chunk and chunk[-1] not in (10, 13) else b""
+        if buf and parts:
+            buf.extend(parts[0])
+            parts[0], buf = buf, bytearray()
+        for line in parts:
+            if len(line) > MAX_EVENT_BYTES:
+                raise ProviderError("Stream event too large")
+            yield line.removeprefix(b"\xef\xbb\xbf") if first else line
+            first = False
+        buf.extend(tail)
+        if len(buf) > MAX_EVENT_BYTES:
+            raise ProviderError("Stream event too large")
+    if buf:
+        yield buf.removeprefix(b"\xef\xbb\xbf") if first else buf
 
 
 async def sse_json(
@@ -182,7 +227,8 @@ async def sse_json(
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
+    async with AsyncExitStack() as stack:
+        resp = await stack.enter_async_context(c.stream("POST", url, headers=headers, json=payload))
         if timing:
             timing.mark_headers()
         if not resp.is_success:
@@ -191,35 +237,41 @@ async def sse_json(
             except httpx.HTTPError:
                 pass  # a dropped error body must never turn a 401 into a retry
             raise _http_error(resp, headers, payload)
-        pending: list[str] = []
-        lines = resp.aiter_lines()
+        pending = bytearray()
+        chunks = resp.aiter_bytes()
+        lines = _sse_lines(chunks)
         decode = json.JSONDecoder().decode
         seen = done = False
         while not done:
             line = await anext(lines, None)
             if line:
-                if not line.startswith("data:") or not (raw := line[5:].strip()):
+                if not line.startswith(b"data:") or not (raw := line[5:].strip()):
                     continue
-                if raw == "[DONE]":
+                if raw == b"[DONE]":
                     done = True
-                    await _finish_stream(lines)
+                    await _finish_stream(stack, chunks)
                 elif pending:
-                    pending.append(raw)
+                    if len(pending) + len(raw) >= MAX_EVENT_BYTES:
+                        raise ProviderError("Stream event too large")
+                    pending.extend(b"\n")
+                    pending.extend(raw)
                     continue
             else:
                 done = line is None
             if not line or done:
                 if not pending:
                     continue
-                raw = "\n".join(pending)
-                pending.clear()
+                raw, pending = pending, bytearray()
             try:
                 # Most events fit one line. Some servers even omit the blank separator.
-                event = decode(raw)
+                text = raw.decode()
+                event = decode(text)
+            except UnicodeDecodeError:
+                raise ProviderError("Invalid UTF-8 in model response") from None
             except json.JSONDecodeError as exc:
                 # Only an incomplete first line can continue after a newline.
-                if line and not done and exc.pos == len(raw):
-                    pending.append(raw)
+                if line and not done and exc.pos == len(text):
+                    pending.extend(raw)
                 elif seen or terminal:
                     raise ProviderError(f"{httpx.URL(url).host} sent a reply that is not valid JSON") from None
                 continue
@@ -227,7 +279,7 @@ async def sse_json(
                 raise ProviderError("Invalid stream event")
             seen = True
             if terminal and event.get("type") == terminal and not done:
-                await _finish_stream(lines)
+                await _finish_stream(stack, chunks)
                 yield event
                 return
             yield event

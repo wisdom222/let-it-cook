@@ -111,7 +111,8 @@ def test_pooled_client_is_not_reused_across_event_loops():
     try:
 
         async def call():
-            return await post_json(url, headers={}, payload={"q": 1})
+            # Let the old loop close its socket while keeping its client cached.
+            return await post_json(url, headers={"Connection": "close"}, payload={"q": 1})
 
         assert asyncio.run(call()) == {"ok": True}
         # A second asyncio.run() is a new loop: reusing the first client fails.

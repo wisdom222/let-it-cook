@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from letitcook.providers import _http
-from letitcook.providers.base import Message
+from letitcook.providers.base import Message, ProviderError
 from letitcook.providers.openai_compatible import OpenAICompatibleProvider
 
 
@@ -57,8 +57,6 @@ def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
 
 
 def test_lost_event_cannot_turn_two_fragments_into_a_command(monkeypatch):
-    from letitcook.providers.base import ProviderError
-
     body = (
         'data: {"choices": [{"delta":{"content":"click 4 "}}]}\n\n'
         "data: broken\n\n"
@@ -66,6 +64,111 @@ def test_lost_event_cannot_turn_two_fragments_into_a_command(monkeypatch):
     )
     with pytest.raises(ProviderError, match="valid JSON"):
         collect(monkeypatch, body)
+
+
+@pytest.mark.parametrize("terminal", ["", "message_stop", "response.completed"])
+@pytest.mark.parametrize("close", ["eof", "timeout", "shutdown", "disconnect", "cancel"])
+def test_only_the_http_tail_can_outlive_the_reply(monkeypatch, terminal, close):
+    class DelayedBody(httpx.AsyncByteStream):
+        closed = 0
+
+        async def __aiter__(self):
+            yield b'data: {"text":"first"}\n\n'
+            if close != "cancel":
+                end = '{"type":"' + terminal + '"}' if terminal else "[DONE]"
+                yield f"data: {end}\n\n".encode()
+            waiting.set()
+            await release.wait()
+            if close == "disconnect":
+                raise httpx.ReadError("server closed")
+            yield b'data: {"text":"trailing data"}\n\n'
+
+        async def aclose(self):
+            self.closed += 1
+            closed.set()
+
+    async def run():
+        body = DelayedBody()
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda _: client)
+            stream = _http.sse_json("http://model.invalid", headers={}, payload={}, terminal=terminal)
+            assert await anext(stream) == {"text": "first"}
+            result = asyncio.create_task(anext(stream, None))
+            try:
+                await asyncio.wait_for(waiting.wait(), 1)
+                if close == "cancel":
+                    result.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await result
+                    assert body.closed == 1
+                else:
+                    assert await result == ({"type": terminal} if terminal else None)
+                    await stream.aclose()
+                    assert not body.closed  # the user has the answer while the connection can still be reused
+                    if close == "shutdown":
+                        await _http.aclose_all()
+                        assert body.closed == 1
+                    if close in ("eof", "disconnect"):
+                        release.set()
+                await asyncio.wait_for(closed.wait(), 2)
+                assert body.closed == 1
+            finally:
+                release.set()
+                await _http.aclose_all()
+
+    waiting, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
+@pytest.mark.parametrize("step", [1, 2, 5, 800])
+def test_line_boundaries_are_independent_of_utf8_and_network_chunks(monkeypatch, newline, step):
+    text = "中文\u2028line\u2029paragraph\x85end 👩🏽‍💻"
+    body = newline.join(
+        ['\ufeffdata: {"choices":[', 'data: {"delta":{"content":"' + text + '"}}]}', "", "data: [DONE]", ""]
+    ).encode()
+
+    class Split(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for start in range(0, len(body), step):
+                yield body[start : start + step]
+
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Split()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda _: client)
+            model = OpenAICompatibleProvider("test", None, "http://model.invalid")
+            assert [s async for s in model.stream([])] == [text]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "parts, reason",
+    [
+        ([b'data: {"text": "bad\xff"}\n\n'], "UTF-8"),
+        ([b'data: {"text": "', b"x" * 32], "too large"),
+        ([b'data: {"text": "' + b"x" * 32 + b'"}\n\n'], "too large"),
+        ([b'data: {"text":[\n'] + [b"data: 1234,\n"] * 10, "too large"),
+    ],
+)
+def test_damaged_streams_close_before_following_commands(monkeypatch, parts, reason):
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for part in parts:
+                yield part
+            pytest.fail("read past a broken event")
+
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Broken()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda _: client)
+            monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 32, raising=False)
+            with pytest.raises(ProviderError, match=reason):
+                await anext(_http.sse_json("http://model.invalid", headers={}, payload={}))
+
+    asyncio.run(run())
 
 
 def test_held_open_stream_never_blocks_after_its_terminal_event(monkeypatch):
