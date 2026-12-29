@@ -1105,6 +1105,7 @@ async def live_click(row, *, line=None, extra=(), approve=False, change="", conf
     "row,line,extra",
     [
         (dict(title="Delete"), "click @t1", []),
+        (dict(title="Delete"), "click @t1 [left][x2]", []),
         (dict(title="删除"), 'click @"删除按钮"', []),
         (dict(title="Send"), "double @t1", []),
         (dict(title="Pay"), "click 1200 567", []),
@@ -1133,6 +1134,16 @@ def test_live_approval_does_not_transfer_to_a_different_target(change):
     out, prompts, sent, _ = asyncio.run(live_click(dict(title="Delete"), approve=True, change=change))
     assert len(prompts) == 1 and not sent and not out["ok"]
     assert "stale_target" in out["error"]
+
+
+def test_live_bracketed_clicks_keep_the_target_and_confirmation_checks():
+    out, prompts, sent, calls = asyncio.run(live_click(dict(title="Delete"), line="click @t1 [left]", approve=True))
+    assert out["ok"] and len(prompts) == 1 and calls == 2 and sent == ["click 1200 568 left"]
+    out, prompts, sent, calls = asyncio.run(live_click(dict(title="Search"), line="click @t1 [right][x2]"))
+    assert out["ok"] and not prompts and calls == 1 and sent == ["click 1200 568 right x2"]
+    for line in ("click 1 1 [right]", "click @t1 [left][right]", "click @t1 [x2] press return"):
+        out, prompts, sent, _ = asyncio.run(live_click(dict(title="Search"), line=line))
+        assert not out["ok"] and not prompts and not sent
 
 
 def test_live_click_rechecks_approved_controls_without_an_extra_query_for_ordinary_actions():

@@ -149,6 +149,70 @@ def test_every_argument_must_belong_to_one_command():
     assert cmd('type "move 2 3 press return"').args["text"] == "move 2 3 press return"
 
 
+def test_explicit_mouse_options_from_bracketed_examples():
+    for line, canonical in [
+        ("click 3 5 [left]", "click 3 5 left"),
+        ("click 3,5 [Right][x2]", "click 3 5 right x2"),
+        ("click(3, 5, [ middle ])", "click 3 5 middle"),
+        ("click 3 5 [X3] left", "click 3 5 left x3"),
+        ("click 3 5 right [x1]", "click 3 5 right"),
+        ("right click 3 5 [x2]", "click 3 5 right x2"),
+        ("right_click 3 5 [right]", "click 3 5 right"),
+        ("rightclick 3 5 [right][x2]", "click 3 5 right x2"),
+        ("hold mouse [ left ]", "hold mouse left"),
+        ("release mouse [Middle]", "release mouse middle"),
+    ]:
+        result = cmd(line)
+        assert result.raw == canonical
+        assert result.args == cmd(canonical).args, line
+    assert cmd("click 3 5 [left]").as_written == "click 3 5 [left]"
+    assert cmd('point 3 5 "Align [left]"').args["label"] == "Align [left]"
+    assert cmd('type "[right][x2]"').args["text"] == "[right][x2]"
+    assert cmd("hold [").args["key"] == "["
+
+
+def test_bracketed_mouse_options_do_not_change_other_arguments():
+    for line in [
+        "click 3 5 [left|right]",
+        "click 3 5 [xN]",
+        "click 3 5 [x0]",
+        "click 3 5 [x4]",
+        "click 3 5 [x02]",
+        "click 3 5 [x٢]",
+        "click 3 5 [left][left]",
+        "click 3 5 [x1][x3]",
+        "click 3 5 [left] right",
+        "click 3 5 left [right]",
+        "right_click 3 5 [middle]",
+        "right click 3 5 [left]",
+        "rightclick 3 5 right",
+        "click 3 5 [left]over",
+        "click 3 5 [left]x2",
+        "click 3 5 [[left]]",
+        "click 3 5 [x2] press return",
+        'click 3 5 "[left]"',
+        "click #1 [left]",
+        "hold [left]",
+        "release [right]",
+        "hold mouse [left][right]",
+        "release mouse [x2]",
+        "hold mouse [left]over",
+        "double 3 5 [x2]",
+        "move 3 5 [right]",
+    ]:
+        assert isinstance(parse_line(line, elements={1: {}}), Rejected), line
+    assert isinstance(parse_line("click 300 5 [right]", width=300, height=100), Rejected)
+
+
+def test_bracketed_click_across_stream_splits_keeps_grid_and_source():
+    line = "click 500 250 [right][x2]"
+    text = line + "\npress return\n"
+    for i in range(len(text)):
+        parser = LineParser(width=640, height=480, space="norm1000")
+        tap, key = parser.feed(text[:i]) + parser.feed(text[i:])
+        assert (tap.raw, tap.as_written, key.raw) == ("click 320 120 right x2", line, "press return")
+
+
 def test_compound_mouse_verbs_require_coordinates():
     assert parse_line("right clicK 1 2") is None
     assert cmd("click 1\u00a02").args == cmd("click 1 2").args

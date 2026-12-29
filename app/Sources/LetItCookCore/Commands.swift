@@ -312,6 +312,12 @@ public enum CommandParser {
             }
         }
 
+        // Only pointer options can copy brackets from the prompt. Keep key names and text literal.
+        let bracketed = rest.utf8.contains(UInt8(ascii: "["))
+            && (verb == "click" || ((verb == "hold" || verb == "release") && rest.prefix(5).lowercased() == "mouse"))
+        if bracketed {
+            rest = rest.replacingOccurrences(of: #"(?<=[\s,\]])\[\s*([A-Za-z]+|[xX][1-3])\s*\](?=$|[\s,\[])"#, with: " $1", options: .regularExpression)
+        }
         let tokens = rest.split(maxSplits: 4, whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
         switch verb {
         case "move", "double", "click":
@@ -322,7 +328,7 @@ public enum CommandParser {
             if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
             if verb == "move" { return ok(.move(x: xy[0], y: xy[1])) }
             if verb == "double" { return ok(.double(x: xy[0], y: xy[1])) }
-            var button: MouseButton? = (verbRaw == "rightclick" || verbRaw == "right_click") ? .right : nil
+            var button: MouseButton?
             var count: Int?
             for t in tokens.dropFirst(2) {
                 let tl = t.lowercased()
@@ -334,6 +340,10 @@ public enum CommandParser {
                 } else {
                     return bad("unknown click option '\(t)'")
                 }
+            }
+            if verbRaw == "rightclick" || verbRaw == "right_click" {
+                guard button == nil || (bracketed && button == .right) else { return bad("conflicting or repeated right click") }
+                button = .right
             }
             return ok(.click(x: xy[0], y: xy[1], button: button ?? .left, count: count ?? 1))
         case "drag":

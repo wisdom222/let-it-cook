@@ -848,6 +848,8 @@ We sent 15,000 generated strings through Python quoting, command parsing and the
 
 An optimized Swift harness alternated builds for 16 pairs after two warm-up pairs. Median time to parse 1,800 lines containing moves, clicks, typed text, key presses, scrolls and completion messages fell from 13.6 to 3.3 ms. For one batch of 2,500 moves it fell from 20.3 to 4.0 ms. The parser examines only new bytes for line breaks. Most inputs in the app arrive as individual commands. These figures exclude the model, safety review, transport and event delivery.
 
+Freefall [v0.5.0](https://github.com/walidboulanouar/freefall/commit/548a00995765f6f5c8c3d8b6a3b9ddf98026ba88) accepts mouse options copied with the brackets from a prompt. We replayed 9,429 synthetic lines through both parsers. The previous Let it Cook rejected all 2,016 valid examples in this bracket-specific set. Both revised parsers accepted those and rejected all 7,413 malformed or conflicting lines. Each accepted line also produced the same command after conversion to the Mac wire format. [Live tests](../tests/test_live.py) recorded the commands for simulated controls, including a denied deletion. These figures cover syntax and routing only.
+
 ### Pointing with a 0–1000 grid
 
 For each horizontal size from 1 through 1,280, we encoded every pixel as a prompt coordinate and decoded it as a command. Of 819,840 positions, 780,780 are exactly representable. [The earlier conversion](https://github.com/wisdom222/let-it-cook/commit/f9d28e5ad713df68b8c57a6b4fce08ab33dddd06) recovered 415,058 exactly. The revised conversion recovered all 780,780. The remaining 39,060 positions were one pixel away. On wider frames, one grid interval can span several pixels.

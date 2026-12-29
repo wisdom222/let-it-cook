@@ -8,6 +8,40 @@ import Testing
         return nil
     }
 
+    @Test func bracketedMouseOptions() {
+        for (line, canonical) in [
+            ("click 3 5 [left]", "click 3 5 left"),
+            ("click 3,5 [Right][x2]", "click 3 5 right x2"),
+            ("click(3, 5, [ middle ])", "click 3 5 middle"),
+            ("click 3 5 [X3] left", "click 3 5 left x3"),
+            ("click 3 5 right [x1]", "click 3 5 right"),
+            ("right click 3 5 [x2]", "click 3 5 right x2"),
+            ("right_click 3 5 [right]", "click 3 5 right"),
+            ("rightclick 3 5 [right][x2]", "click 3 5 right x2"),
+            ("hold mouse [ left ]", "hold mouse left"),
+            ("release mouse [Middle]", "release mouse middle"),
+        ] {
+            #expect(cmd(line) == cmd(canonical), "\(line)")
+            #expect(cmd(line) != nil)
+        }
+        for line in [
+            "click 3 5 [left|right]", "click 3 5 [xN]", "click 3 5 [x0]",
+            "click 3 5 [x4]", "click 3 5 [x02]", "click 3 5 [x٢]",
+            "click 3 5 [left][left]", "click 3 5 [x1][x3]", "click 3 5 [left] right",
+            "click 3 5 left [right]", "right_click 3 5 [middle]", "right click 3 5 [left]",
+            "rightclick 3 5 right", "click 3 5 [left]over", "click 3 5 [left]x2",
+            "click 3 5 [[left]]", "click 3 5 [x2] press return", "click 3 5 \"[left]\"",
+            "click #1 [left]", "hold [left]", "release [right]",
+            "hold mouse [left][right]", "release mouse [x2]", "hold mouse [left]over",
+            "double 3 5 [x2]", "move 3 5 [right]",
+        ] {
+            #expect(rejected(line) != nil, "\(line)")
+        }
+        #expect(rejected("click 300 5 [right]", w: 300, h: 100) != nil)
+        #expect(cmd(#"type "[right][x2]""#) == .type(text: "[right][x2]"))
+        #expect(cmd("hold [") == .hold(key: "["))
+    }
+
     @Test func everyArgumentMustBelongToOneCommand() {
         for line in ["move 2 3", "double 4 5", "drag 1 2 3 4", "scroll 4 5 0 42", "copy 1 2 8 8", "inspect 3 4 1 1",
                      "wait 150", "hold shift", "release all", "hold mouse right", "release mouse"] {

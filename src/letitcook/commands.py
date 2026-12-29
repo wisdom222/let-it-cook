@@ -217,6 +217,8 @@ Parsed = Union[Command, Rejected]
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _CLICK = re.compile(r"^(double|right)(?:[ \t]+|-)click\b", re.I | re.ASCII)
 _VERB = re.compile(r"([A-Za-z_]+)\b(.*)$")
+# A model may copy the prompt's brackets. Keep each option whole for the usual checks.
+_MOUSE_OPTION = re.compile(r"(?<=[\s,\]])\[\s*([A-Za-z]+|[xX][1-3])\s*\](?=$|[\s,\[])")
 
 
 def command_line(line: str) -> tuple[str, str, str] | None:
@@ -400,6 +402,9 @@ def parse_line(
         combo = parse_combo(rest)
         return Command(verb, {"keys": combo}, raw, index) if combo else bad(f"unknown key in {rest!r}")
 
+    bracketed = "[" in rest and (verb == "click" or (verb in {"hold", "release"} and rest[:5].lower() == "mouse"))
+    if bracketed:
+        rest = _MOUSE_OPTION.sub(r" \1", rest)
     tokens = rest.replace(",", " ").split(None, 4)
     if fields := _COORDS.get(verb):
         v = _nums(tokens[:2] if verb == "click" and len(tokens) > 2 else tokens, len(fields))
@@ -425,8 +430,7 @@ def parse_line(
             return bad("inspect needs positive W H")
         args = {"x": x, "y": y} if len(v) == 2 else dict(zip(fields, v))
         if verb == "click":
-            button = "right" if verb_raw in {"rightclick", "right_click"} else None
-            count = None
+            button = count = None
             for t in tokens[2:]:
                 option = t.lower()
                 if button is None and option in {"left", "right", "middle"}:
@@ -435,7 +439,15 @@ def parse_line(
                     count = int(option[1])
                 else:
                     return bad("invalid or repeated click option")
+            if verb_raw in {"rightclick", "right_click"}:
+                if button and not (bracketed and button == "right"):
+                    return bad("conflicting or repeated right click")
+                button = "right"
             args["button"], args["count"] = button or "left", count or 1
+            if bracketed:
+                cmd = Command(verb, args, raw, index, source=raw)
+                cmd.raw = format_command(cmd)
+                return cmd
         return Command(verb, args, raw, index)
 
     if verb in {"hold", "release"}:
@@ -447,7 +459,10 @@ def parse_line(
             button = tokens[1].lower() if len(tokens) > 1 else "left"
             if button not in {"left", "right", "middle"}:
                 return bad(f"unknown mouse button {tokens[1]!r}")
-            return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
+            args = {"key": "mouse", "button": button, "modifier": False}
+            if bracketed:
+                return Command(verb, args, f"{verb} mouse {button}", index, source=raw)
+            return Command(verb, args, raw, index)
         key = normalize_key(tokens[0])
         if key is None:
             if verb == "release" and tokens[0].lower() == "all":
