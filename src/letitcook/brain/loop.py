@@ -66,7 +66,7 @@ from ..safety.gate import (
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
-from ..tasks import TaskStore
+from ..tasks import SessionTasks, TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from .prompt import build_context, system_prompt
@@ -293,7 +293,7 @@ class Brain:
         gate: SafetyGate,
         clock: SessionClock,
         telemetry: Telemetry | None = None,
-        tasks: TaskStore | None = None,
+        tasks: SessionTasks | TaskStore | None = None,
         killswitch: KillSwitch | None = None,
         config: BrainConfig | None = None,
         printer: Printer | Callable[[str], None] | None = None,
@@ -363,7 +363,7 @@ class Brain:
         self.gate = gate
         self.clock = clock
         self.telemetry = telemetry
-        self.tasks = tasks or TaskStore()
+        self.tasks = tasks or SessionTasks()
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.print = printer or Printer(clock)

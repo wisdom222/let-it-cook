@@ -7,7 +7,88 @@ from threading import Barrier
 
 import pytest
 
-from letitcook.tasks import TaskStore
+from letitcook.tasks import SessionTasks, TaskStore
+
+
+@pytest.mark.parametrize("broken", ["database", "log"])
+def test_failed_setup_releases_the_task_database(tmp_path, monkeypatch, broken):
+    from letitcook.config import Config
+    from letitcook.server.session import Session
+
+    opened = []
+    connect = sqlite3.connect
+
+    def track(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    path = tmp_path / "bad"
+    path.write_bytes(b"bad file" * 100)
+    if broken == "database":
+        with pytest.raises(sqlite3.DatabaseError):
+            TaskStore(path)
+    else:
+        with pytest.raises(OSError):
+            Session(Config(log_sessions=True, runs_dir=str(path)))
+        assert not opened
+    for db in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+
+
+def test_mac_updates_match_sqlite_without_sharing_mutable_snapshots():
+    def run(store):
+        events = []
+        store.on_change = lambda key, before: events.append((key, before, store.active(), store.get(key)))
+        first, second = store.add("first"), store.add("next")
+        store.note_for(None, "unassigned")
+        store.note("attached")
+        store.activate(second.id)
+        store.activate(second.id)
+        third = store.add("priority", activate=True)
+        store.done(first.id)
+        store.done(third.id)
+        store.activate(first.id)
+        store.note("result")
+        assert first.status == "active" and second.status == "queued" and third.status == "active"
+        assert not store.done(999) and not store.activate(999)
+        store.notes(first.id).clear()
+        return (
+            events,
+            store.list(),
+            store.list("queued"),
+            store.summary(),
+            store.recent(2),
+            store.notes(first.id),
+            store.notes(),
+            store.notes(limit=0),
+            store.notes(limit=2),
+        )
+
+    with closing(TaskStore()) as disk, closing(SessionTasks()) as mac:
+        assert run(mac) == run(disk)
+
+
+def test_closed_session_cannot_recreate_tasks_or_attach_a_late_note():
+    with closing(SessionTasks()) as store:
+        first = store.add("original")
+        store.note("private")
+        assert store.get(True) is None and store.get(1.0) is None
+    assert not store.list() and not store.notes() and not store.get(first.id)
+    assert not store.active() and store.summary() == "none"
+    with pytest.raises(ValueError, match="closed"):
+        store.add("late")
+    with pytest.raises(ValueError, match="closed"):
+        store.note("late")
+
+
+def test_reused_id_cannot_displace_the_active_task():
+    with closing(SessionTasks(next_id=lambda: 41)) as store:
+        first = store.add("first")
+        with pytest.raises(ValueError):
+            store.add("other", activate=True)
+        assert store.active() == first and store.recent(1) == [first]
 
 
 def test_session_notes_skip_unrelated_tasks():

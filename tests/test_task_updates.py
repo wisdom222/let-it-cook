@@ -28,6 +28,19 @@ def take_updates(s):
     return rows
 
 
+def test_a_late_control_request_cannot_reopen_a_disconnected_session():
+    async def run():
+        async with session() as s:
+            old = s.tasks.add("private")
+            s.tasks.note("old result")
+        for op in ("tasks", "task_status", "run_task", "observe", "act"):
+            with pytest.raises(ValueError, match="closed"):
+                await s.call(op, id=old.id)
+        assert not s.tasks.list() and not s.tasks.notes() and not s.tasks.on_change
+
+    asyncio.run(run())
+
+
 def test_only_the_matching_session_and_reply_can_complete_an_action():
     async def run():
         async with session() as s:
@@ -59,7 +72,7 @@ def test_only_the_matching_session_and_reply_can_complete_an_action():
 def test_task_actions_never_round_or_coerce_a_different_identifier(value):
     async def run():
         async with session() as s:
-            s.tasks.next_id = None  # SQLite assigns 1, also the value of int(True).
+            s.tasks.next_id = None  # The first task gets 1, also the value of int(True).
             first = s.tasks.add("first")
             assert first.id == 1
             with pytest.raises(ValueError):

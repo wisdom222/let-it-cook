@@ -700,7 +700,9 @@ A local Python 3.12 probe created finished tasks with one note each, then added 
 | 50 | 82–83 | 28 | 24 → 32 |
 | 2,000 | 1,467–1,482 | 28 | 340 → 200 |
 
-The service tracks only pending task IDs and their first visible state. It keeps the task rows and notes without a second in-memory event log. Two partial indexes cost 8 KiB in a new session and skip completed rows during planning. The CLI still writes its history to disk. Across 19,927 seeded task operations, the full visible state matched after each batch. Only the revised service omitted all 1,148 updates whose visible content had stayed the same.
+The service tracks pending task IDs and their first visible state. Across 19,927 seeded operations, the full visible state matched after each batch. The revised service omitted all 1,148 redundant updates.
+
+The Mac now keeps immutable task snapshots and an index of open tasks on its session loop. The CLI keeps SQLite transactions for cross-process history. On bundled Python 3.13.18, 40 local sessions each ran 75 tasks with an immediate sink. Compared with [71b2163](https://github.com/wisdom222/let-it-cook/commit/71b2163), median session creation fell from 111 to 17 µs, the two-update cycle from 31.6 to 9.3 µs and listing 75 tasks from 105 to 20 µs. These timings exclude the socket and UI. A separate comparison with SQLite matched 250,000 seeded operations across 100 sessions. [Tests](../tests/test_task_queries.py) cover update order, late writes and rollback.
 
 ### Mac planner instructions
 

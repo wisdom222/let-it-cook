@@ -1,12 +1,12 @@
-"""Task store (SQLite): active / queued / done tasks, notes and history."""
+"""Mac session tasks and the CLI's persistent task history."""
 
 from __future__ import annotations
 
-import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 SCHEMA = """
@@ -37,35 +37,136 @@ CREATE INDEX IF NOT EXISTS open_tasks ON tasks(id) WHERE status!='done';
 """
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Task:
     id: int
     title: str
     status: str
 
 
-class TaskStore:
-    """Sessions share a process counter. Standalone stores use SQLite AUTOINCREMENT."""
-
-    def __init__(self, path: str | Path = ":memory:", session: str = "", next_id: Callable[[], int] | None = None):
-        self.persistent = str(path) != ":memory:"
-        if self.persistent:
-            # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.executescript(SCHEMA)
-        self.session = session
-        self.next_id = next_id
-        self.on_change: Callable[[int, str | None], None] | None = None
-
-    def close(self) -> None:
-        self.on_change = None
-        self.db.close()
+class _TaskUpdates:
+    on_change: Callable[[int, str | None], None] | None = None
 
     def changed(self, key: int, previous: str | None = None) -> None:
         """A session observes transitions. New tasks and notes always need delivery."""
         if self.on_change:
             self.on_change(key, previous)
+
+    def activate(self, task_id: int) -> Task | None:
+        return self._set_status(task_id, "active", "task_activate")
+
+    def done(self, task_id: int) -> Task | None:
+        return self._set_status(task_id, "done", "task_done")
+
+    def note(self, text: str, task_id: int | None = None) -> None:
+        if task_id is None and (active := self.active()):
+            task_id = active.id
+        self.note_for(task_id, text)
+
+
+class SessionTasks(_TaskUpdates):
+    """One session on one event loop. IDs increase across all Mac connections."""
+
+    def __init__(self, next_id: Callable[[], int] | None = None):
+        self.next_id = next_id
+        self.closed = False
+        self._tasks: dict[int, Task] = {}
+        self._open: set[int] = set()
+        self._active: Task | None = None
+        self._notes: dict[int | None, list[str]] = {None: []}
+
+    def close(self) -> None:
+        self.closed = True
+        self.on_change = self._active = None
+        self._tasks.clear()
+        self._open.clear()
+        self._notes.clear()
+
+    def add(self, title: str, activate: bool = False) -> Task:
+        if self.closed:
+            raise ValueError("task session closed")
+        key = self.next_id() if self.next_id else len(self._tasks) + 1
+        if self._tasks and key <= next(reversed(self._tasks)):
+            raise ValueError("task IDs must increase")
+        return self._save(Task(key, title, "active" if activate or self._active is None else "queued"))
+
+    def _set_status(self, task_id: int, status: str, kind: str) -> Task | None:
+        task = self.get(task_id)
+        if task is None or task.status == status:
+            return task
+        return self._save(Task(task_id, task.title, status), task.status)
+
+    def _save(self, task: Task, previous: str | None = None) -> Task:
+        # Publish after both snapshots are current, including a displaced active task.
+        old = self._active if task.status == "active" else None
+        if old:
+            self._tasks[old.id] = Task(old.id, old.title, "queued")
+        if task.status == "active":
+            self._active = task
+        elif previous == "active":
+            self._active = None
+        self._tasks[task.id] = task
+        if task.status == "done":
+            self._open.discard(task.id)
+        else:
+            self._open.add(task.id)
+        if old:
+            self.changed(old.id, "active")
+        self.changed(task.id, previous)
+        return task
+
+    def get(self, task_id: int) -> Task | None:
+        return self._tasks.get(task_id) if type(task_id) is int else None
+
+    def active(self) -> Task | None:
+        return self._active
+
+    def list(self, status: str | None = None) -> list[Task]:
+        return [t for t in self._tasks.values() if not status or t.status == status]
+
+    def recent(self, limit: int) -> list[Task]:
+        return list(islice(reversed(self._tasks.values()), limit if limit >= 0 else None))[::-1]
+
+    def note_for(self, task_id: int | None, text: str) -> None:
+        if self.closed:
+            raise ValueError("task session closed")
+        self._notes[None].append(text)
+        if task_id is not None:
+            self._notes.setdefault(task_id, []).append(text)
+            self.changed(task_id)
+
+    def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
+        rows = self._notes.get(task_id, [])
+        if limit < 0:
+            return rows.copy()
+        return rows[-limit:] if limit else []
+
+    def summary(self) -> str:
+        return "\n".join(f"#{i} [{self._tasks[i].status}] {self._tasks[i].title}" for i in sorted(self._open)) or "none"
+
+
+class TaskStore(_TaskUpdates):
+    """SQLite keeps CLI requests consistent between processes."""
+
+    def __init__(self, path: str | Path = ":memory:", session: str = "", next_id: Callable[[], int] | None = None):
+        import sqlite3
+
+        self.persistent = str(path) != ":memory:"
+        if self.persistent:
+            # Private like the brain's control socket, which shares this folder.
+            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path))
+        try:
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.db.close()
+            raise
+        self.session = session
+        self.next_id = next_id
+
+    def close(self) -> None:
+        self.on_change = None
+        self.db.close()
 
     @contextmanager
     def _edit(self):
@@ -98,12 +199,6 @@ class TaskStore:
         )
         changes.extend((key, "active") for (key,) in rows)
 
-    def activate(self, task_id: int) -> Task | None:
-        return self._set_status(task_id, "active", "task_activate")
-
-    def done(self, task_id: int) -> Task | None:
-        return self._set_status(task_id, "done", "task_done")
-
     def _set_status(self, task_id: int, status: str, kind: str) -> Task | None:
         with self._edit() as changes:
             task = self.get(task_id)
@@ -114,7 +209,7 @@ class TaskStore:
                     self._deactivate(changes)
                 self.db.execute("UPDATE tasks SET status=?, updated=? WHERE id=?", (status, time.time(), task_id))
                 changes.append((task_id, task.status))
-                task.status = status
+                task = Task(task_id, task.title, status)
             self._record(kind, "", task_id)
         return task
 
@@ -134,12 +229,6 @@ class TaskStore:
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
         return list(self._tasks("ORDER BY id DESC LIMIT ?", limit))[::-1]
-
-    def note(self, text: str, task_id: int | None = None) -> None:
-        if task_id is None:
-            a = self.active()
-            task_id = a.id if a else None
-        self.note_for(task_id, text)
 
     def note_for(self, task_id: int | None, text: str) -> None:
         """Save to the chosen task. An unassigned note stays unassigned."""

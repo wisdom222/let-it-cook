@@ -45,7 +45,7 @@ from ..redact import error_text, private_text, redact, retainable
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
-from ..tasks import TaskStore, checklist
+from ..tasks import SessionTasks, checklist
 from ..tasks.routines import SEARCH_TITLE, Recording, Routine
 from ..elements import ElementStore, parse_controls
 from ..types import Frame, Message
@@ -241,7 +241,7 @@ LIVE_CONNECT_S = 15
 
 
 class _TaskFlags(set):
-    """Flags kept outside SQLite also invalidate a task's display."""
+    """Flags kept outside task snapshots also invalidate a task's display."""
 
     def __init__(self, store):
         self.store = store
@@ -275,7 +275,7 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._has_frame_meta = False
-        self.tasks = TaskStore(next_id=_task_ids.__next__)
+        self.tasks = SessionTasks(next_id=_task_ids.__next__)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -2475,6 +2475,8 @@ class Session:
         self.ring.set_held(True)
 
     async def call(self, op, **args):
+        if self.tasks.closed:
+            raise ValueError("task session closed")
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide"):

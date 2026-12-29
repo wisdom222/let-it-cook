@@ -1,5 +1,6 @@
 import asyncio
 import time
+from contextlib import closing
 
 import pytest
 from PIL import Image
@@ -463,17 +464,17 @@ def test_killswitch_window():
 
 
 def test_task_store(tmp_path):
-    s = TaskStore(tmp_path / "t.sqlite")
-    a = s.add("first")
-    b = s.add("second")
-    assert a.status == "active" and b.status == "queued"
-    s.activate(b.id)
-    assert s.active().id == b.id and s.get(a.id).status == "queued"
-    s.note("remember x")
-    assert s.notes(b.id) == ["remember x"]
-    s.done(b.id)
-    assert "#1" in s.summary() and "#2" not in s.summary()
-    assert s.activate(99) is None
+    with closing(TaskStore(tmp_path / "t.sqlite")) as s:
+        a = s.add("first")
+        b = s.add("second")
+        assert a.status == "active" and b.status == "queued"
+        s.activate(b.id)
+        assert s.active().id == b.id and s.get(a.id).status == "queued"
+        s.note("remember x")
+        assert s.notes(b.id) == ["remember x"]
+        s.done(b.id)
+        assert "#1" in s.summary() and "#2" not in s.summary()
+        assert s.activate(99) is None
 
 
 def test_run_logs_are_owner_only(tmp_path):
