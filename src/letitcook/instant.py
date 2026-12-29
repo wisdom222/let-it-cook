@@ -1,6 +1,7 @@
 """Instant commands: a small English, Spanish and Chinese grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    open <pane> settings       -> a verified System Settings page on the paired Mac
     open <app> and <app>       -> one open per distinct known Mac app
     switch to <known app>      -> open "<name>" when the Mac can verify activation
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -39,7 +40,7 @@ from .act.keys import MODIFIERS, format_combo, parse_combo
 from .act.mapping import Mapping, coordinates
 from .commands import MAX_TYPE_CHARS, element_name, element_names, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
-from .mac_apps import FOLDERS, MAC_APPS as _MAC_APPS, open_kind
+from .mac_apps import FOLDERS, MAC_APPS as _MAC_APPS, SETTINGS_PANES, open_kind
 from .open_links import instant_link, link_error
 from .decide.local import risky
 from .redact import private_text, retainable
@@ -157,7 +158,7 @@ class TargetChanged(InstantError):
 
 @dataclass(frozen=True, slots=True)
 class Intent:
-    kind: str  # open | switch | scroll | press | click | type | repeat | element | read
+    kind: str  # open | settings | switch | scroll | press | click | type | repeat | element | read
     text: str = ""  # app name, label or literal text to type
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -265,6 +266,7 @@ _CHINESE = {
     for phrase in alternatives.split()
 }
 _SWITCH = re.compile(r"switch\s+to\s+(?:the\s+)?|切[换換]到\s*")
+_PANE = re.compile(r"open (?:the )?(.{1,32}) settings|(?:[帮幫]我)?(?:打[开開]|[开開][启啟]) ?(.{1,32}?) ?[设設][置定]")
 _APP_SUFFIX = re.compile(r"(?:\sapp(?:lication)?|[应應]用(?:程序|程式)?)$", re.I)
 _ZH_FOLDER = re.compile(r"(?:音[乐樂]|下[载載])\s*(?:文件|[资資]料)[夹夾]")
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
@@ -779,6 +781,7 @@ def match(
     now: float | None = None,
     app: str | None = None,
     activate: bool = False,
+    settings: bool = False,
     find_menu: bool = False,
     save_menu: bool = False,
 ) -> Intent | None:
@@ -802,6 +805,9 @@ def match(
         return SAVE_DOCUMENT
     if activate and (name := _switch(phrase)):
         return Intent("switch", text=name)
+    if len(phrase) <= 100 and (m := _PANE.fullmatch(" ".join(phrase.lower().split()))):
+        if pane := SETTINGS_PANES.get(m[m.lastindex]):
+            return Intent("settings", text=pane) if settings else None
     if (m := _DIGIT_KEY.fullmatch(phrase.lower())) and (digit := _DIGITS.get(m[m.lastindex])):
         return Intent("press", keys=(digit,))
     if request and "\u3400" <= request[0] <= "\u9fff":
@@ -919,6 +925,10 @@ def match(
         ):
             return None
         key = name.lower()
+        if not app and not folder:
+            title = " ".join(key.split())
+            if title in SETTINGS_PANES or title.endswith(" settings") and title != "system settings":
+                return None
         if folder:
             return Intent("open", text=name if open_kind(name) == "folder" else name + " folder")
         if app and key in FOLDERS:
@@ -998,7 +1008,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + format_combo(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
-    if k in ("open", "switch"):
+    if k in ("open", "switch", "settings"):
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:

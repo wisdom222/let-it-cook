@@ -17,7 +17,7 @@ from letitcook.act.keys import ALIASES, KEY_CODES
 from letitcook.capture.gate import encode_jpeg
 from letitcook.commands import Command, Rejected, parse_line
 from letitcook.config import Config
-from letitcook.mac_apps import open_kind
+from letitcook.mac_apps import SETTINGS_PANES, open_kind
 from letitcook.safety.gate import SafetyGate
 from letitcook.server import Hub
 from letitcook.server.dispatch import MissingKey
@@ -100,6 +100,34 @@ def test_grammar_matches(text, kind, extra):
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
+
+
+def test_settings_need_one_named_page_and_mac_support():
+    assert len(set(SETTINGS_PANES.values())) == 12
+    for alias, target in SETTINGS_PANES.items():
+        phrase = f"Please open the {alias} settings." if alias[0].isascii() else f"请帮我打开{alias}设置。"
+        assert instant.match(phrase) is None
+        intent = instant.match(phrase, settings=True)
+        assert intent == instant.Intent("settings", text=target)
+        assert instant.plan(intent, 640, 400) == [f'open "{target}"']
+    for text in ("請打開 藍牙 設定。", "Open Bluetooth settings, please!", "打开 Bluetooth 设置"):
+        assert instant.match(text, settings=True).text == "Bluetooth Settings"
+    for text in (
+        "打开蓝牙",
+        "关闭蓝牙",
+        "打开蓝牙设置并连接设备",
+        "不要打开蓝牙设置",
+        "Open Wi-Fi",
+        "Open Safari Settings",
+        "open passwords settings",
+        "open bluetooth settings and connect",
+        "open sound settings?",
+        "open the sound settings\nopen Mail",
+        "open wi-fi settings?ssid=abc",
+    ):
+        assert instant.match(text, settings=True) is None
+    assert instant.match("Open System Settings", settings=True) == instant.Intent("open", text="System Settings")
+    assert instant.match('Type "打开蓝牙设置"', settings=True) == instant.Intent("type", text="打开蓝牙设置")
 
 
 @pytest.mark.parametrize(
@@ -761,12 +789,52 @@ def test_switch_waits_for_the_mac_and_never_retries(monkeypatch, voice, error):
 
 
 @pytest.mark.parametrize(
+    "mode, case",
+    [(m, c) for m in ("drive", "background") for c in ("verified", "app", "unknown", "wrong-via", "missing")]
+    + [("dry-run", "verified")],
+)
+def test_settings_wait_for_one_local_receipt(monkeypatch, mode, case):
+    net = NoNetwork(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+
+    async def run():
+        async with client(mode, capabilities=["open.settings"], stt="fake:open bluetooth settings") as (ws, s):
+            if mode == "drive":
+                await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 14400)
+                await send(ws, "input.audio.end")
+            else:
+                await send(ws, "input.text.append", text="打開藍牙設定")
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert cmd["line"] == 'open "Bluetooth Settings"' and cmd["settings_pane"] is True and cmd["mode"] == mode
+            receipt = dict(open="settings", via="workspace", destination="matched")
+            if mode == "dry-run":
+                receipt = dict(open="settings", via="dry-run")
+            elif case == "app":
+                receipt["open"] = "app"
+            elif case == "missing":
+                del receipt["destination"]
+            elif case == "wrong-via":
+                receipt["via"] = "pid-events"
+            elif case == "unknown":
+                receipt["destination"] = True
+            await ack(ws, cmd, observed=receipt)
+            await asyncio.wait_for(s.job, 1)
+            ok = mode == "dry-run" or case == "verified"
+            assert (s.serial, len(s.pending), bool(s.unverified)) == (1, 0, not ok)
+            await until(ws, "task.updated", state="done" if ok else "stopped")
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize(
     "text, case",
     [("switch to Safari", c) for c in ("dry-run", "legacy", "compound")]
+    + [("Open sound settings", "legacy")]
     + [
         (t, c)
         for c in ("external", "private", "target", "mcp", "replay", "planner")
-        for t in ("switch to Safari", "Open Notes and Mail")
+        for t in ("switch to Safari", "Open Notes and Mail", "打开声音设置")
     ],
 )
 def test_no_direct_switch_or_app_list_outside_the_supported_session(monkeypatch, text, case):
@@ -774,7 +842,7 @@ def test_no_direct_switch_or_app_list_outside_the_supported_session(monkeypatch,
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     async def run():
-        async with client("drive", capabilities=["open.active"]) as (_, s):
+        async with client("drive", capabilities=["open.active", "open.settings"]) as (_, s):
             if case == "external":
                 s.owner = False
             if case == "legacy":

@@ -116,6 +116,34 @@ import Testing
         }
     }
 
+    @Test func settingsOnlyOpenFixedPagesAndRequireTheirExactTitle() throws {
+        let opens = Opens()
+        let dry = executor(.dryRun, opens: opens)
+        let drive = executor(.drive, opens: opens)
+        let titles = ["Accessibility": "辅助功能", "Appearance": "外觀", "Bluetooth": "藍牙", "Displays": "显示器",
+                      "Keyboard": "鍵盤", "Mouse": "鼠标", "Notifications": "通知", "Privacy & Security": "隱私權與安全性",
+                      "Sound": "声音", "Trackpad": "觸控式軌跡板", "Wallpaper": "背景圖片", "Wi-Fi": "Wi‑Fi"]
+        var addresses = Set<URL>()
+        for (name, title) in titles {
+            let request = name + " Settings"
+            let pane = try #require(SettingsPane(request))
+            #expect(pane.matches(name) && pane.matches(title))
+            #expect(!pane.matches("System Settings") && !pane.matches(title + " — other"))
+            #expect(pane.url.scheme == "x-apple.systempreferences" && pane.url.query == nil && pane.url.fragment == nil)
+            addresses.insert(pane.url)
+            #expect(dry.open(request, settings: true).observed == ["open": "settings"])
+            #expect(drive.open(pane.url.absoluteString).error == "open_scheme_refused")
+        }
+        #expect(addresses.count == 12)
+        for other in ["Bluetooth", "Bluetooth Settings?toggle", "Passwords Settings", "Safari", "Downloads", "https://example.org",
+                      "x-apple.systempreferences:com.apple.BluetoothSettings"] {
+            #expect(!drive.open(other, settings: true).ok)
+        }
+        #expect(!executor(.guide, opens: opens).open("Sound Settings", settings: true).ok)
+        #expect(!executor(.background, target: "Notes", opens: opens).open("Sound Settings", settings: true).ok)
+        #expect(opens.calls.isEmpty)
+    }
+
     @Test func destinationComparesTheWholeAddressAndOnlyUsesNativeWindowMetadata() throws {
         let target = try #require(WebDestination("https://example.org/docs%2Ffaq?q=a+b#top"))
         let equivalent = "HTTPS://EXAMPLE.ORG:443/docs%2Ffaq?q=a+b#top"

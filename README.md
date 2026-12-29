@@ -70,6 +70,8 @@ With the built-in service, share the whole screen without a target app and try �
 
 In **Drive**, try “Switch to Safari” or “切换到访达”. The shortcut can launch an app if it’s closed. The Mac checks that the requested app came to the front. If it can’t verify the switch, check the app before trying again. In **Background**, the same request prompts you to use Drive and leaves the keyboard target alone.
 
+Try “Open Bluetooth settings”, “打开键盘设置” or “打開藍牙設定” with the built-in service, whole-screen sharing and no target app. This shortcut opens a page without changing any settings. It supports Accessibility, Appearance, Bluetooth, Displays, Keyboard, Mouse, Notifications, Privacy & Security, Sound, Trackpad, Wallpaper and Wi-Fi. In Background and Drive, the Mac checks for the English or Chinese page title. If the page can’t be verified, check System Settings before trying again.
+
 For a keyboard shortcut, say “Press Command plus Shift plus T” or type “press cmd+shift+t”. Use “press plus” for the plus key itself. Lock, log out and Force Quit shortcuts are blocked.
 
 For one digit, try “Press number seven” or “按下数字七”. In Background and Drive with confirmations on, a direct push-to-talk request for a single letter, digit or End shows the key before pressing it. Check the key before choosing **Now**. Speech recognition can confuse “send” and “End”. Live and planned actions can follow different paths.

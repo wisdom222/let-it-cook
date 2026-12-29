@@ -1,6 +1,40 @@
 import Foundation
 
-/// An app, plain folder, web link or mail draft.
+/// Exact System Settings destinations. No scheme, extension ID or anchor comes from the wire.
+public struct SettingsPane: Equatable, Sendable {
+    public static let app = URL(fileURLWithPath: "/System/Applications/System Settings.app", isDirectory: true)
+    public static let bundleID = "com.apple.systempreferences"
+
+    private static let pages = [
+        "Accessibility": ("Accessibility-Settings.extension", "辅助功能 輔助使用"),
+        "Appearance": ("Appearance-Settings.extension", "外观 外觀"),
+        "Bluetooth": ("BluetoothSettings", "蓝牙 藍牙"),
+        "Displays": ("Displays-Settings.extension", "显示器 顯示器"),
+        "Keyboard": ("Keyboard-Settings.extension", "键盘 鍵盤"),
+        "Mouse": ("Mouse-Settings.extension", "鼠标 滑鼠"),
+        "Notifications": ("Notifications-Settings.extension", "通知"),
+        "Privacy & Security": ("settings.PrivacySecurity.extension", "隐私与安全性 隱私權與安全性 私隱與保安"),
+        "Sound": ("Sound-Settings.extension", "声音 聲音"),
+        "Trackpad": ("Trackpad-Settings.extension", "触控板 觸控式軌跡板 觸控板"),
+        "Wallpaper": ("Wallpaper-Settings.extension", "墙纸 背景圖片"),
+        "Wi-Fi": ("wifi-settings-extension", "Wi‑Fi"),
+    ]
+
+    public let url: URL
+    private let titles: [String]
+    public init?(_ target: String) {
+        let suffix = " Settings"
+        let name = String(target.dropLast(suffix.count))
+        guard target.hasSuffix(suffix), let (extensionID, aliases) = Self.pages[name],
+              let address = URL(string: "x-apple.systempreferences:com.apple." + extensionID) else { return nil }
+        url = address
+        titles = [name] + aliases.components(separatedBy: " ")
+    }
+
+    public func matches(_ title: String) -> Bool { titles.contains(title) }
+}
+
+/// An app, plain folder, System Settings page, web link or mail draft.
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
@@ -11,6 +45,7 @@ public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
     case app(path: String)
     case link(url: URL, browser: URL?)
+    case settings(SettingsPane)
 
     public enum LinkError: String, Error {
         case scheme = "open_scheme_refused"

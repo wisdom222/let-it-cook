@@ -301,6 +301,8 @@ class WireSink(Executor):
             item["edit_only"] = True
         if point := target(cmd, frame):
             item["target"] = point
+        if self.instant and self.instant.kind == "settings" and cmd.verb == "open":
+            item["settings_pane"] = True
         if self.instant and cmd.verb == "press":
             if self.instant.browser:
                 item["browser_only"] = True
@@ -467,8 +469,8 @@ class WireSink(Executor):
             result.error = "action_unverified"
         if cmd.verb == "open":
             kind, workspace = observed.get("open"), observed.get("via") == "workspace"
-            expected = open_kind(cmd.args["text"])
-            matched = expected != "url" or observed.get("destination") == "matched"
+            expected = "settings" if item.get("settings_pane") else open_kind(cmd.args["text"])
+            matched = expected not in ("url", "settings") or observed.get("destination") == "matched"
             if (
                 s.mode != "dry-run"
                 and (self.instant or expected == "url")

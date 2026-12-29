@@ -20,8 +20,7 @@ struct WebDestination: Equatable {
     }
 
     func matches(_ fields: AXNode.Attributes) -> Bool {
-        guard FindBar.standardWindow(fields), FindBar.permits(fields),
-              AXNode.flag(fields["AXElementBusy"], default: false) == false else { return false }
+        guard ShortcutCheck.ready(fields) else { return false }
         let values = [fields[kAXDocumentAttribute], fields[kAXURLAttribute]].compactMap { $0 }
         return !values.isEmpty && values.allSatisfy { value in
             guard let text = value as? String ?? (value as? URL)?.absoluteString else { return false }
@@ -39,8 +38,14 @@ struct WebDestination: Equatable {
 }
 
 extension ShortcutCheck {
+    static func ready(_ fields: AXNode.Attributes) -> Bool {
+        FindBar.standardWindow(fields) && FindBar.permits(fields)
+            && AXNode.flag(fields["AXElementBusy"], default: false) == false
+    }
+
     init?(destination: String, app: ProcessIdentity) {
-        guard let target = WebDestination(destination), AXPermission.trusted, CredentialWindows.readable(app.pid) else { return nil }
+        let pane = SettingsPane(destination), web = WebDestination(destination)
+        guard pane != nil || web != nil, AXPermission.trusted, CredentialWindows.readable(app.pid) else { return nil }
         let root = AXNode.application(pid: app.pid)
         guard root.limitShortcutWait() else { return nil }
         let keys = AXNode.roleKeys + FindBar.visibility + FindBar.windowKeys
@@ -48,7 +53,13 @@ extension ShortcutCheck {
             guard !IsSecureEventInputEnabled() else { return false }
             guard let window = root.node(kAXFocusedWindowAttribute), window.limitShortcutWait(),
                   let state = window.read(keys), FindBar.standardWindow(state), FindBar.permits(state) else { return nil }
-            guard !IsSecureEventInputEnabled(), let fields = window.read(keys + ["AXElementBusy", kAXDocumentAttribute, kAXURLAttribute]) else { return nil }
+            if let pane {
+                guard !IsSecureEventInputEnabled(), let fields = window.read(keys + ["AXElementBusy", kAXTitleAttribute]),
+                      Self.ready(fields), let title = fields[kAXTitleAttribute] as? String, pane.matches(title) else { return nil }
+                return root.node(kAXFocusedWindowAttribute) == window && !IsSecureEventInputEnabled()
+            }
+            guard let target = web, !IsSecureEventInputEnabled(),
+                  let fields = window.read(keys + ["AXElementBusy", kAXDocumentAttribute, kAXURLAttribute]) else { return nil }
             if fields[kAXDocumentAttribute] != nil || fields[kAXURLAttribute] != nil {
                 guard target.matches(fields) else { return nil }
             } else {

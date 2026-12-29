@@ -1594,10 +1594,9 @@ class Session:
             app = self.target_app or (front if isinstance(front, str) else None)
             scroll = last[1] if user and last and mode == self.mode and last[0] == self.instant_target() else None
             screen = user and self.owner and self.capture_mode == "screen" and not self.target_app
+            native = screen and not self.local and self.live is None and self._opening is None
             menu = (
-                screen
-                and not self.local
-                and self.live is None
+                native
                 and isinstance(front, str)
                 and self.state.get("front_revision") is not None
                 and self.keys_on_target(mode)
@@ -1614,6 +1613,7 @@ class Session:
                 app=app,
                 find_menu=menu and self.state.get("find_menu") is True,
                 save_menu=save_menu,
+                settings=native and mode != "guide" and "open.settings" in self.capabilities,
                 activate=screen and (mode == "background" or mode == "drive" and "open.active" in self.capabilities),
             )
             if intent and intent.also and (not screen or mode == "guide"):
@@ -2047,7 +2047,7 @@ class Session:
             or intent.gesture
             or intent.shortcut_effect
             or intent.controls
-            or (self.mode == "drive" and intent.kind not in ("open", "switch", "read"))
+            or (self.mode == "drive" and intent.kind not in ("open", "settings", "switch", "read"))
             or (not self.target_app and intent.kind in ("press", "type") and self.state.get("keys_front") is True)
         )
         if targeted and target is None:
@@ -2068,7 +2068,7 @@ class Session:
                 raise instant.InstantError("Use Drive to bring an app to the front.")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
-                b = self.brain(decider=decider, model=NoModel())
+                b = self.brain(decider="local" if intent.kind == "settings" else decider, model=NoModel())
                 b.executor.instant = intent
                 if t.title == SEARCH_TITLE:
                     b.telemetry = None

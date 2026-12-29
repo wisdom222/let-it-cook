@@ -6,17 +6,63 @@ import Testing
 @testable import LetItCookCore
 
 extension FlightDispatchTests {
+    @MainActor @Test(arguments: ["sim", "external", "unpaired", "private", "target", "guide", "noConsent", "secure",
+                                 "stale", "mismatch", "browser", "url", "wrong"])
+    func settingsRequireAPairedScreenAndOneValidCommand(_ scenario: String) async throws {
+        var cfg = SessionConfig()
+        cfg.ownerToken = scenario == "external" ? nil : "paired"
+        cfg.mode = scenario == "guide" ? .guide : .drive
+        cfg.driveConsent = scenario != "noConsent"
+        cfg.captureMode = scenario == "private" ? .app : .screen
+        if scenario == "target" { cfg.targetApp = "Notes" }
+        cfg.captureEnabled = false
+        let poster = RecordingPoster(), s = verifiedSession(config: cfg, poster: poster)
+        s.readingFocus = true
+        s.brainVerified = scenario != "unpaired"
+        s.secureInput = { scenario == "secure" }
+        s.executor.performOpen = { _, _ in Issue.record("Unexpected workspace launch"); return "open_failed" }
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: 0, changedRect: nil)
+        var cmd = WireCommand(cmdID: "pane", line: "open \"Sound Settings\"", frameSeq: 1, mode: cfg.mode.rawValue)
+        cmd.settings_pane = true
+        switch scenario {
+        case "sim": cmd.mode = "dry-run"
+        case "stale": cmd.frame_seq = 2
+        case "mismatch": cmd.line = "press cmd+t"
+        case "browser": cmd.browser_only = true
+        case "url": cmd.line = "open \"https://example.org\""
+        case "wrong": cmd.line = "open \"Notes\""
+        default: break
+        }
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.queue = [cmd]
+        s.pump()
+        await waitUntil { result != nil }
+        let out = try #require(result)
+        #expect(out.ok == (scenario == "sim"))
+        #expect(out.via == (scenario == "sim" ? "dry-run" : "none"))
+        #expect(out.observed["destination"] == nil && poster.log.isEmpty)
+    }
+
     @MainActor @Test(arguments: [InputMode.background, .drive],
                      ["matched", "delayed", "wrong", "missing", "owner", "moved", "layout", "stop", "secure", "unreported"])
-    func browserReceiptIsLocalToOneLaunch(mode: InputMode, scenario: String) async throws {
+    func destinationReceiptIsLocalToOneLaunch(mode: InputMode, scenario: String) async throws {
+        for settings in [false, true] {
+            try await verifyDestination(mode: mode, scenario: scenario, settings: settings)
+        }
+    }
+
+    @MainActor private func verifyDestination(mode: InputMode, scenario: String, settings: Bool) async throws {
         var cfg = SessionConfig()
+        if settings { cfg.ownerToken = "paired" }
         cfg.captureEnabled = false
         cfg.captureMode = .screen
         cfg.mode = mode
         cfg.driveConsent = true
         let poster = RecordingPoster(), s = verifiedSession(config: cfg, poster: poster)
         let app = try #require(ProcessIdentity.of(getppid()))
-        let url = "https://example.org/docs?p=1#start"
+        let url = settings ? "Bluetooth Settings" : "https://example.org/docs?p=1#start"
         var opens = 0, probes = 0, entered = false
         var current = true
         s.readingFocus = true
@@ -24,10 +70,11 @@ extension FlightDispatchTests {
         s.executor.frontmostPID = { current ? app.pid : nil }
         s.executor.defaultHandler = { _ in URL(fileURLWithPath: "/tmp/Browser.app") }
         s.executor.runningPID = { _ in current ? app.pid : nil }
-        s.executor.performOpen = { [weak s] _, active in
+        s.executor.performOpen = { [weak s] target, active in
             opens += 1
             #expect(active == (mode == .drive))
-            if scenario != "owner" { s?.executor.webApp = app }
+            if settings { #expect(target == .settings(SettingsPane(url)!)) }
+            if scenario != "owner" { s?.executor.destinationApp = app }
             return nil
         }
         s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
@@ -48,7 +95,8 @@ extension FlightDispatchTests {
                 return scenario != "wrong"
             }
         }
-        let cmd = WireCommand(cmdID: "link", line: "open \"\(url)\"", frameSeq: 1, mode: mode.rawValue)
+        var cmd = WireCommand(cmdID: "link", line: "open \"\(url)\"", frameSeq: 1, mode: mode.rawValue)
+        if settings { cmd.settings_pane = true }
         var result: ExecOutcome?
         s.events.commandDone = { _, out in result = out }
         s.queue = [cmd]
@@ -75,6 +123,7 @@ extension FlightDispatchTests {
             let ok = ["matched", "delayed"].contains(scenario)
             #expect(out.ok == ok)
             #expect(out.observed["destination"] == (ok ? "matched" : nil))
+            if ok { #expect(out.observed["open"] == (settings ? "settings" : "url")) }
             #expect(out.error == (ok ? nil : "action_unverified"))
             #expect(!String(describing: s.commandResult(cmd, out)).contains(url))
         }

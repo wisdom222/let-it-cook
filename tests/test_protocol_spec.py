@@ -23,6 +23,7 @@ from PIL import Image
 
 import letitcook
 from letitcook.config import Config
+from letitcook.mac_apps import SETTINGS_PANES
 from letitcook.server import session as session_mod
 from letitcook.server.session import HEADER, MODES, Session
 
@@ -78,6 +79,21 @@ def test_schema_is_valid_and_examples_validate():
                 assert not errors(envelope(ev, example)), (name, ev, errors(envelope(ev, example)))
                 checked += 1
     assert checked >= 30
+
+
+def test_settings_only_accept_a_named_page_and_a_framed_mac_request():
+    validator = Draft202012Validator({"$defs": DEFS, "$ref": "#/$defs/WireCommand"})
+    cmd = dict(cmd_id="p1", mode="drive", frame_seq=3, settings_pane=True, line='open "Wi-Fi Settings"')
+    for name in set(SETTINGS_PANES.values()):
+        assert validator.is_valid(dict(cmd, line=f'open "{name}"'))
+    for edit in (
+        dict(mode="guide"),
+        dict(front_revision=1),
+        dict(browser_only=True),
+        dict(line='open "Safari"'),
+        dict(line='open "x-apple.systempreferences:com.apple.BluetoothSettings"'),
+    ):
+        assert not validator.is_valid(cmd | edit)
 
 
 def test_json_edit_uses_only_a_bounded_request_and_a_reviewed_mac_target():

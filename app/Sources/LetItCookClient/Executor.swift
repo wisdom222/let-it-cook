@@ -156,7 +156,7 @@ public final class Executor {
     private enum Launch { case app(NSRunningApplication), pending(String?) }
     private var launch: Launch?
     private var activatedName: String?
-    var webApp: ProcessIdentity?
+    var destinationApp: ProcessIdentity?
     var launchWait = 2.0
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
@@ -449,7 +449,8 @@ public final class Executor {
         execute(cmd, mapping: mapping, browserOnly: browserOnly, menu: nil)
     }
 
-    func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool, menu: (DocumentMenu, DocumentWindow)?, input: InputFocus? = nil) -> ExecOutcome {
+    func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool, menu: (DocumentMenu, DocumentWindow)?,
+                 input: InputFocus? = nil, settings: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -493,7 +494,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return .refused("bad_command: element commands need an element table")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd { return open(name, settings: settings) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -968,6 +969,8 @@ public final class Executor {
             done.signal()
         }
         switch target {
+        case .settings(let pane):
+            ws.open([pane.url], withApplicationAt: SettingsPane.app, configuration: cfg, completionHandler: finish)
         case .link(let url, let browser):
             if let browser {
                 ws.open([url], withApplicationAt: browser, configuration: cfg, completionHandler: finish)
@@ -988,12 +991,16 @@ public final class Executor {
         if failed { return "open_failed" }
         if case .folder = target { return nil }
         guard let opened else {
-            if case .app = target { return "action_unverified" }
-            if case .link(let url, _) = target, url.scheme?.lowercased() != "mailto" { return "action_unverified" }
-            return nil
+            if case .link(let url, _) = target, url.scheme?.lowercased() == "mailto" { return nil }
+            return "action_unverified"
         }
         let pid = opened.processIdentifier
-        if case .app(let path) = target {
+        if case .settings = target {
+            guard opened.bundleIdentifier == SettingsPane.bundleID,
+                  self.confirmLaunch(path: SettingsPane.app.path, bundle: opened.bundleURL, pid: pid, activate: activate),
+                  let id = ProcessIdentity.of(pid), !opened.isTerminated else { return "action_unverified" }
+            self.destinationApp = id
+        } else if case .app(let path) = target {
             guard self.confirmLaunch(path: path, bundle: opened.bundleURL, pid: pid, activate: activate),
                   !opened.isTerminated else { return "action_unverified" }
             if activate { self.activatedName = opened.localizedName }
@@ -1001,7 +1008,7 @@ public final class Executor {
             guard pid > 0, pid != self.ownPID, let id = ProcessIdentity.of(pid), let path = self.browserURL(pid),
                   browser == nil || path == browser, opened.bundleURL?.resolvingSymlinksInPath() == path,
                   !opened.isTerminated, self.boundTarget == nil || self.capturedApp == id else { return "action_unverified" }
-            self.webApp = id
+            self.destinationApp = id
         } else if !activate && (pid <= 0 || pid == self.ownPID || opened.isTerminated) {
             return "no_target_app"
         }
@@ -1064,12 +1071,15 @@ public final class Executor {
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
-    func open(_ name: String) -> ExecOutcome {
+    func open(_ name: String, settings: Bool = false) -> ExecOutcome {
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return .refused(Self.guideRefusal) }
         let target: OpenTarget
         do {
-            if let url = try OpenTarget.linkURL(name) {
+            if settings {
+                guard targetApp == nil, boundTarget == nil, held.isEmpty, let pane = SettingsPane(name) else { return .staleTarget }
+                target = .settings(pane)
+            } else if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
                 if targetApp != nil {
                     guard url.scheme?.lowercased() != "mailto", let app = appPID.flatMap(browserURL) else {
@@ -1089,6 +1099,8 @@ public final class Executor {
         }
         let kind: String
         switch target {
+        case .settings:
+            kind = "settings"
         case .link(let url, _):
             kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
         case .app(let path):
@@ -1110,13 +1122,14 @@ public final class Executor {
         }
         if retarget { lastPID = nil; launch = .pending(nil) }
         activatedName = nil
-        webApp = nil
+        destinationApp = nil
         if let err = performOpen(target, mode == .drive) { return .refused(err) }
         if retarget, case .app(let app) = launch {
             lastPID = app.processIdentifier
         } else if retarget {
             let path: String?
             switch target {
+            case .settings: path = SettingsPane.app.path
             case .app(let p): path = p
             case .link(let url, let browser): path = (browser ?? defaultHandler(url))?.path
             case .folder: path = nil

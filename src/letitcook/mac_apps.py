@@ -27,6 +27,34 @@ MAC_APPS = {
     for alias in names
 }
 
+# Voice aliases map to names only. The Mac chooses the System Settings extension.
+SETTINGS_PANES = {
+    alias.lower(): names[0] + " Settings"
+    for names in (
+        ("Accessibility", "辅助功能", "輔助功能", "輔助使用"),
+        ("Appearance", "外观", "外觀"),
+        ("Bluetooth", "蓝牙", "藍牙"),
+        ("Displays", "display", "显示器", "顯示器"),
+        ("Keyboard", "键盘", "鍵盤"),
+        ("Mouse", "鼠标", "滑鼠"),
+        ("Notifications", "通知"),
+        (
+            "Privacy & Security",
+            "privacy and security",
+            "privacy",
+            "隐私与安全性",
+            "隐私与安全",
+            "隱私權與安全性",
+            "私隱與保安",
+        ),
+        ("Sound", "声音", "聲音"),
+        ("Trackpad", "触控板", "觸控板", "觸控式軌跡板"),
+        ("Wallpaper", "墙纸", "壁纸", "背景圖片", "桌布"),
+        ("Wi-Fi", "wifi", "wi fi", "wi‑fi", "无线局域网", "無線區域網路"),
+    )
+    for alias in names
+}
+
 # Music is the player unless the user explicitly asks for the folder.
 FOLDERS = frozenset("home desktop documents downloads pictures movies public applications".split())
 

@@ -1,4 +1,5 @@
 import AppKit
+import LetItCookCore
 
 /// A password manager can show secrets in ordinary labels and popovers.
 package struct CredentialWindows {
@@ -11,7 +12,6 @@ package struct CredentialWindows {
     ]
     private static let names = ["1password", "bitwarden", "keepass", "dashlane", "lastpass", "protonpass",
                                 "keychainaccess", "strongbox", "macpass"]
-    private static let settings = "com.apple.systempreferences"
     private static let passwords = ["passwords", "密码", "密碼"]
 
     private static func normalized(_ name: String) -> String { name.lowercased().filter { $0.isLetter || $0.isNumber } }
@@ -50,7 +50,7 @@ package struct CredentialWindows {
             let name = row[kCGWindowOwnerName] as? String
             if owners[pid] == nil || owners[pid]?.name != name {
                 let id = bundle(pid)
-                owners[pid] = (name, protected(id, name), id?.lowercased() == settings)
+                owners[pid] = (name, protected(id, name), id?.lowercased() == SettingsPane.bundleID)
             }
             guard let app = owners[pid], app.hidden
                     || (app.settings && panes.contains(normalized(row[kCGWindowName] as? String ?? ""))) else { continue }
@@ -67,7 +67,7 @@ package struct CredentialWindows {
 
     package static func hidden(_ app: NSRunningApplication) -> Bool {
         protected(app.bundleIdentifier, app.localizedName)
-            || (app.bundleIdentifier?.lowercased() == settings && visible(only: app.processIdentifier)?.isEmpty != true)
+            || (app.bundleIdentifier?.lowercased() == SettingsPane.bundleID && visible(only: app.processIdentifier)?.isEmpty != true)
     }
 
     static func readable(_ pid: pid_t) -> Bool {

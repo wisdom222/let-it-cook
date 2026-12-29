@@ -394,9 +394,9 @@ public final class ClientSession {
         var c = LetItCook.capabilities
         c.append("point.window")
         if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final", "save.json"] }
-        if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
-           config.captureMode == .screen, config.targetApp == nil {
-            c.append("open.active")
+        if offersSettings {
+            c.append("open.settings")
+            if config.mode == .drive { c.append("open.active") }
         }
         if config.ownerToken != nil, config.localRetry != nil { c.append(EventType.speechLocal) }
         if config.ownerToken != nil, events.memoryLookup != nil { c.append(EventType.memoryLookup) }
@@ -1371,10 +1371,12 @@ public final class ClientSession {
         config.mode == .background && config.captureMode == .screen && config.targetApp == nil
     }
 
-    private var offersMenus: Bool {
+    private var offersSettings: Bool {
         config.ownerToken?.isEmpty == false && live == nil && liveRequest == nil && config.targetApp == nil && config.captureMode == .screen
-            && (config.mode == .background || config.mode == .drive && config.driveConsent)
+            && (config.mode == .dryRun || config.mode == .background || config.mode == .drive && config.driveConsent)
     }
+
+    private var offersMenus: Bool { offersSettings && config.mode != .dryRun }
 
     private func beginDriveRequest(recording: Bool) {
         work.async { [executor] in executor.clearTextTarget() }
@@ -1895,6 +1897,14 @@ public final class ClientSession {
         }
         var menu: (DocumentMenu, DocumentWindow)?
         let find = cmd.find_menu == true, save = cmd.save_menu == true
+        if let settings = cmd.settings_pane {
+            guard settings, brainVerified, offersSettings, share, mapping != nil, cmd.frame_seq != nil,
+                  cmd.mode == config.mode.rawValue || cmd.mode == "dry-run", case .open(let name) = command,
+                  cmd.line == "open \"\(name)\"", cmd.password_field != true,
+                  !find, !save, cmd.json_edit == nil, cmd.browser_only != true, cmd.front_revision == nil,
+                  cmd.target == nil, cmd.element == nil, cmd.image == nil, cmd.edit_only != true, cmd.ax_only != true
+            else { return finish(cmd, .staleTarget) }
+        }
         if find || save || cmd.json_edit != nil {
             guard share, offersMenus, cmd.browser_only != true, let frontDocument,
                   cmd.front_revision != nil, cmd.frame_seq != nil, mapping != nil, cmd.mode == config.mode.rawValue,
@@ -1990,7 +2000,7 @@ public final class ClientSession {
         let revision = viewRevision, hidden = controlsHidden
         let keys = ["type", "press", "hold"].contains(command.verb)
         if keys, hidden, password == nil { return finish(cmd, .refused("input_focus_changed")) }
-        let sensitive = entry != nil || keys
+        let sensitive = entry != nil || keys || cmd.settings_pane == true
         let positioned = sensitive || target != nil || bound != nil
         let expected = command.isMutating || command.verb == "move" ? cmd.front_revision : nil
         let pointID = command.isMutating ? cmd.point_id : nil
@@ -2077,28 +2087,29 @@ public final class ClientSession {
                                              axOnly: cmd.ax_only == true, searchField: field, window: entry.window)
             } else {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
-                                      menu: menu)
+                                      menu: menu, settings: cmd.settings_pane == true)
             }
-            let web = out.via == "workspace" && out.observed["open"] == "url"
-            if web, case .open(let link) = command {
-                proof = backend.webApp.flatMap { self.readDestination(link, $0) }
-                backend.webApp = nil
+            let destination = out.via == "workspace" && (out.observed["open"] == "url" || out.observed["open"] == "settings")
+            if destination, case .open(let name) = command {
+                proof = backend.destinationApp.flatMap { self.readDestination(name, $0) }
+                backend.destinationApp = nil
             }
             if out.ok, let proof {
                 // Stop synchronizes with the input queue. Never wait for the UI on it.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let verified = proof.wait(milliseconds: web || save ? 1200 : 360) {
+                    let verified = proof.wait(milliseconds: destination || save ? 1200 : 360) {
                         self.generation == ticket && desktop?.available() != false && backend.targetAlive(proof.app)
                             && self.generationLock.withLock { self.viewRevision == revision }
                     }
                     DispatchQueue.main.async {
                         guard self.generation == ticket else { return }
-                        var result = web ? ExecOutcome.interrupted : out
+                        var result = destination ? ExecOutcome.interrupted : out
                         let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
                         if verified, self.sharesControls(), self.viewRevision == revision, pid == proof.app.pid,
+                           cmd.settings_pane != true || self.offersSettings,
                            backend.targetAlive(proof.app), bound == backend.capturedApp,
                            expected == nil || expected == self.frontRevision {
-                            if web {
+                            if destination {
                                 result = out
                                 result.observed["destination"] = "matched"
                             } else if let tab { result.observed["tab"] = tab.rawValue }
@@ -2115,7 +2126,7 @@ public final class ClientSession {
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if web { return self.finish(cmd, .interrupted) }
+                if destination { return self.finish(cmd, .interrupted) }
                 if self.viewRevision != revision, out.via == "ax-read" || command.isShow || (entry != nil && out.via == "dry-run") {
                     return self.finish(cmd, .staleTarget)
                 }
