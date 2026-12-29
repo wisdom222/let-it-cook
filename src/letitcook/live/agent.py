@@ -296,7 +296,8 @@ class LiveAgent:
     def review(self):
         """Only the action on the Mac can proceed. Keep listening for a spoken stop."""
         self.reviewing = True
-        self._interrupt(asyncio.current_task())
+        # A pointer worker may be asking on behalf of the tool that owns the turn.
+        self._interrupt(getattr(self.s, "acting_owner", None) or asyncio.current_task())
         self._pause_screen()
         try:
             yield
@@ -822,32 +823,38 @@ class LiveAgent:
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
-        batch, err = _batch("act", lines)
-        if err:
-            return {"ok": False, "done": [], "error": err}
-        generation = self.s.ring.generation
         done: list[str] = []
         turn = self._turn
+
+        def failed(reason):
+            # A queued Return can rely on an earlier click or edit from this turn.
+            if turn == self._turn:
+                self._turn += 1
+            return {"ok": False, "done": done, "error": reason}
+
+        batch, err = _batch("act", lines)
+        if err:
+            return failed(err)
+        generation = self.s.ring.generation
         async with self.act_lock:
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
             with self.s.live_turn() as held:
                 if not held:
-                    return {
-                        "ok": False,
-                        "done": done,
-                        "error": "busy: another action is running (task stop to cancel it)",
-                    }
+                    return failed("busy: another action is running (task stop to cancel it)")
                 for line in batch:
                     if turn != self._turn or self.reviewing:
                         return dict(INTERRUPTED, done=done)
                     points = []
                     resolved, err = await self._resolve_line(line, points=points)
+                    _check_cancelled()
+                    if turn != self._turn or self.reviewing:
+                        return dict(INTERRUPTED, done=done)
                     if self.s.ring.blocked(generation):
-                        return {"ok": False, "done": done, "error": "Screen capture paused. Find the target again."}
+                        return failed("Screen capture paused. Find the target again.")
                     if err:
-                        return {"ok": False, "done": done, "error": err}
+                        return failed(err)
                     if points:
                         out = await self.s.live_act([resolved], aim=LiveAim(self, self.ref_scope, points))
                     else:
@@ -859,9 +866,7 @@ class LiveAgent:
                         if out.status == "unverified":
                             self.restate = True
                             self.refs.clear()
-                        if out.status in ("denied", "unverified"):
-                            self._turn += 1
-                        return {"ok": False, "done": done, "error": status}
+                        return failed(status)
         return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:

@@ -2239,7 +2239,54 @@ def test_pointer_cleanup_cannot_mask_a_failed_or_denied_step(line):
             denied = line == "press cmd+tab"
             assert sent == ["move 3 4", "hold mouse"] + ([] if denied else [line]) + ["move 3 4", "release mouse"]
             assert not result["ok"] and result["error"].startswith("denied:" if denied else "error:")
-            assert agent._turn == int(denied) and agent.last_action[1] is None
+            assert agent._turn == 1 and agent.last_action[1] is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["approved", "declined", "timeout", "failed", "accepted"])
+def test_live_pointer_review_preserves_its_caller_and_protects_queued_keys(monkeypatch, case):
+    from letitcook.point.dexter import DexterPointer
+    from letitcook.safety.gate import SafetyGate, Verdict
+    from test_pointer import dexter, masked_jpeg, ring_with, rows
+
+    review = case in ("approved", "declined")
+    if case == "timeout":
+        monkeypatch.setattr("letitcook.point.dexter.STEP_TIMEOUT_S", 0.025)
+    if review:
+        monkeypatch.setattr(SafetyGate, "assess", AsyncMock(return_value=Verdict("confirm", "check target")))
+
+    async def run():
+        sent = []
+        steps = [(rows(0.3, 0.3, left=(1, 0, 0, 0)), None), (rows(0.5, 0.5), "complete")]
+        async with asyncio.timeout(3), dexter(steps) as (_, connect), mac_session() as s:
+            s.modes, s.mode, s.target_app = {"background"}, "background", "Fixture"
+            s.ring = ring_with(masked_jpeg())
+            s.pointer = lambda: DexterPointer("ws://localhost/ws", connect=connect)
+            a = s.live = LiveAgent(s, FakeLiveBackend(), None, None)
+
+            async def request(key, kind, timeout, **data):
+                if kind == "confirm.request":
+                    assert a.reviewing
+                    await asyncio.sleep(0)
+                    # Return also requires review if the focused field is unknown.
+                    return case in ("approved", "accepted")
+                sent.append(data["cmds"][0]["line"])
+                if case == "timeout":
+                    await asyncio.Future()
+                return {"ok": False, "error": "field gone"} if case == "failed" else {"ok": True}
+
+            s.request = request
+            for key, line in (("a", 'point "Select it"'), ("b", "press return")):
+                await a._on_event(LiveEvent("tool_call", name="act", call_id=key, args={"lines": [line]}))
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert a._answered["a"]["ok"] == (case in ("accepted", "approved"))
+            assert a._answered["b"]["ok"] == (case == "accepted"), (a._answered, sent)
+            assert a.restate == (case == "timeout")
+            assert sent == (
+                {"declined": [], "accepted": ["click 140 106", "press return"]}.get(case, ["click 140 106"])
+            )
+            assert not s.acting and not s.pending
 
     asyncio.run(run())
 

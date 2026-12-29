@@ -75,8 +75,9 @@ def rows(x, y, left=(0, 0, 0, 0), right=0, scroll=0):
 class FakeDexter:
     """Speaks protocol 106. Answers each requested obs with the next scripted step."""
 
-    def __init__(self, steps, capture=None):
+    def __init__(self, steps, capture=None, reply=pack):
         self.steps = list(steps)
+        self.reply = reply
         self.capture = capture if capture is not None else Rect(50, 40, 300, 220)
         self.seen = []  # (type, detail)
         self.obs_sizes = set()
@@ -94,7 +95,7 @@ class FakeDexter:
                 self.obs_sizes.add(Image.open(BytesIO(raw["frame"])).size)
                 await ws.send(pack("warmup_done"))
             elif kind == "session_begin":
-                await ws.send(pack("session_ready", session_id=raw["session_id"]))
+                await ws.send(self.reply("session_ready", session_id=raw["session_id"]))
             elif kind == "session_end":
                 await ws.send(pack("session_ended", session_id=raw["session_id"]))
             elif kind == "obs":
@@ -111,7 +112,7 @@ class FakeDexter:
                     )
                     if status:
                         msg["step_status"] = status
-                    await ws.send(pack("actions", **msg))
+                    await ws.send(self.reply("actions", **msg))
 
 
 @asynccontextmanager
@@ -181,21 +182,26 @@ def test_lane_maps_gestures_to_gated_letitcook_lines():
     cap = Rect(50, 40, 300, 200)
     lane = Lane(cap)
 
-    assert lane.lines(Gesture("move", 0.5, 0.5)) == ["move 200 140"]
-    assert lane.lines(Gesture("move", 0.501, 0.5)) == []  # under 3 px
-    assert lane.lines(Gesture("click", 0.0, 0.0)) == ["click 50 40"]
-    assert lane.lines(Gesture("double", 1.0, 1.0)) == ["double 349 239"]  # clamped inside the capture
-    assert lane.lines(Gesture("right", 0.5, 0.5)) == ["click 200 140 right"]
-    assert lane.lines(Gesture("scroll", 0.5, 0.5, ticks=2)) == ["scroll 200 140 0 -80"]  # up
-    assert lane.lines(Gesture("scroll", 0.5, 0.5, ticks=-1)) == ["scroll 200 140 0 40"]  # down
+    def mapped(gesture):
+        lines = lane.lines(gesture)
+        for line in lines:
+            assert isinstance(parse_line(line, width=400, height=300), Command), line
+        return lines
+
+    assert mapped(Gesture("move", 0.5, 0.5)) == ["move 200 140"]
+    assert mapped(Gesture("move", 0.501, 0.5)) == []  # under 3 px
+    assert mapped(Gesture("click", 0.0, 0.0)) == ["click 50 40"]
+    assert mapped(Gesture("double", 1.0, 1.0)) == ["double 349 239"]  # clamped inside the capture
+    assert mapped(Gesture("right", 0.5, 0.5)) == ["click 200 140 right"]
+    assert mapped(Gesture("scroll", 0.5, 0.5, ticks=2)) == ["scroll 200 140 0 -80"]  # up
+    assert mapped(Gesture("scroll", 0.5, 0.5, ticks=-1)) == ["scroll 200 140 0 40"]  # down
     # A hold presses nothing; the release sends one drag (or a click if it did not move).
-    assert lane.lines(Gesture("hold", 0.1, 0.1)) == []
-    assert lane.lines(Gesture("hold", 0.5, 0.1)) == []
-    assert lane.lines(Gesture("release", 0.9, 0.1)) == ["drag 80 60 320 60"]
-    assert lane.lines(Gesture("hold", 0.1, 0.1)) == []
-    assert lane.lines(Gesture("release", 0.1, 0.1)) == ["click 80 60"]
-    for line in lane.sent:
-        assert isinstance(parse_line(line, width=400, height=300), Command), line
+    assert mapped(Gesture("hold", 0.1, 0.1)) == []
+    assert mapped(Gesture("hold", 0.5, 0.1)) == []
+    assert mapped(Gesture("release", 0.9, 0.1)) == ["drag 80 60 320 60"]
+    assert mapped(Gesture("hold", 0.1, 0.1)) == []
+    assert mapped(Gesture("release", 0.1, 0.1)) == ["click 80 60"]
+    assert mapped(Gesture("release", 0.1, 0.1)) == []  # no click on a duplicate release
 
 
 def test_point_line_grammar():
@@ -247,11 +253,15 @@ def test_pointer_times_out_without_the_last_command_ack(monkeypatch):
     async def go():
         async with dexter(steps) as (fake, connect):
             p = DexterPointer("ws://127.0.0.1:8770/ws", max_seconds=3, connect=connect)
-            return await p.point("Click Search", frames=ring_with(masked_jpeg()), dispatch=dispatch)
+            result = await p.point("Click Search", frames=ring_with(masked_jpeg()), dispatch=dispatch)
+            assert len(fake.steps) == 1
+            return result
 
     result = asyncio.run(go())
     assert lines == ["click 200 150"]
-    assert result.steps == 2 and result.status == "timeout"
+    # The Mac hasn't acknowledged step one. Neither a second click nor
+    # the model's early "complete" can bypass that outstanding receipt.
+    assert result.steps == 1 and result.status == "timeout"
     assert "acknowledgement" in result.detail
 
 
@@ -260,6 +270,76 @@ def test_dry_run_stops_after_the_first_press():
     result, lines, _ = asyncio.run(run_pointer(steps, stop_after_press=True))
     assert result.status == "pressed" and lines == ["move 110 84", "double 110 84"]
     assert result.first_press_ms is not None
+
+
+@pytest.mark.parametrize("change", ["session", "frame", "duplicate", "pause", "window", "crop", "back"])
+def test_a_pointer_reply_only_applies_to_its_request_and_view(change):
+    ring = ring_with(masked_jpeg())
+    seen = []
+    click = rows(0.3, 0.3, left=(1, 0, 0, 0)), None
+
+    def reply(kind, **data):
+        if kind == "session_ready" and change == "session":
+            data["session_id"] = "other"
+        if kind == "actions":
+            if change == "frame":
+                data["read_frame_id"] -= 1
+            elif change == "duplicate":
+                data["read_frame_id"] = 0
+            elif change == "pause":
+                ring.set_held(True)
+            elif change in ("window", "crop", "back"):
+                meta = {"region": [20, 40, W, H]} if change == "crop" else {"window_revision": 2}
+                ring.push(Frame(masked_jpeg(), W, H, 0.1, meta=meta))
+                if change == "back":
+                    ring.push(Frame(masked_jpeg(), W, H, 0.2))
+        return pack(kind, **data)
+
+    async def dispatch(line):
+        seen.append(line)
+        return True
+
+    async def go():
+        async with dexter([click, click, (rows(0.3, 0.3), "complete")], reply=reply) as (_, connect):
+            p = DexterPointer("ws://localhost/ws", max_seconds=1, connect=connect)
+            return await p.point("Click", frames=ring, dispatch=dispatch)
+
+    assert asyncio.run(go()).status == "error"
+    assert seen == (["click 140 106"] if change == "duplicate" else [])
+
+
+@pytest.mark.parametrize("reason", ["stop", "cancel", "timeout"])
+def test_no_next_gesture_while_the_mac_is_busy(reason):
+    async def go():
+        click = rows(0.3, 0.3, left=(1, 0, 0, 0)), None
+        started = asyncio.Event()
+        seen = []
+
+        async def dispatch(line):
+            seen.append(line)
+            started.set()
+            await asyncio.Future()
+
+        async with asyncio.timeout(2), dexter([click, click]) as (server, connect):
+            p = DexterPointer("ws://localhost/ws", max_seconds=0.25, connect=connect)
+            task = asyncio.create_task(
+                p.point(
+                    "Click",
+                    frames=ring_with(masked_jpeg()),
+                    dispatch=dispatch,
+                    should_stop=lambda: reason == "stop" and started.is_set(),
+                )
+            )
+            await started.wait()
+            if reason == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert (await task).status == ("stopped" if reason == "stop" else "timeout")
+            assert len(server.steps) == 1 and seen == ["click 140 106"]
+
+    asyncio.run(go())
 
 
 def test_frame_guard_refuses_before_anything_is_sent():
@@ -312,7 +392,7 @@ def test_repeated_presses_stop_at_the_limit():
     steps = [(rows(0.3, 0.3, left=(1, 0, 0, 0)), None)] * 20
     result, lines, _ = asyncio.run(run_pointer(steps))
     assert result.status == "stopped" and "press limit" in result.detail
-    assert lines == ["click 140 106", "click 140 106"]
+    assert lines == result.lines == ["click 140 106", "click 140 106"]
 
 
 def test_unreachable_server_is_an_error_not_a_crash():

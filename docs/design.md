@@ -105,6 +105,8 @@ The Mac skips field values during Live lookup. The service keeps nearby control 
 
 Live and Insert use the [dispatch verdict and Mac acknowledgement](../src/letitcook/server/session.py). Quoted names, error messages and a successful mouse release cannot override a failed step. A failed pointer instruction cancels the rest of that plan or batch. After an attempted pointer action, a failure also stops automatic replanning to avoid a second click.
 
+The optional [pointer service](../src/letitcook/point/dexter.py) accepts one reply per requested frame in the active session. While the Mac reviews or acknowledges a gesture, the service receives no more frames. A pause or a change of window, display or crop invalidates the request. A timeout after dispatch leaves delivery uncertain. Live discards follow-up keys waiting on the failed action.
+
 After Live input, [check](../src/letitcook/live/agent.py) waits up to 1.2 seconds for changed pixels in the same view. It uses the Mac’s input and capture times, so a screenshot can arrive before the receipt. A late pre-input repaint updates the baseline. The planner and Live both discard verdicts if the view changes during review, the inspected frame leaves the eight-frame buffer or the verifier returns 0.5. The offline safety checker cannot confirm a visual outcome. Unrelated animations can leave a task unverified. Check the app before repeating an action.
 
 When an instruction fails to parse, later actions in that reply cannot submit an old field value or declare success. The service releases its held input before replanning. A token limit or a gap in a restarted reply discards the unfinished line. A normal end of stream still accepts a final line without a newline.

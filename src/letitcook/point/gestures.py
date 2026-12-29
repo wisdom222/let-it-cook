@@ -15,7 +15,7 @@ a run that stops mid-hold leaves no button down in the target app.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .wire import Rect
 
@@ -70,7 +70,6 @@ class Lane:
     capture: Rect
     cursor: tuple[int, int] | None = None  # last commanded point, frame px
     hold_from: tuple[int, int] | None = None
-    sent: list[str] = field(default_factory=list)
 
     @property
     def held(self) -> bool:
@@ -78,40 +77,26 @@ class Lane:
 
     def lines(self, g: Gesture) -> list[str]:
         x, y = to_px(g.x, g.y, self.capture)
-        out: list[str] = []
+        start, self.hold_from = self.hold_from, None
+        if g.kind == "move" and self.cursor:
+            # Compare jitter to the last move actually sent.
+            if abs(self.cursor[0] - x) + abs(self.cursor[1] - y) < MOVE_MIN_PX:
+                return []
+        self.cursor = x, y
         if g.kind == "hold":
-            if self.hold_from is None:
-                self.hold_from = (x, y)
-        elif g.kind == "release":
-            sx, sy = self.hold_from or (x, y)
-            self.hold_from = None
+            self.hold_from = start or self.cursor
+        elif g.kind == "release" and start:
+            sx, sy = start
             if abs(sx - x) + abs(sy - y) < DRAG_MIN_PX:
-                out.append(f"click {sx} {sy}")
-            else:
-                out.append(f"drag {sx} {sy} {x} {y}")
-        elif self.held:
-            # Any other gesture while a hold is pending: Dexter changed its
-            # mind. Drop the hold (nothing was pressed) and do the gesture.
-            self.hold_from = None
-        if g.kind == "click":
-            out.append(f"click {x} {y}")
-        elif g.kind == "double":
-            out.append(f"double {x} {y}")
+                return [f"click {sx} {sy}"]
+            return [f"drag {sx} {sy} {x} {y}"]
+        elif g.kind in ("click", "double", "move"):
+            return [f"{g.kind} {x} {y}"]
         elif g.kind == "right":
-            out.append(f"click {x} {y} right")
+            return [f"click {x} {y} right"]
         elif g.kind == "scroll":
-            out.append(f"scroll {x} {y} 0 {-g.ticks * SCROLL_PX}")
-        elif g.kind == "move":
-            last = self.cursor
-            if last is None or abs(last[0] - x) + abs(last[1] - y) >= MOVE_MIN_PX:
-                out.append(f"move {x} {y}")
-                # Only a sent move changes where the pointer really is; a
-                # dropped step must stay measured from the last one sent.
-                self.cursor = (x, y)
-        else:
-            self.cursor = (x, y)
-        self.sent.extend(out)
-        return out
+            return [f"scroll {x} {y} 0 {-g.ticks * SCROLL_PX}"]
+        return []
 
 
 def presses_twice(rows, threshold: float = 0.5) -> bool:

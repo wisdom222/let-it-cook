@@ -23,6 +23,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -111,10 +112,8 @@ async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect:
             f"{url} answered but not as a dexter-server ({type(exc).__name__}: {str(exc)[:120]})"
         ) from exc
     finally:
-        try:
+        with suppress(Exception):
             await ws.close()
-        except Exception:
-            pass
     ms = (time.perf_counter() - t0) * 1000
     return f"model {cfg.model or 'unnamed'}, {cfg.control_hz} Hz, handshake {ms:.0f} ms"
 
@@ -135,7 +134,7 @@ class _Steps:
 
     stride: int
     last_request: int | None = None
-    awaiting: bool = False
+    sent_at: float | None = None
     request_after: int = 0
     steps_end: int = 0
     rows: deque = field(default_factory=deque)  # (frame_id, row) to report as state
@@ -143,20 +142,24 @@ class _Steps:
     def due(self, frame: int) -> bool:
         if self.last_request is None:
             return True
-        return not self.awaiting and frame >= self.request_after and frame - self.last_request >= self.stride
+        return self.sent_at is None and frame >= self.request_after and frame - self.last_request >= self.stride
 
     def requested(self, frame: int) -> None:
         self.last_request = frame
-        self.awaiting = True
+        self.sent_at = time.perf_counter()
 
-    def take(self, actions: wire.Actions, frame: int) -> None:
+    def take(self, actions: wire.Actions, frame: int) -> float:
+        if self.sent_at is None or actions.read_frame_id != self.last_request:
+            raise PointerError("actions do not match the requested frame")
+        elapsed = (time.perf_counter() - self.sent_at) * 1000
         start = max(frame, self.steps_end)
         end = start + len(actions.rows)
         self.steps_end = end
-        self.awaiting = False
+        self.sent_at = None
         offset = actions.first_frame_id - actions.read_frame_id
         self.request_after = end if presses_twice(actions.rows) else start + max(1, len(actions.rows) - offset)
         self.rows.extend((start + i, row) for i, row in enumerate(actions.rows))
+        return elapsed
 
 
 class DexterPointer:
@@ -251,14 +254,31 @@ class DexterPointer:
         double click, right click, drag or scroll line ran. Dry-run uses it:
         nothing changes on screen there, so Dexter would never see "done".
         """
-        self._stop_after_press = stop_after_press
         if not instruction.strip():
             return PointResult("error", "empty instruction")
+        if should_stop():
+            return PointResult("stopped", "interrupted")
         t_start = time.perf_counter()
-        frame = frames.newest()
+        frame = frames.visible()
         if frame is None:
             return PointResult("error", "no frame")
+        previous = frame
+
+        async def current(*, setup=False):
+            nonlocal previous
+            if frames.split:
+                await frames.wait_metadata()
+            latest = frames.visible()
+            if not latest or not frames.described(latest) or not latest.same_view(previous):
+                raise PointerError("pointer view changed")
+            # Setup can take longer than the ring holds. During playback check every intervening view.
+            if not setup and latest is not previous and not frames.for_turn(1, previous)[1]:
+                raise PointerError("pointer view interrupted")
+            previous = latest
+            return latest
+
         try:
+            frame = await current()
             img = self._source(frame)
         except Exception as exc:
             return PointResult("error", f"frame guard: {exc}")
@@ -267,7 +287,9 @@ class DexterPointer:
         except Exception as exc:
             return PointResult("error", f"cannot reach dexter-server at {self.url}: {type(exc).__name__}")
         try:
-            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop, t_start)
+            return await self._session(
+                ws, instruction, current, frame, img, dispatch, should_stop, t_start, stop_after_press
+            )
         except (PointerError, wire.WireError) as exc:
             return PointResult("error", str(exc)[:300])
         except (OSError, TimeoutError) as exc:
@@ -275,12 +297,12 @@ class DexterPointer:
         except Exception as exc:  # websockets.ConnectionClosed and friends
             return PointResult("error", f"dexter-server: {type(exc).__name__}: {str(exc)[:200]}")
         finally:
-            try:
+            with suppress(Exception):
                 await ws.close()
-            except Exception:
-                pass
 
-    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start) -> PointResult:
+    async def _session(
+        self, ws, instruction, current, frame, img, dispatch, should_stop, t_start, stop_after_press
+    ) -> PointResult:
         await ws.send(wire.config(self.package_version))
         _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S)
         if not cfg.image_on_every_capture or cfg.combine != "play_steps":
@@ -302,140 +324,113 @@ class DexterPointer:
         lane = Lane(capture, cursor=(capture.x + capture.w // 2, capture.y + capture.h // 2))
         if should_stop():
             return PointResult("stopped", "interrupted")
+        await current(setup=True)
         await ws.send(wire.warmup(self._encode(img, capture, lane.cursor)))
         await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S)
         sid = "ff_" + uuid.uuid4().hex[:20]
         await ws.send(wire.session("session_begin", sid))
-        await self._expect(ws, {"session_ready"}, OPEN_TIMEOUT_S)
+        _, ready = await self._expect(ws, {"session_ready"}, OPEN_TIMEOUT_S)
+        if ready != sid:
+            raise PointerError("unexpected pointer session")
         result = PointResult("timeout", capture=capture)
         result.setup_ms = (time.perf_counter() - t_start) * 1000
         try:
-            await self._play(ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result)
+            if should_stop():
+                return PointResult("stopped", "interrupted")
+            await current(setup=True)
+            await self._play(
+                ws, sid, cfg, instruction, current, frame, img, lane, dispatch, should_stop, result, stop_after_press
+            )
         finally:
-            result.lines = list(lane.sent)
-            try:
+            with suppress(Exception):
                 await ws.send(wire.session("session_end", sid))
                 await self._expect(ws, {"session_ended"}, 2.0)
-            except Exception:
-                pass
         return result
 
-    async def _play(self, ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result):
+    async def _play(
+        self, ws, sid, cfg, instruction, current, frame, img, lane, dispatch, should_stop, result, stop_after_press
+    ):
         hz = cfg.control_hz
         steps = _Steps(cfg.request_stride)
-        queue: asyncio.Queue = asyncio.Queue()
-        failed: list[str] = []
-        requested_at: dict[int, float] = {}
-        state = [0.5, 0.5, 0.0, 0.0, 0.0]
         cx, cy = lane.cursor
-        state[0], state[1] = (cx - lane.capture.x) / lane.capture.w, (cy - lane.capture.y) / lane.capture.h
+        state = [(cx - lane.capture.x) / lane.capture.w, (cy - lane.capture.y) / lane.capture.h, 0.0, 0.0, 0.0]
         t0 = time.perf_counter()
-        ending: list[str] = []
-        used = {False: 0, True: 0}  # click-like presses, scrolls
-        dropped: list[str] = []
+        dispatching = False
+        wake = asyncio.Event()
 
-        def drop(reason: str) -> None:
-            """End with an error and send none of the lines still queued."""
-            dropped.append(reason)
-            result.status, result.detail = "error", reason
-            while not queue.empty():
-                queue.get_nowait()
-
-        def frame_now() -> int:
-            return int((time.perf_counter() - t0) * hz)
-
-        async def sender() -> None:
-            # In order, one at a time: each line waits for the gate and the client.
-            while True:
-                line = await queue.get()
-                if line is None or dropped:
-                    return
-                try:
-                    ok = await dispatch(line)
-                except Exception as exc:
-                    ok = False
-                    failed.append(f"{line}: {type(exc).__name__}")
-                if not ok:
-                    failed.append(line)
-                    return
-                if result.first_press_ms is None and line.split()[0] in PRESSES:
-                    result.first_press_ms = (time.perf_counter() - t0) * 1000
-                    if self._stop_after_press:
-                        ending.append("pressed")
-                        return
-
-        async def receiver() -> None:
+        async def receiver():
+            nonlocal dispatching
+            presses = scrolls = 0
             while True:
                 kind, value = wire.decode(await ws.recv())
-                if kind != "actions":
-                    if kind in ("obs_ack", "keepalive"):
-                        continue
-                    raise PointerError(f"unexpected {kind} during a session")
-                if value.session_id != sid:
-                    raise PointerError("actions for another session")
-                sent = requested_at.pop(value.read_frame_id, None)
-                if sent is not None:
-                    result.step_ms.append((time.perf_counter() - sent) * 1000)
+                if kind in ("obs_ack", "keepalive"):
+                    continue
+                if kind != "actions" or value.session_id != sid:
+                    raise PointerError("unexpected pointer reply")
+                await current()
+                result.step_ms.append(steps.take(value, int((time.perf_counter() - t0) * hz)))
                 result.inference_ms.append(value.inference_ms)
                 result.steps += 1
-                steps.take(value, frame_now())
+                if should_stop():
+                    return "stopped", "interrupted"
+                if time.perf_counter() - t0 >= self.max_seconds:
+                    return "timeout", "pointer deadline passed"
                 if value.step_status in ("complete", "impossible"):
-                    ending.append("done" if value.step_status == "complete" else "impossible")
-                    return
+                    return ("done" if value.step_status == "complete" else "impossible"), ""
                 g = classify(value.rows, lane.held, cfg.button_threshold, cfg.scroll_threshold, cfg.scroll_gain)
                 for line in lane.lines(g):
                     verb = line.split()[0]
-                    used[verb == "scroll"] += verb in PRESSES
-                    if used[False] > self.max_presses or used[True] > self.max_scrolls:
-                        # The screen did not show the effect Dexter wanted, so it
-                        # presses again. Never repeat a click without limit.
-                        result.detail = f"press limit ({self.max_presses} clicks, {self.max_scrolls} scrolls) reached"
-                        ending.append("stopped")
-                        return
-                    queue.put_nowait(line)
+                    scrolls += verb == "scroll"
+                    presses += verb in PRESSES and verb != "scroll"
+                    if presses > self.max_presses or scrolls > self.max_scrolls:
+                        return "stopped", f"press limit ({self.max_presses} clicks, {self.max_scrolls} scrolls) reached"
+                    # Never ask for another gesture on a screen that predates this receipt.
+                    dispatching = True
+                    result.lines.append(line)
+                    try:
+                        async with asyncio.timeout(STEP_TIMEOUT_S):
+                            if not await dispatch(line):
+                                return "stopped", f"command not run: {line}"
+                    except TimeoutError:
+                        return "timeout", "waiting for command acknowledgement"
+                    dispatching = False
+                    wake.set()
+                    if result.first_press_ms is None and verb in PRESSES:
+                        result.first_press_ms = (time.perf_counter() - t0) * 1000
+                        if stop_after_press:
+                            return "pressed", ""
 
         await ws.send(wire.instruction(sid, instruction, 0))
-        send_task = asyncio.create_task(sender())
-        recv_task = asyncio.create_task(receiver())
-        seq = frame.seq
-        cached: tuple = (None, b"")
-        last_frame_id = -1
+        task = asyncio.create_task(receiver())
+        task.add_done_callback(lambda _: wake.set())
+        seq, key = frame.seq, None
+        last = -1
         try:
-            while True:
-                if ending:
-                    result.status = ending[0]
-                    break
-                if recv_task.done():
-                    recv_task.result()  # raises what broke the stream
-                    result.status = ending[0] if ending else "error"
-                    break
-                if failed or send_task.done():
-                    result.status, result.detail = "stopped", f"command not run: {failed[0] if failed else '?'}"
-                    break
-                await asyncio.sleep(0)  # let the sender and receiver run between ticks
+            while not task.done():
                 if should_stop():
                     result.status, result.detail = "stopped", "interrupted"
+                    return
+                elapsed = time.perf_counter() - t0
+                if elapsed >= self.max_seconds:
+                    result.status, result.detail = "timeout", f"no done after {self.max_seconds:g} s"
+                    return
+                fid = int(elapsed * hz)
+                newest = await current()
+                if task.done():
                     break
-                if time.perf_counter() - t0 > self.max_seconds:
-                    result.status, result.detail = "timeout", f"no done after {self.max_seconds:.0f} s"
-                    break
-                fid = frame_now()
-                if fid <= last_frame_id:
-                    await asyncio.sleep((last_frame_id + 1) / hz - (time.perf_counter() - t0))
+                if dispatching or fid <= last:
+                    # A late receipt can make the next request due between timer ticks.
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(min((fid + 1) / hz, self.max_seconds) - elapsed):
+                            await wake.wait()
+                    wake.clear()
                     continue
-                last_frame_id = fid
-                newest = frames.newest()
-                if newest is not None and newest.seq != seq:
-                    if (newest.width, newest.height) != (frame.width, frame.height):
-                        # The app crop changed (window resized or moved to
-                        # another display): pending points are in the old frame.
-                        drop("frame size changed")
-                        break
+                last = fid
+                if newest.seq != seq:
                     try:
-                        img = self._source(newest)  # guard every new frame
+                        img = self._source(newest)
                     except Exception as exc:
-                        drop(f"frame guard refused a frame mid-run: {str(exc)[:200]}")
-                        break
+                        raise PointerError(f"frame guard refused a frame mid-run: {str(exc)[:200]}") from exc
                     seq = newest.seq
                 while steps.rows and steps.rows[0][0] <= fid:
                     _, row = steps.rows.popleft()
@@ -449,28 +444,14 @@ class DexterPointer:
                 request = steps.due(fid)
                 if request:
                     steps.requested(fid)
-                    requested_at[fid] = time.perf_counter()
-                key = (seq, _cursor_px(state, lane.capture))
-                if key != cached[0]:
-                    cached = (key, self._encode(img, lane.capture, key[1]))
-                jpeg = cached[1]
+                cursor = to_px(state[0], state[1], lane.capture) if self.draw_cursor else None
+                if key != (seq, cursor):
+                    key = seq, cursor
+                    jpeg = self._encode(img, lane.capture, cursor)
                 await ws.send(wire.obs(sid, jpeg, tuple(state), fid, fid / hz, request))
-                state[4] = 0.0  # a scroll is reported once
+                state[4] = 0.0
+                await asyncio.sleep(0)
+            result.status, result.detail = task.result()
         finally:
-            recv_task.cancel()
-            queue.put_nowait(None)
-            await asyncio.gather(recv_task, return_exceptions=True)
-            # Let lines already decided finish: they are short and gated.
-            try:
-                async with asyncio.timeout(STEP_TIMEOUT_S):
-                    await send_task
-            except TimeoutError:
-                send_task.cancel()
-                if result.status == "done":
-                    result.status, result.detail = "timeout", "waiting for command acknowledgement"
-            if failed and result.status not in ("stopped", "error"):
-                result.status, result.detail = "stopped", f"command not run: {failed[0]}"
-
-
-def _cursor_px(state, capture: Rect) -> tuple[int, int]:
-    return to_px(state[0], state[1], capture)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import json
 import re
@@ -10,7 +11,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain, sends_keys
+from ..brain.loop import STOPPED_BEFORE_SEND, UNVERIFIED_INPUT, Brain, sends_keys
 from ..capture.gate import crops
 from ..clock import ActionTiming, client_seconds
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, POINTER, Command
@@ -693,6 +694,11 @@ class SessionBrain(Brain):
                 self._skip_stopped(cmd, timing)
             else:
                 await super()._dispatch_checked(cmd, timing, frame, assessment, plan)
+        except asyncio.CancelledError:
+            # A pointer timeout can cancel a wait after the Mac received the click.
+            if not self.cfg.dry_run and cmd.verb in MUTATING and s.sent_cmd_id == timing.extra["cmd_id"]:
+                self.delivery_warning = UNVERIFIED_INPUT
+            raise
         finally:
             cmd_id = timing.extra["cmd_id"]  # an AX recheck has its own attempt
             if preview and s.sent_cmd_id != cmd_id:

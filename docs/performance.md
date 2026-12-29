@@ -778,6 +778,12 @@ A simulated Mac returned 192 combinations of English and Chinese text, quotes, b
 
 All six process orders gave the same counts. Successful two-key calls took 437.2, 196.1 and 196.8 µs respectively, measured as the median of six process medians. The cases stress receipt handling. They exclude real app input, speech and network latency and cannot estimate everyday failure rates.
 
+### Waiting for a pointer gesture
+
+We replayed 15 scenarios over a [local WebSocket](../tests/test_pointer.py) at 30 and 120 Hz, twice in each of six build orders. All three builds completed the 72 ordinary runs. The 288 other runs covered late acknowledgements, interruptions, changed views and mismatched or duplicate replies. Freefall 0.5.0 and [4ef0089](https://github.com/wisdom222/let-it-cook/commit/4ef0089) each passed 432 extra commands to the recording callback. With one gesture in flight the count was zero. A real safety gate or Mac could also refuse a command.
+
+At 30 Hz, median single / two-click times were 170 / 304 ms for Freefall, 170 / 303 ms for 4ef0089 and 137 / 270 ms after the change. Delaying the first receipt from 3 to 200 ms made the revised two-click path slower at 336 ms versus 303 ms for 4ef0089, with six frames uploaded versus nine. The revised version waits for the Mac before asking for a second gesture. Times include the local handshake and exclude model inference and physical input.
+
 ### Interrupting Live input
 
 We simulated Gemini Live with 12 English and Mandarin phrases, four packet orders and three scheduling patterns, repeated 12 times. Each run replayed the same call ID. We counted entries into a recording action handler. The cases included a final transcript before the call, a delayed ending, missing speech events and a model reply ending between fragments. Spoken output was off.
