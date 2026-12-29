@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.empty", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "speech.local", "open.active", "open.settings", "point.window", "point.read"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.empty", "live", "voice.out", "draw", "draw.visible", "routines", "routines.query", "memory.lookup", "memory.review", "search.edit", "search.site", "speech.local", "open.active", "open.settings", "point.window", "point.read"],
   "x-client-errors": ["stale_target", "capture_paused", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "ax-read", "ax-select-all", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "clipboard", "none"],
   "x-draw": {
@@ -635,12 +635,14 @@
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
         "password_line": {"type": "string", "minLength": 1, "description": "Compare this line byte for byte with a single command. Never display, announce or log it."},
-        "search_term": {"type": "string", "minLength": 1, "maxLength": 40}
+        "search_term": {"type": "string", "minLength": 1, "maxLength": 40},
+        "search_host": {"enum": ["www.google.com", "www.youtube.com", "github.com", "en.wikipedia.org", "zh.wikipedia.org"]}
       },
       "dependentSchemas": {"password_line": {"required": ["cmd_id"], "properties": {"cmd_id": {"type": "string", "minLength": 1}}}},
-      "if": {"required": ["search_term"]}, "then": {"properties": {"cmd_id": {"type": "null"}}},
+      "if": {"anyOf": [{"required": ["search_term"]}, {"required": ["search_host"]}]}, "then": {"properties": {"cmd_id": {"type": "null"}}},
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
-                   {"confirm_id": "0005", "cmd_id": null, "summary": "Search for “jv”", "search_term": "jv", "countdown_s": 60}]
+                   {"confirm_id": "0005", "cmd_id": null, "summary": "Search for “jv”", "search_term": "jv", "countdown_s": 60},
+                   {"confirm_id": "0006", "summary": "Send “Swift” to github.com in your browser?", "search_host": "github.com", "search_term": "Swift", "countdown_s": 60}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",

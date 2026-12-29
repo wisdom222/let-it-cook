@@ -53,6 +53,11 @@ extension FlightDispatchTests {
         }
     }
 
+    @MainActor @Test(arguments: ["handoff", "detour", "before"])
+    func reviewedLinkMayActivateOnlyItsOwnBrowser(_ scenario: String) async throws {
+        try await verifyDestination(mode: .drive, scenario: scenario, settings: false)
+    }
+
     @MainActor private func verifyDestination(mode: InputMode, scenario: String, settings: Bool) async throws {
         var cfg = SessionConfig()
         if settings { cfg.ownerToken = "paired" }
@@ -64,10 +69,11 @@ extension FlightDispatchTests {
         let app = try #require(ProcessIdentity.of(getppid()))
         let url = settings ? "Bluetooth Settings" : "https://example.org/docs?p=1#start"
         var opens = 0, probes = 0, entered = false
-        var current = true
+        let handoff = ["handoff", "detour", "before"].contains(scenario)
+        var current = true, front = handoff ? getpid() : app.pid
         s.readingFocus = true
         s.executor.injected = InjectedInput()
-        s.executor.frontmostPID = { current ? app.pid : nil }
+        s.executor.frontmostPID = { current ? front : nil }
         s.executor.defaultHandler = { _ in URL(fileURLWithPath: "/tmp/Browser.app") }
         s.executor.runningPID = { _ in current ? app.pid : nil }
         s.executor.performOpen = { [weak s] target, active in
@@ -81,7 +87,7 @@ extension FlightDispatchTests {
         s.history.record(seq: 1, ts: 0, changedRect: nil)
         s.publishState()
         let resume = DispatchSemaphore(value: 0)
-        let blocked = ["stop", "moved", "layout", "secure", "unreported"].contains(scenario)
+        let blocked = ["stop", "moved", "layout", "secure", "unreported", "handoff", "detour"].contains(scenario)
         s.readDestination = { address, owner in
             #expect(address == url && owner == app)
             if scenario == "missing" { return nil }
@@ -97,6 +103,8 @@ extension FlightDispatchTests {
         }
         var cmd = WireCommand(cmdID: "link", line: "open \"\(url)\"", frameSeq: 1, mode: mode.rawValue)
         if settings { cmd.settings_pane = true }
+        if handoff { cmd.front_revision = try #require(s.lastState?.front_revision) }
+        if scenario == "before" { s.noteFront(app.pid) }
         var result: ExecOutcome?
         s.events.commandDone = { _, out in result = out }
         s.queue = [cmd]
@@ -107,6 +115,10 @@ extension FlightDispatchTests {
             switch scenario {
             case "stop": s.userStop()
             case "layout": s.latest?.display.x += 1
+            case "handoff", "detour":
+                if scenario == "detour" { s.noteFront(nil) }
+                front = app.pid
+                s.noteFront(front)
             case "secure", "unreported":
                 s.secureInput = { true }
                 if scenario == "secure" { s.publishState(force: true) }
@@ -114,13 +126,17 @@ extension FlightDispatchTests {
             }
             resume.signal()
         }
-        if scenario == "stop" {
+        if scenario == "before" {
+            await waitUntil { result != nil }
+            #expect(result?.error == "stale_target" && opens == 0 && probes == 0 && poster.log.isEmpty)
+            return
+        } else if scenario == "stop" {
             try await Task.sleep(for: .milliseconds(40))
             #expect(result == nil && !s.busy)
         } else {
             await waitUntil { result != nil }
             let out = try #require(result)
-            let ok = ["matched", "delayed"].contains(scenario)
+            let ok = ["matched", "delayed", "handoff"].contains(scenario)
             #expect(out.ok == ok)
             #expect(out.observed["destination"] == (ok ? "matched" : nil))
             if ok { #expect(out.observed["open"] == (settings ? "settings" : "url")) }

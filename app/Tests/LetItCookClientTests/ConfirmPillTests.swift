@@ -120,6 +120,46 @@ import LetItCookCore
         }
     }
 
+    @MainActor @Test(arguments: ["edit", "revised", "host", "private", "sharing", "secure", "unverified", "command", "headless"])
+    func aBrowserSearchAllowsAnEditOnlyOnThePairedScreen(_ scenario: String) throws {
+        var cfg = SessionConfig()
+        cfg.mode = .background
+        cfg.ownerToken = "fixture"
+        cfg.autoConfirm = true
+        cfg.captureMode = scenario == "private" ? .app : .screen
+        cfg.capture.includeOwnWindows = scenario == "sharing"
+        let overlay = OverlayController()
+        overlay.model.injectedReason = { nil }
+        let s = ClientSession(config: cfg, overlay: scenario == "headless" ? nil : overlay)
+        s.brainVerified = scenario != "unverified"
+        s.secureInput = { scenario == "secure" }
+        s.readingFocus = true
+        var sent = [Envelope]()
+        s.connection.sentTap = { if $0.type == EventType.confirmReply { sent.append($0) } }
+        var r = ConfirmRequest(confirmID: "one", cmdID: scenario == "command" ? "cmd" : nil,
+                               summary: "Send “Swift” to github.com in your browser?", countdown: 10)
+        r.search_host = scenario == "host" ? "github.com.example.org" : "github.com"
+        if scenario != "revised" { r.search_term = "Swift" }
+        s.confirm(r)
+        let model = overlay.model
+        if scenario == "revised" {
+            #expect(model.confirm?.summary == r.summary && model.confirm?.searchTerm == nil && sent.isEmpty)
+            model.answerConfirm(false)
+        } else if scenario == "edit" {
+            #expect(model.confirm?.searchTerm == "Swift" && sent.isEmpty)
+            model.editSearch("one")
+            model.editSearch("one", replacement: "Swift UI")
+        }
+        #expect(model.confirm == nil)
+        if scenario == "unverified" {
+            #expect(sent.isEmpty)  // no traffic before the owner proof
+            return
+        }
+        let reply = try #require(sent.first).payload(ConfirmReply.self)
+        #expect(sent.count == 1 && !reply.approved)
+        #expect(reply.correction == (scenario == "edit" ? "Swift UI" : nil))
+    }
+
     @MainActor @Test(arguments: [SecureFieldMask.Hold.movingDisplay, .noAccess, .captureStopped])
     func losingTheScreenDeclinesOpenAndLateApprovals(_ reason: SecureFieldMask.Hold) {
         let overlay = OverlayController()

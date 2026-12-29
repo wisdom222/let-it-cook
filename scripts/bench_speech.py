@@ -13,6 +13,7 @@ import unicodedata
 import wave
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from letitcook import instant
 from letitcook.audio import local_speech
@@ -108,7 +109,7 @@ async def challenge(recognizer, args):
         runs = list(itertools.product(case["voices"], case["rates"]))
         if args.quick:
             runs = runs[:1]
-        hits = wrong = false = 0
+        hits = wrong = false = wrong_site = 0
         for (name, rate), text in itertools.product(runs, [*requests, *other]):
             pcm = synthesize(voices.get(name, name), rate, text)
             early = EarlyTranscriber(stt, 24000)
@@ -121,6 +122,17 @@ async def challenge(recognizer, args):
             heard = clean_transcript(raw if raw is not None else await stt.transcribe(pcm, 24000))
             if bank == "stops":
                 found = is_stop(heard) or None
+            elif bank == "sites":
+                found = None
+                if not is_stop(heard) and not instant.needs_restatement(heard):
+                    try:
+                        search = instant.site_search(heard)
+                    except instant.InstantError:
+                        search = None
+                    if search:
+                        url = urlsplit(search.text)
+                        found = [url.hostname, parse_qsl(url.query)[0][1].lower()]
+                        wrong_site += text in requests and found[0] != requests[text][0]
             elif bank == "settings":
                 action = (
                     None
@@ -146,6 +158,11 @@ async def challenge(recognizer, args):
         errors = f"{false}/{len(runs) * len(other)}"
         if bank == "stops":
             print(f"{group} {score} stops, {errors} false stops")
+        elif bank == "sites":
+            print(
+                f"{group} {score} exact, {wrong_site} wrong sites, {wrong - wrong_site} wrong terms, {errors} false reviews"
+            )
+            failed |= bool(wrong_site or false)
         elif bank == "digits":
             print(f"{group} {score} correct keys, {wrong} wrong, {errors} false key proposals")
             failed |= bool(wrong)
@@ -167,6 +184,7 @@ def main():
         ("interruptions", "stops", "Measure missed and false voice stops separately"),
         ("switches", "switches", "Score direct Mac app switches and false actions"),
         ("settings", "settings", "Score System Settings pages and false actions"),
+        ("sites", "sites", "Score the host and term before browser search approval"),
         ("digits", "digits", "Score digit keys and false key proposals before review"),
     ):
         group.add_argument("--" + option, dest="bank", action="store_const", const=bank, help=help_text)

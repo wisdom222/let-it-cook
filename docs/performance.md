@@ -86,6 +86,18 @@ Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --settings --auto
 
 Exact names such as “notification” and “隐私权与安全性” helped. Flo and Sandy often produced unrelated transcripts even with a language hint. The revised parser proposed no wrong actions on the 384 requests or direct actions on the 256 distractors in either run. A generic app proposal in Freefall does not count as a page match. This development set tested neither planner recovery nor actual window navigation.
 
+### Reviewing a browser search
+
+Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --sites --auto` and repeat without `--auto`. The [256 synthetic clips](../tests/fixtures/voice-bench/sites.json) use 40 ms packets. A match requires the requested host and the decoded term, ignoring letter case. An incorrect term needs correction before approval. The test never opens a site.
+
+| Voices | Exact, automatic | Wrong term | Exact, language hint | Wrong term |
+|---|---:|---:|---:|---:|
+| Samantha, Daniel, Karen, Moira | 55/64 | 5 | 56/64 | 5 |
+| Tingting, Meijia | 26/32 | 0 | 28/32 | 0 |
+| Flo, Sandy (Mandarin) | 1/32 | 3 | 1/32 | 2 |
+
+Neither run proposed a wrong host or a site review on the 128 distractors. The remaining requests had no direct match. Unmatched phrases can reach the planner. These examples informed development. Recognizing “搜寻” as a whole word fixed 14 terms on the automatic transcripts. Rejecting a second action even when “再点击” became “在点击” removed four false reviews. English speech still produced “swiftqi” or “swifty” for “Swift UI”.
+
 ### Speaking one digit
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --digits --auto` for the [640 Mac speech clips](../tests/fixtures/voice-bench/digits.json). Both sets informed development. The test scores key proposals after 40 ms audio packets, before review. A different action such as scrolling counts separately from a key press.

@@ -35,6 +35,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from urllib.parse import quote_plus
 
 from .act.keys import MODIFIERS, format_combo, parse_combo
 from .act.mapping import Mapping, coordinates
@@ -176,6 +177,7 @@ class Intent:
     tab_action: str | None = None  # next, previous or new, never an explicit key chord
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
     also: tuple[str, ...] = ()  # further named apps in the same request
+    site: tuple[str, str] | None = None  # fixed search endpoint and the literal to review
 
     def resolve(self, table, *, typed=""):
         """Recheck the same named controls, without parsing speech again."""
@@ -618,6 +620,56 @@ def safe_query(term) -> bool:
         and retainable(term)
         and not risky(term)
     )
+
+
+_SEARCH_SITES = {
+    "google": "www.google.com/search?q=",
+    "youtube": "www.youtube.com/results?search_query=",
+    "github": "github.com/search?q=",
+    "wikipedia": "en.wikipedia.org/wiki/Special:Search?search=",
+    "维基百科": "zh.wikipedia.org/wiki/Special:Search?search=",
+}
+_SITE = r"google|you ?tube|git ?hub|wikipedia"
+_SITE_SEARCH = re.compile(
+    rf"search\s+({_SITE})\s+for\b|(?:[帮幫]我)?[在用]\s*({_SITE}|谷歌|维基百科|維基百科)(?:\s*上)?\s*搜(?:[索寻尋]|一下)?",
+    re.I | re.ASCII,
+)
+
+
+def site_search(text: str) -> Intent | None:
+    """Reserve explicit site requests before planning. Show the literal before opening a URL."""
+    s = _request(text)
+    no = _NEGATED.match(s)
+    if not (m := _SITE_SEARCH.match(s, no.end() if no else 0)):
+        return None
+    name = (m[1] or m[2]).lower().replace(" ", "")
+    path = _SEARCH_SITES[{"谷歌": "google", "維基百科": "维基百科"}.get(name, name)]
+    literal = s[m.end() :].strip().rstrip(".!。！")
+    if no or not text.strip().isprintable():
+        raise InstantError("Use one short, non-sensitive search term.")
+    return site_link(path, _quoted(literal) or literal)
+
+
+def site_link(path: str, term: str) -> Intent:
+    """An edit can replace only the literal, never the site or the command."""
+    if (
+        path not in _SEARCH_SITES.values()
+        or not safe_query(term)
+        or _REVISION.search(" " + term)
+        or _ZH_TASK.search(term)
+        # Dictation can write 在 for 再. A second action is ambiguous with either spelling.
+        or re.search(
+            r"\b(and|then|or|but|instead|not|stop|cancel|never)\b|不要|取消|停止|[并並再][打点點播发送發]"
+            r"|[点點][击擊]|打[开開]|[发發]送|播放",
+            term,
+            re.I,
+        )
+    ):
+        raise InstantError("Use one short, non-sensitive search term.")
+    url = "https://" + path + quote_plus(term)
+    if len(url) > MAX_LINK_CHARS:
+        raise InstantError("Use a shorter search term.")
+    return Intent("open", text=url, site=(path, term))
 
 
 def _short_search(s):

@@ -7,6 +7,8 @@ import pytest
 from letitcook import instant
 from letitcook.commands import Command, Rejected, parse_line, quote
 from letitcook.safety.gate import SafetyGate
+from letitcook.server.session import HEADER
+from letitcook.tasks.routines import SEARCH_TITLE
 from test_brain import make
 from test_instant import NoNetwork, ack, client, send, until
 
@@ -156,4 +158,233 @@ def test_web_shortcut_needs_a_destination_receipt_and_never_repeats(monkeypatch,
             assert final["outcome"] == ("completed" if ok else "unverified")
 
     asyncio.run(asyncio.wait_for(run(), 3))
+    assert not net.calls
+
+
+@pytest.mark.parametrize(
+    "words,link",
+    [
+        ("Search YouTube for fresh pasta", "www.youtube.com/results?search_query=fresh+pasta"),
+        ('Please search Google for "Maple 3".', "www.google.com/search?q=Maple+3"),
+        ("Search Wikipedia for Swift UI", "en.wikipedia.org/wiki/Special:Search?search=Swift+UI"),
+        ("帮我在 Git Hub 搜一下 Swift", "github.com/search?q=Swift"),
+        ("请在谷歌上搜索天气", "www.google.com/search?q=%E5%A4%A9%E6%B0%94"),
+        ("请在谷歌上搜寻天气", "www.google.com/search?q=%E5%A4%A9%E6%B0%94"),
+        ("用維基百科搜尋「食譜」", "zh.wikipedia.org/wiki/Special:Search?search=%E9%A3%9F%E8%AD%9C"),
+    ],
+)
+def test_site_search_uses_one_fixed_https_destination(words, link):
+    intent = instant.site_search(words)
+    assert instant.plan(intent, 640, 400) == [f'open "https://{link}"']
+    assert intent.site[0].partition("/")[0] == link.partition("/")[0]
+    assert instant.match(words) is None  # ordinary command parsing never authorizes a site request
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Don't search GitHub for Maple",
+        "Never search Wikipedia for Maple",
+        "不要在谷歌搜索天气",
+        "Search Google for",
+        "search Google for foo@example.org",
+        "Search Google for api key",
+        "Search Google for 1234 cats",
+        "Search Google for a&b",
+        "Search Google for ab%20cd",
+        "Search Google for Maple then click the first link",
+        "Search YouTube for Maple actually Plum",
+        'Search Google for "Maple" and "Plum"',
+        "Search YouTube for snow\npress return",
+        "在谷歌搜索密码",
+        "在谷歌搜索天气然后打开网页",
+        "在谷歌搜索苹果在点击链接",
+        "在谷歌搜索苹果再点击链接",
+        "在谷歌搜索苹果在打开网页",
+        "在谷歌搜索天气發送郵件",
+        "在 YouTube 搜寻熊猫播放影片",
+        "在谷歌搜索新闻不对",
+        "在谷歌搜索" + "天气" * 17,
+    ],
+)
+def test_no_unsafe_or_ambiguous_site_request_reaches_a_planner(monkeypatch, words):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["search.site"]) as (ws, s):
+            await send(ws, "input.text.append", text=words)
+            await until(ws, "error", code="instant")
+            assert not s.pending and not s.serial and not s.tasks.list()
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("mode", ["drive", "background"])
+@pytest.mark.parametrize("result", ["approved", "refused", "changed", "held", "stop", "unknown", "invalid", "live"])
+def test_site_search_waits_for_real_review_and_hides_the_query(monkeypatch, tmp_path, mode, result):
+    net = NoNetwork(monkeypatch)
+    words = "Search GitHub for Maple"
+
+    async def run():
+        async with client(
+            mode, capabilities=["search.site"], stt="fake:" + words, log_sessions=True, runs_dir=str(tmp_path)
+        ) as (ws, s):
+            s.confirmations = False
+            await send(ws, "client.state", frontmost_app="Notes", front_revision=3)
+            if mode == "drive":
+                await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 24000)
+                await send(ws, "input.audio.end")
+            else:
+                await send(ws, "input.text.append", text=words)
+            active = await until(ws, "task.updated", state="active")
+            assert active["title"] == SEARCH_TITLE
+            prompt = await until(ws, "confirm.request")
+            assert prompt["summary"] == "Send “Maple” to github.com in your browser?"
+            assert (
+                prompt["cmd_id"] is None and prompt["search_term"] == "Maple" and prompt["search_host"] == "github.com"
+            )
+            assert not s.acted and s.pending.keys() == {prompt["confirm_id"]}
+            await send(ws, "confirm.reply", confirm_id="old", approved=True)
+            if result == "stop":
+                await send(ws, "input.text.append", text="Stop")
+            if result == "changed":
+                await send(ws, "client.state", frontmost_app="Mail", front_revision=4)
+                await send(ws, "client.state", frontmost_app="Notes", front_revision=5)
+            if result == "held":
+                await send(ws, "client.state", frontmost_app="Notes", front_revision=3, held=["cmd"])
+            if result == "live":
+                s._live_generation += 1
+            edit = {"correction": "Other"} if result == "invalid" else {}
+            await send(ws, "confirm.reply", confirm_id=prompt["confirm_id"], approved=result != "refused", **edit)
+            if result in ("approved", "unknown"):
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["line"] == 'open "https://github.com/search?q=Maple"' and s.serial == 1
+                if mode == "drive":
+                    assert cmd["front_revision"] == 3
+                receipt = dict(open="url", via="workspace")
+                if result == "approved":
+                    receipt["destination"] = "matched"
+                await ack(ws, cmd, observed=receipt)
+            final = await until(ws, "task.updated", state="done" if result == "approved" else "stopped")
+            assert len(s.acted) == int(result in ("approved", "unknown")) and not s.pending
+            assert not s.history and "routine" not in final and final["title"] == SEARCH_TITLE
+            for stored in [str(final), str(s.acted), str(s.action_times), s.telemetry.path.read_text()]:
+                assert "Maple" not in stored and "github.com" not in stored
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert not net.calls
+
+
+@pytest.mark.parametrize("result", ["accept", "cancel", "twice", "changed", "private", "url", "multi"])
+def test_a_site_edit_is_one_replacement_under_a_new_approval(monkeypatch, tmp_path, result):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["search.site"], log_sessions=True, runs_dir=str(tmp_path)) as (ws, s):
+            await send(ws, "client.state", frontmost_app="Notes", front_revision=7)
+            await send(ws, "input.text.append", text="Search GitHub for swiftqi")
+            first = await until(ws, "confirm.request")
+            invalid = {"private": "my password", "url": "https://google.com", "multi": "Swift then click the link"}
+            term = invalid.get(result, "Swift UI")
+            await send(ws, "confirm.reply", confirm_id=first["confirm_id"], approved=False, correction=term)
+            if result not in invalid:
+                second = await until(ws, "confirm.request")
+                assert second["summary"] == "Send “Swift UI” to github.com in your browser?"
+                assert second["search_host"] == "github.com" and "search_term" not in second
+                assert second["confirm_id"] != first["confirm_id"] and not s.serial
+                await send(ws, "confirm.reply", confirm_id=first["confirm_id"], approved=True)
+                if result == "changed":
+                    await send(ws, "client.state", frontmost_app="Mail", front_revision=8)
+                extra = {"correction": "Again"} if result == "twice" else {}
+                await send(
+                    ws,
+                    "confirm.reply",
+                    confirm_id=second["confirm_id"],
+                    approved=result in ("accept", "changed"),
+                    **extra,
+                )
+            if result == "accept":
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["line"] == 'open "https://github.com/search?q=Swift+UI"'
+                await ack(ws, cmd, observed=dict(open="url", via="workspace", destination="matched"))
+            final = await until(ws, "task.updated", state="done" if result == "accept" else "stopped")
+            assert s.serial == int(result == "accept") and not s.pending and not s.history
+            stored = str(final) + s.telemetry.path.read_text()
+            assert "swiftqi" not in stored and term not in stored and "github.com" not in stored
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert not net.calls
+
+
+@pytest.mark.parametrize(
+    "cause", ["external", "hidden", "secure", "private", "target", "mcp", "planner", "history", "list", "live"]
+)
+def test_no_site_search_from_other_callers_or_capture_scopes(monkeypatch, cause):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", capabilities=["search.site"]) as (ws, s):
+            words = "Search Google for fresh pasta"
+            if cause == "external":
+                s.owner = False
+            if cause == "hidden":
+                s.capabilities.clear()
+            if cause == "secure":
+                s.state["controls_hidden"] = True
+            if cause == "private":
+                s.capture_mode = "app"
+            if cause == "target":
+                s.target_app = "Mail"
+            if cause == "live":
+                s._opening = asyncio.current_task()
+            if cause == "list":
+                await s.start_list(["Open Notes", words], None)
+                await until(ws, "error", code="checklist")
+            else:
+                with pytest.raises(instant.InstantError):
+                    await s.start(
+                        words,
+                        user=cause != "mcp",
+                        replay=cause == "history",
+                        provider=s.cfg.provider if cause == "planner" else None,
+                    )
+            s._opening = None
+            assert not s.pending and not s.tasks.list() and s.job is None
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("mode", ["drive", "dry-run"])
+def test_missing_consent_never_opens_a_browser(monkeypatch, mode):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, capabilities=["search.site"]) as (ws, s):
+            request = s.request
+
+            async def expire(key, kind, timeout, **data):
+                if kind == "confirm.request":
+                    assert mode == "drive"
+                    timeout = 0.01
+                return await request(key, kind, timeout, **data)
+
+            s.request = expire
+            await send(ws, "input.text.append", text="在谷歌搜索天气")
+            if mode == "drive":
+                review = await until(ws, "confirm.request")
+                assert "天气" in review["summary"] and "www.google.com" in review["summary"]
+                await until(ws, "task.updated", state="stopped")
+                await send(ws, "confirm.reply", confirm_id=review["confirm_id"], approved=True)
+                assert not s.acted
+            else:
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["mode"] == "dry-run" and "%E5%A4%A9%E6%B0%94" in cmd["line"]
+                await ack(ws, cmd, observed=dict(via="dry-run"))
+                await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(s.job, 1)
+            assert not s.pending
+
+    asyncio.run(asyncio.wait_for(run(), 4))
     assert not net.calls

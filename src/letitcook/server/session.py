@@ -428,7 +428,7 @@ class Session:
             reply = await self.request(
                 key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60, **options
             )
-            await self.label("Working" if cmd_id else "Listening")
+            await self.label("Working" if cmd_id or self.current else "Listening")
         return reply
 
     def resolve(self, key, value):
@@ -625,7 +625,8 @@ class Session:
         front = None
         if not self.target_app or self.mode == "drive":
             front = self._front_changes, self.state.get("frontmost_app")
-        return (self.mode, self.target_app, self.ring.generation, self._control_changes), front
+        # Starting Live invalidates input reviewed before the change, even if it stops again.
+        return (self.mode, self.target_app, self.ring.generation, self._control_changes, self._live_generation), front
 
     @staticmethod
     def same_input(before, after):
@@ -650,14 +651,17 @@ class Session:
                 raise instant.InstantError(f"Switch to the {name} app first.")
             scope = self.instant_target()
             yield scope
-            if (
-                self.stopping
-                or self.guard_tripped()
-                or self.frame_hold()
-                or self.state.get("held")
-                or scope != self.instant_target()
-            ):
-                raise instant.TargetChanged()
+            self.check_review(scope)
+
+    def check_review(self, scope):
+        if (
+            self.stopping
+            or self.guard_tripped()
+            or self.frame_hold()
+            or self.state.get("held")
+            or scope != self.instant_target()
+        ):
+            raise instant.TargetChanged()
 
     async def review_search(self, term, text):
         with self.input_review("search"):
@@ -681,6 +685,22 @@ class Session:
             if current is not table or self.table_layout(current) != layout:
                 raise instant.InstantError("The search target changed. Try again.")
             return text, intent
+
+    async def review_site(self, intent, target):
+        """Require approval before constructing any executable line, even with optional checks off."""
+        path, term = intent.site
+        host = path.partition("/")[0]
+        self.check_review(target)
+        for editable in (True, False):
+            options = {"search_term": term} if editable else {}
+            reply = await self._confirmation(f"Send “{term}” to {host} in your browser?", search_host=host, **options)
+            self.check_review(target)
+            if reply is True:
+                return intent
+            if not editable or not isinstance(reply, str):
+                raise instant.InstantError("Search canceled.")
+            term = reply
+            intent = instant.site_link(path, term)
 
     async def local_memory(self, text, request_id):
         """A local question or an editable suggestion is never a planner task."""
@@ -1487,6 +1507,7 @@ class Session:
                 or proposed_name(text)
                 or is_repeat(text)
                 or instant.point_question(text)
+                or instant.site_search(text)
                 or routines.match(self.routines, text)
                 or ((intent := instant.match(text)) and intent.gesture)
                 for text in items
@@ -1568,6 +1589,23 @@ class Session:
         remember them. Live delegation, MCP clients and model-added tasks are not."""
         mode = self._task_mode(text, mode)
         last, self.last_scroll = self.last_scroll, None
+        screen = user and self.owner and self.capture_mode == "screen" and not self.target_app
+        native = screen and not self.local and self.live is None and self._opening is None
+        if search := instant.site_search(text):
+            if (
+                not native
+                or self.state.get("controls_hidden")
+                or mode == "guide"
+                or mode != self.mode
+                or "search.site" not in self.capabilities
+                or key is not None
+                or provider is not None
+                or replay
+                or routine_only
+                or self.checklist
+            ):
+                raise instant.InstantError("Request a site search separately in the Mac app with whole-screen sharing.")
+            return self._instant(SEARCH_TITLE, search, user=True, target=self.instant_target())
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1593,8 +1631,6 @@ class Session:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             scroll = last[1] if user and last and mode == self.mode and last[0] == self.instant_target() else None
-            screen = user and self.owner and self.capture_mode == "screen" and not self.target_app
-            native = screen and not self.local and self.live is None and self._opening is None
             menu = (
                 native
                 and isinstance(front, str)
@@ -2068,8 +2104,8 @@ class Session:
                 raise instant.InstantError("Use Drive to bring an app to the front.")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(planning=True)
-                b = self.brain(decider="local" if intent.kind == "settings" else decider, model=NoModel())
-                b.executor.instant = intent
+                local = intent.kind == "settings" or intent.site
+                b = self.brain(decider="local" if local else decider, model=NoModel())
                 if t.title == SEARCH_TITLE:
                     b.telemetry = None
                 # Frames held by the app: the newest is from before the hold.
@@ -2087,6 +2123,9 @@ class Session:
                 frame = self.ring.newest() or frame
                 if target:
                     b.executor.instant_target = self.check_target(target)  # recheck after any safety decision
+                if intent.site and not b.cfg.dry_run:
+                    intent = await self.review_site(intent, b.executor.instant_target)
+                b.executor.instant = intent
                 px = instant.pointer_in_frame(point["x"], point["y"], frame, self.displays) if point else None
                 if point and px is None and intent.gesture:
                     raise instant.InstantError("The pointer left the shared view. Point again.")
@@ -2136,7 +2175,9 @@ class Session:
                         summary = await verify_search(b, table)
             count = next((i for i, step in enumerate(b.timings) if not _accepted(step)), len(b.timings))
             typing = intent.kind in ("element", "type") and bool(intent.text)
-            if len(intent.controls) == 2:
+            if intent.site:
+                self.tasks.note("Browser search", t.id)
+            elif len(intent.controls) == 2:
                 self.tasks.note(summary or ("Search simulated" if b.cfg.dry_run else "Search interrupted"), t.id)
             elif typing:
                 self.tasks.note("instant: type", t.id)

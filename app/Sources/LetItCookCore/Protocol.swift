@@ -734,6 +734,7 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var countdown_s: Double
     public var password_line: String?
     public var search_term: String?
+    public var search_host: String?
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID

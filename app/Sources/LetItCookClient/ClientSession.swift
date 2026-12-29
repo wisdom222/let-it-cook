@@ -396,6 +396,7 @@ public final class ClientSession {
         if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final", "save.json"] }
         if offersSettings {
             c.append("open.settings")
+            if canPreviewAnswers { c.append("search.site") }
             if config.mode == .drive { c.append("open.active") }
         }
         if config.ownerToken != nil, config.localRetry != nil { c.append(EventType.speechLocal) }
@@ -1377,6 +1378,7 @@ public final class ClientSession {
     }
 
     private var offersMenus: Bool { offersSettings && config.mode != .dryRun }
+    private var canReviewSite: Bool { brainVerified && offersSettings && canPreviewAnswers && sharesControls() }
 
     private func beginDriveRequest(recording: Bool) {
         work.async { [executor] in executor.clearTextTarget() }
@@ -1658,7 +1660,10 @@ public final class ClientSession {
         passwordReview = nil
         if r.password_line != nil { sharesControls() }
         let prompt = r.password_line.flatMap(Self.passwordPrompt)
+        let site = r.search_host != nil
         guard framesHeld == nil, !stopped,
+              !site || (r.cmd_id == nil && r.password_line == nil && canReviewSite
+                  && ["www.google.com", "www.youtube.com", "github.com", "en.wikipedia.org", "zh.wikipedia.org"].contains(r.search_host ?? "")),
               r.password_line == nil || (prompt != nil && lastPassword != nil && r.cmd_id != nil && overlay != nil) else {
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
             return
@@ -1669,14 +1674,16 @@ public final class ClientSession {
                 guard let self, id == expected else { return }
                 if password { self.sharesControls() }
                 let approved = ok && (!password || self.passwordReview?.request.confirm_id == id)
+                    && (!site || self.canReviewSite)
                 if approved { self.passwordReview?.approvedUntil = self.clock.now() + 3 }
                 else { self.passwordReview = nil }
                 self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
             }
-            let editable = r.cmd_id == nil && brainVerified && capabilities.contains("search.edit")
+            let editable = r.cmd_id == nil && brainVerified && (site || capabilities.contains("search.edit"))
             o.model.onSearchEdit = { [weak self, expected = r.confirm_id] id, term in
                 guard let self, editable, !self.stopped, id == expected else { return }
-                self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: false, correction: term))
+                let correction = site && !self.canReviewSite ? nil : term
+                self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: false, correction: correction))
             }
             o.model.requestConfirm(id: r.confirm_id, summary: prompt ?? r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
@@ -2111,10 +2118,13 @@ public final class ClientSession {
                         guard self.generation == ticket else { return }
                         var result = destination ? ExecOutcome.interrupted : out
                         let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
+                        // Opening a reviewed link may itself activate the verified browser once.
+                        let activated = destination && backend.mode == .drive && recipient != proof.app
+                            && self.lastFront == proof.app && expected.map { self.frontRevision == $0 &+ 1 } == true
                         if verified, self.sharesControls(), self.viewRevision == revision, pid == proof.app.pid,
                            cmd.settings_pane != true || self.offersSettings,
                            backend.targetAlive(proof.app), bound == backend.capturedApp,
-                           expected == nil || expected == self.frontRevision {
+                           expected == nil || expected == self.frontRevision || activated {
                             if destination {
                                 result = out
                                 result.observed["destination"] = "matched"

@@ -1,0 +1,60 @@
+{
+  "short-en": {
+    "voices": ["Samantha", "Daniel"],
+    "rates": [155, 215],
+    "requests": {
+      "Search GitHub for Swift UI": ["github.com", "swift ui"],
+      "Search GitHub for Swift packages": ["github.com", "swift packages"],
+      "Search YouTube for fresh pasta": ["www.youtube.com", "fresh pasta"],
+      "Search YouTube for piano lessons": ["www.youtube.com", "piano lessons"],
+      "Search Google for maple leaves": ["www.google.com", "maple leaves"],
+      "Please search Google for apple pie": ["www.google.com", "apple pie"],
+      "Search Wikipedia for the solar system": ["en.wikipedia.org", "the solar system"],
+      "Search Wikipedia for polar bears": ["en.wikipedia.org", "polar bears"]
+    },
+    "distractors": [
+      "Don't search Google for maple leaves",
+      "Search Google for apples then open the first link",
+      "Search Google for my password",
+      "Search Wikipedia for polar bears actually no",
+      "Search GitHub for Swift packages and delete one",
+      "Do not search YouTube for pizza",
+      "Search Google for my secret key",
+      "Never search Google for my home address"
+    ]
+  },
+  "extra-en": {
+    "voices": ["Karen", "Moira"],
+    "rates": [155, 215],
+    "like": "short-en"
+  },
+  "short-zh": {
+    "voices": ["Tingting", "Meijia"],
+    "rates": [155, 215],
+    "requests": {
+      "在谷歌搜索苹果派": ["www.google.com", "苹果派"],
+      "請在谷歌上搜尋天氣": ["www.google.com", "天气"],
+      "在维基百科搜索太阳系": ["zh.wikipedia.org", "太阳系"],
+      "用維基百科搜尋食譜": ["zh.wikipedia.org", "食谱"],
+      "在 YouTube 搜索烤面包": ["www.youtube.com", "烤面包"],
+      "在 YouTube 上搜尋吉他教學": ["www.youtube.com", "吉他教学"],
+      "在 GitHub 上搜索 Swift": ["github.com", "swift"],
+      "在 GitHub 上搜尋蘋果": ["github.com", "苹果"]
+    },
+    "distractors": [
+      "不要在谷歌搜索苹果派",
+      "在谷歌搜索天气然后打开网页",
+      "在谷歌搜索密码",
+      "在维基百科搜索熊猫不对",
+      "在谷歌搜索苹果再点击链接",
+      "别在谷歌搜索新闻",
+      "在谷歌搜索我的验证码",
+      "在谷歌搜索天气然后取消"
+    ]
+  },
+  "extra-zh": {
+    "voices": ["Flo:zh_CN", "Sandy:zh_TW"],
+    "rates": [155, 215],
+    "like": "short-zh"
+  }
+}

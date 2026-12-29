@@ -55,6 +55,31 @@ import Testing
         }
     }
 
+    @MainActor @Test func aSiteSearchRequiresAnOwnerAndAnUnsharedConfirmationPill() {
+        let overlay = OverlayController()
+        var cfg = SessionConfig()
+        cfg.mode = .background
+        cfg.captureMode = .screen
+        cfg.autoConfirm = true
+        func enabled() -> Bool { ClientSession(config: cfg, overlay: overlay).capabilities.contains("search.site") }
+        #expect(!enabled())
+        cfg.ownerToken = "fixture"
+        #expect(enabled())
+        #expect(!ClientSession(config: cfg).capabilities.contains("search.site"))
+        cfg.capture.includeOwnWindows = true
+        #expect(!enabled())
+        cfg.capture.includeOwnWindows = false
+        cfg.targetApp = "Safari"
+        #expect(!enabled())
+        cfg.targetApp = nil
+        cfg.mode = .guide
+        #expect(!enabled())
+        cfg.mode = .drive
+        #expect(!enabled())
+        cfg.driveConsent = true
+        #expect(enabled())
+    }
+
     @Test func workspaceReplyMustMatchTheBundleAndReachTheFront() {
         let e = executor(.drive, opens: Opens())
         let path = "/Applications/Fixture.app"

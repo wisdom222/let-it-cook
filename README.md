@@ -64,6 +64,8 @@ For a named, edited document in TextEdit or Preview, try “Save this document�
 
 For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。”
 
+To search a site in your browser, try “Search GitHub for Swift packages” or “在谷歌搜索天气”. This shortcut supports Google, YouTube, GitHub and Wikipedia. Use the built-in service in Background or Drive with whole-screen sharing, no target app and Let it Cook’s windows excluded. Check the words and destination. Choose **Edit…** to correct the words once, then **Review**. Only **Now** approves the displayed search, even when optional confirmations are off. A redirect can prevent verification. Check the browser before trying again. Use `/search` for an answer with sources.
+
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.
 
 “Open Music” or “打开音乐” starts the player. “Open my Music folder” or “打开音乐文件夹” opens the folder in Finder. “Open Home” shows your home folder and “Open Home app” launches Home. For “Open my Projects folder”, Projects must be a plain folder directly under your home folder. If several installed apps match at the same priority, the shortcut stops.
