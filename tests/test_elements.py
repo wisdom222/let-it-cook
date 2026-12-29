@@ -285,7 +285,7 @@ def test_switch_away_and_back_while_waiting_for_controls_respects_the_input_targ
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["old", "partial", "changed", "same"])
+@pytest.mark.parametrize("case", ["old", "partial", "changed", "same", "partial changed", "partial same"])
 def test_completion_cannot_use_a_stale_result_label(case):
     from test_brain import _live
     from letitcook.capture.ring import InputMark
@@ -300,21 +300,84 @@ def test_completion_cannot_use_a_stale_result_label(case):
     if case == "old":
         brain.elements.receive(dict(table="t1", frame_seq=18, frame=[W, H], unchanged=True))
     else:
-        brain.elements.receive(dict(payload(RESULT, seq=18, table="t2"), truncated=case == "partial"))
+        brain.elements.receive(dict(payload(RESULT, seq=18, table="t2"), truncated=case.startswith("partial")))
     if case in ("old", "partial"):
         assert not brain._app_state(view)
         return
     answer = FakeDecider({"step_done": 0.99})
 
     async def decide(*args, **kwargs):
-        assert RESULT["value"] in kwargs["text"]
-        label = dict(RESULT, value="Search failed") if case == "changed" else RESULT
-        brain.elements.receive(payload(label, seq=18, table="t3"))
+        assert (RESULT["value"] in kwargs["text"]) == (not case.startswith("partial"))
+        label = dict(RESULT, value="Search failed") if case.endswith("changed") else RESULT
+        brain.elements.receive(dict(payload(label, seq=18, table="t3"), truncated=case.startswith("partial")))
         return await answer.decide(*args, **kwargs)
 
     brain.decider.decide = decide
     result = asyncio.run(brain.run("check the result"))
-    assert result.status == ("done" if case == "same" else "unverified")
+    assert result.status == ("done" if case.endswith("same") else "unverified")
+
+
+def test_verification_omits_empty_control_descriptions():
+    from letitcook.decide.fake import FakeDecider
+    from test_brain import _live
+
+    brain, *_ = _live("", FakeDecider({"step_done": 0.99}))
+    brain.task = "Check the export"
+    brain.elements = ElementStore()
+    brain.ring.push(Frame(b"same", W, H, 1), seq=17)
+    brain.elements.receive(payload(dict(FIELD, role="AXSecureTextField", value="private")))
+    assert asyncio.run(brain._verify_done("exported")) == 0.99
+    assert brain.decider.calls[0]["text"].endswith("Expected effect: exported")
+
+
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"last": "failed"},
+        {"order": "reversed"},
+        {"value": "a" * 60 + " failed"},
+        {"help": "different"},
+        {"dialog": "changed"},
+        {"layer": "dialog"},
+        {"inexact": True},
+        {"enabled": False},
+        {"x": 7},
+        {"window_revision": 2},
+        {"front": "Other"},
+    ],
+)
+def test_verification_compares_more_than_a_short_description(early, change):
+    from letitcook.decide.fake import FakeDecider
+    from test_brain import _live
+
+    brain, *_ = _live("", FakeDecider({"step_done": 0.99}))
+    brain.task = "Check the export"
+    brain.elements = ElementStore()
+    view = brain.ring.push(Frame(b"same", W, H, 1), seq=17)
+    rows = [dict(RESULT, n=i + 1, value="a" * 60 + " ok") for i in range(41)]
+    rows[-1]["value"] = "never sent"
+    brain.elements.receive(payload(*rows))
+    decide = brain.decider.decide
+
+    async def score(*args, **kwargs):
+        if "last" in change:
+            rows[-1]["value"] = change["last"]
+        elif "order" in change:
+            rows.reverse()
+        elif "window_revision" in change or "front" in change:
+            view.meta.update(change)
+        else:
+            rows[0].update(change)
+        brain.elements.receive(payload(*rows, table="new"))
+        return await decide(*args, **kwargs)
+
+    brain.decider.decide = score
+    check = brain._early_done() if early else brain._verify_done("exported")
+    assert asyncio.run(check) == (None if change else 0.99)
+    assert bool(brain._verify_error) == bool(change)
+    assert len(brain.decider.calls) == 1 and "never sent" not in brain.decider.calls[0]["text"]
 
 
 def test_overlapping_controls_use_half_open_edges_and_stable_numbers():

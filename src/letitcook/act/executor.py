@@ -47,7 +47,7 @@ class Executor:
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
-        self.user_event_count: Callable[[], int] | None = None
+        self.user_interrupted: Callable[[], bool] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
         # button went down: release_all lets go there.
@@ -92,21 +92,26 @@ class Executor:
 
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
-        count = self.user_event_count if self.live and res.command.verb == "type" else None
-        before = count() if count is not None else 0
-        posted = 0
-        for index, ev in enumerate(res.events, 1):
+        watch = self.user_interrupted if self.live and res.command.verb != "release" else None
+
+        def stopped():
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
+            elif watch and watch():
+                res.error = ("typing " if res.command.verb == "type" else "") + "interrupted by user input"
+            return res.error is not None
+
+        posted = 0
+        for index, ev in enumerate(res.events, 1):
+            if stopped():
                 break
             if ev.kind == "sleep":
                 await asyncio.sleep(ev.ms / 1000.0)
                 continue
             if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
                 await asyncio.sleep(0.015)  # let the target see hover before the press
-            if self.killswitch.stopped:
-                res.error = "stopped by kill switch"
-                break
+                if stopped():
+                    break
             try:
                 self.backend.post(ev)
             except DesktopUnavailable as exc:
@@ -118,11 +123,7 @@ class Executor:
                 # Backends pace each chunk synchronously. Let queued stops run
                 # before the next chunk or a following command such as Enter.
                 await asyncio.sleep(0)
-                if self.killswitch.stopped:
-                    res.error = "stopped by kill switch"
-                    break
-                if count is not None and count() != before:
-                    res.error = "typing interrupted by user input"
+                if stopped():
                     break
             if ev.kind == "key_down" and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)

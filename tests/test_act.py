@@ -341,7 +341,8 @@ def test_live_typing_ignores_earlier_input_and_its_own_tagged_events():
 
     backend = Tagged()
     executor = Executor(backend, SessionClock(), live=True)
-    executor.user_event_count = lambda: monitor.user_events
+    before = monitor.user_events
+    executor.user_interrupted = lambda: monitor.user_events != before
     text = "a" * 20 + "b" * 20 + "last"
     result = asyncio.run(executor.execute(parse_line(f'type "{text}"'), None))
     assert result.error is None and result.injected
@@ -363,7 +364,7 @@ def test_live_typing_stops_on_esc_twice_during_the_last_chunk():
 
     backend = EscTwice()
     executor = Executor(backend, SessionClock(), ks, live=True)
-    executor.user_event_count = lambda: monitor.user_events
+    executor.user_interrupted = lambda: monitor.user_events > 0
 
     async def go():
         await executor.execute(parse_line("hold shift"), None)

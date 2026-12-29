@@ -17,7 +17,20 @@ def socket_path(port):
         raise PermissionError("~/.letitcook must be a private directory (0700)")
     if info.st_mode & 0o077:  # older installs allowed read access
         os.chmod(directory, 0o700, follow_symlinks=False)
-    return directory / f"control-{port}.sock"
+    path = directory / f"control-{port}.sock"
+    if len(os.fsencode(path)) <= 103:  # Darwin sockaddr_un.sun_path includes the trailing NUL.
+        return path
+
+    # App, CLI and MCP can inherit different TMPDIR values. Ask Darwin for the
+    # user's own temporary directory and keep distinct data directories apart.
+    root = os.confstr(65537)  # _CS_DARWIN_USER_TEMP_DIR
+    if not root or not os.path.isabs(root):
+        raise PermissionError("Cannot locate the Mac temporary directory")
+    temp = Path(root)
+    owner = temp.lstat()
+    if not stat.S_ISDIR(owner.st_mode) or owner.st_uid != os.geteuid() or owner.st_mode & 0o077:
+        raise PermissionError("Cannot verify the private Mac temporary directory")
+    return temp / f"letitcook-{info.st_dev:x}-{info.st_ino:x}-{port}.sock"
 
 
 def check_peer(sock):

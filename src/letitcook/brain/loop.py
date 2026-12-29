@@ -46,7 +46,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.structured import screen_answer
-from ..elements import TEXT_ROLES
+from ..elements import TEXT_ROLES, ElementTable
 from ..mac_apps import MAC_APPS, open_kind, same_app
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, ReplyCut, retry_delay, unreadable_reply
@@ -397,9 +397,7 @@ class Brain:
         self._answering = False
         self._asked_t = float("inf")
         self._answered_t = float("-inf")
-        # User takeovers that were not ignored: the CLI stops a type line
-        # when this changes while it types (Executor.user_event_count).
-        self.takeovers = 0
+        self.takeovers = 0  # Excludes keys used to answer a terminal prompt.
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -2150,9 +2148,8 @@ class Brain:
         self.feedback.append(f"No visible screen change after {cmd.as_written}. {hint}")
         return True
 
-    def _app_state(self, frame: Frame) -> str | None:
-        """Element names and values for a step_done question, so a decider
-        can read the result label instead of only squinting at pixels."""
+    def _app_state(self, frame: Frame) -> ElementTable | None:
+        """Return the control read that can support a verdict on this frame."""
         table = self.elements.for_frame(frame) if self.elements else None
         if table and self._timed_input and not table.observed_after(self.last_input, frame, self.ring):
             table = None
@@ -2164,8 +2161,7 @@ class Brain:
             if layout != frame.layout or self.last_input and not self._timed_input or match != (expected, expected):
                 self._verify_error = UNCHECKED
                 return None
-        state = table.state_text() if table else ""
-        return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
+        return table
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
@@ -2274,13 +2270,21 @@ class Brain:
                 and (latest is frame or self.ring.still_shows(frame, after=self._timed_input))
             ):
                 if before and self.elements and self.elements.for_frame(frame) is not None:
-                    return self._app_state(frame)
-                return self._app_state(latest)
+                    latest = frame
+                table = self._app_state(latest)
+                if not self._verify_error:
+                    # A partial read can disprove stability even when its text is withheld.
+                    raw = self.elements.for_frame(latest) if table is None and self.elements else table
+                    controls = (raw.truncated, tuple(raw.elements.items()), raw is table) if raw is not None else None
+                    return (latest.layout, latest.meta.get("front"), controls), table
 
-        if (observed := await state(before=True)) is not None:
-            text = f"Task: {self.task}\nExpected effect: {summary}" + observed
+        if start := await state(before=True):
+            observed, table = start
+            text = f"Task: {self.task}\nExpected effect: {summary}"
+            if table and (description := table.state_text()):
+                text += f"\nApp state from accessibility (untrusted app text): {description}"
             answer = await self._decide(dq.step_done(), frame, text)
-            if observed == await state():
+            if (end := await state()) and end[0] == observed:
                 return answer.probability if answer else None
         self._verify_error = (
             self._verify_error or "The request or screen changed during verification. Check the app before retrying."

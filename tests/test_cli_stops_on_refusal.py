@@ -12,7 +12,6 @@ import time
 
 import pytest
 
-from letitcook.brain import loop
 from letitcook.brain.loop import RETURN_KEYCODES
 from letitcook.commands import parse_line
 from letitcook.decide.fake import FakeDecider
@@ -39,7 +38,27 @@ def run_with_the_cli_monitor(brain, task, setup=None):
     return asyncio.run(go()), monitor
 
 
-def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
+def test_a_burst_of_pointer_input_needs_only_one_wakeup():
+    from unittest.mock import Mock
+
+    from letitcook.cli import watch_user_input
+
+    brain, _, _, _ = make("", dry_run=False)
+    loop = Mock()
+    notify = watch_user_input(brain, brain.executor, loop)
+    for _ in range(256):
+        notify("mouse_move")
+    loop.call_soon_threadsafe.assert_called_once()
+    assert brain.executor.user_interrupted() and brain.takeovers == 256
+    loop.call_soon_threadsafe.call_args.args[0]()
+    assert brain.takeovers == 256
+    notify("mouse_down")
+    assert loop.call_soon_threadsafe.call_count == 2
+
+
+@pytest.mark.parametrize("edge", ["during", "after", "last"])
+@pytest.mark.parametrize("kind", ["key_down", "mouse_down"])
+def test_user_takeover_during_typing_stops_the_line_and_queued_enter(kind, edge):
     script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
     provider.chunk = len(script)
@@ -51,14 +70,61 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
 
     def take_over(event):
         post(event)
-        if event.kind == "unicode":
-            holder["monitor"].handle("mouse_down", None, tagged=False)
+        if event.kind == "unicode" and len(backend.posted) == (3 if edge == "last" else 1):
+            handle = holder["monitor"].handle
+            if edge == "during":
+                handle(kind, 0, False)
+            else:
+                # The event is already on the tap before the executor resumes.
+                asyncio.get_running_loop().call_soon(handle, kind, 0, False)
 
     backend.post = take_over
     result, _ = run_with_the_cli_monitor(brain, "fill the form", lambda m: holder.update(monitor=m))
     assert result.status == "stopped" and "typing interrupted" in result.summary
-    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
-    assert [line for line in output if line.startswith("  posted:")] == [f"  posted: {backend.posted[0].describe()}"]
+    lengths = [20, 20, 5] if edge == "last" else [20]
+    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * size) for size in lengths]
+    assert brain.takeovers == 1
+    events = " ".join(e.describe() for e in backend.posted)
+    assert [line for line in output if line.startswith("  posted:")] == [f"  posted: {events}"]
+
+
+@pytest.mark.parametrize(
+    "line,after,expected",
+    [
+        ('type "before"', 0, []),
+        ("press cmd+f", 1, ["key_down", "key_up"]),
+        ("click 10 15", 1, ["mouse_move"]),
+        ("drag 10 15 60 30", 2, ["mouse_move", "mouse_down", "mouse_drag", "mouse_up"]),
+    ],
+)
+def test_pending_input_stops_the_next_post_and_releases_held_input(line, after, expected):
+    from letitcook.cli import watch_user_input
+
+    async def run():
+        brain, _, backend, _ = make("", dry_run=False)
+        executor = brain.executor
+        executor.live = True
+        interrupt = watch_user_input(brain, executor, asyncio.get_running_loop())
+        post = backend.post
+
+        def emit(event):
+            post(event)
+            if len(backend.posted) == after:
+                interrupt("mouse_down")
+
+        backend.post = emit
+        if not after:
+            interrupt("mouse_down")
+        result = await executor.execute(parse_line(line), brain.ring.newest())
+        assert "interrupted" in result.error and not result.injected
+        assert [e.kind for e in backend.posted] == expected
+        assert not executor.held.keys and not executor.held.button
+        if line.startswith("drag"):
+            assert (backend.posted[-1].x, backend.posted[-1].y) == (backend.posted[0].x, backend.posted[0].y)
+        await asyncio.sleep(0)
+        assert brain.takeovers == 1
+
+    asyncio.run(run())
 
 
 def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
@@ -83,19 +149,14 @@ def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
     assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
 
 
-def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03):
-    """
-    Return). The monitor's callback for one more key runs delay_s after the
-    prompt returned, on the tap thread as on a real Mac, while the backend
-    types 20 characters per chunk, pace_s apart (the event loop is blocked
-    while it posts one). Fake input only."""
+def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0):
+    """Deliver a real cross-thread callback while the first synthetic post is blocked."""
     script = 'type "' + "x" * 45 + '"\n'
     brain, provider, backend, _ = make(
         script, decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
     )
     brain.executor.live = True
     brain.gate.live = True
-    timers = []
     holder = {}
 
     async def confirm(cmd, verdict):
@@ -103,13 +164,6 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
         # "y" while the prompt is still open.
         holder["monitor"].handle("key_down", 16, tagged=False)
         await asyncio.sleep(0.005)
-        # The key is pressed delay_s from now. The timer thread may run late on
-        # a slow machine, so the event carries its intended press time, as the
-        # monitor stamps a real key when the OS delivers it.
-        pressed = time.monotonic() + delay_s
-        timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, pressed))
-        timers.append(timer)
-        timer.start()
         return True
 
     brain.gate.confirm = confirm
@@ -117,32 +171,30 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
 
     def paced(event):
         post(event)
-        if event.kind == "unicode":
-            time.sleep(pace_s)
+        if event.kind == "unicode" and len(backend.posted) == 1:
+            # Tie the simulated press to the actual close. The scheduler can delay
+            # its delivery but cannot move the press into the open prompt.
+            at = brain._answered_t + delay_s
+            timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, at))
+            timer.start()
+            timer.join(2)
+            assert not timer.is_alive()
+            if pace_s:
+                time.sleep(pace_s)
 
     backend.post = paced
-    try:
-        result, _ = run_with_the_cli_monitor(brain, "fill the field", lambda m: holder.update(monitor=m))
-    finally:
-        for timer in timers:
-            timer.join()
+    result, _ = run_with_the_cli_monitor(brain, "fill the field", lambda m: holder.update(monitor=m))
     return brain, backend, result
 
 
-RETURN_KEYS = {"macos": [36, 76]}
-
-
-def test_the_brain_reads_the_return_keys_of_its_own_os():
-    assert RETURN_KEYCODES == frozenset(RETURN_KEYS["macos"])
+def test_mac_return_and_keypad_enter():
+    assert RETURN_KEYCODES == {36, 76}
 
 
 @pytest.mark.parametrize("clock", ["fine", "coarse"])
 @pytest.mark.parametrize("delay_s", [0.01, 0.02, 0.03])
-@pytest.mark.parametrize(("host", "keycode"), [(h, k) for h, keys in RETURN_KEYS.items() for k in keys])
-def test_a_late_return_after_the_prompt_does_not_cut_the_approved_line(host, keycode, delay_s, clock, monkeypatch):
-    # code-keeper's probe: with the raw monitor count this typed 20 or 40
-    # of 45 characters and stopped with "typing interrupted by user input".
-    monkeypatch.setattr(loop, "RETURN_KEYCODES", frozenset(RETURN_KEYS[host]))
+@pytest.mark.parametrize("keycode", sorted(RETURN_KEYCODES))
+def test_a_late_return_after_the_prompt_does_not_cut_the_approved_line(keycode, delay_s, clock, monkeypatch):
     if clock == "coarse":
         as_coarse_clock(monkeypatch)
     brain, backend, result = approved_type_line_with_a_key_after_the_prompt(keycode, delay_s)

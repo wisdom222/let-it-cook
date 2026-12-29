@@ -11,6 +11,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import AsyncExitStack, aclosing, redirect_stdout
 from pathlib import Path
 from typing import TextIO
@@ -643,19 +644,21 @@ def cmd_doctor(args) -> int:
 
 # ------------------------------------------------------------------------- run
 def watch_user_input(brain, executor, loop):
-    """Connect the CLI input monitor to the brain. Returns the monitor's
-    on_user_input hook: each event goes to brain.interrupt on the loop. A
-    type line stops only on a takeover the brain did not ignore (not on the
-    keys that answer a terminal confirmation, which the raw monitor count
-    would include)."""
-    executor.user_event_count = lambda: brain.takeovers
+    """Process the tap's pending events on the loop before issuing more input."""
+    pending = deque()
+
+    def interrupted():
+        while pending:
+            brain.interrupt(*pending.popleft())
+        return brain.interrupted.is_set()
 
     def on_user_input(kind, keycode=None, at=None):
-        # `at`: when the monitor saw the key (UserInputMonitor.handle), else
-        # now, on the monitor's thread. The loop may be busy and handle it
-        # much later (Brain._answers_prompt).
-        loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, time.monotonic() if at is None else at)
+        # Keep the press time so Return can still belong to a terminal prompt.
+        pending.append((f"user {kind}", keycode, time.monotonic() if at is None else at))
+        if len(pending) == 1:  # One tap thread. A pending burst already has a wakeup.
+            loop.call_soon_threadsafe(interrupted)
 
+    executor.user_interrupted = interrupted
     return on_user_input
 
 

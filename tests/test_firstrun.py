@@ -235,10 +235,13 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
 
 
 @pytest.mark.parametrize("stop", ["terminate", "pipe"])
-def test_service_shutdown_releases_the_control_socket(stop):
+@pytest.mark.parametrize("long_home", [False, True])
+def test_service_shutdown_releases_the_control_socket(stop, long_home, monkeypatch):
     import sys
     from asyncio.subprocess import PIPE
     from pathlib import Path
+
+    from letitcook.control import socket_path
 
     async def run(home):
         child = await asyncio.create_subprocess_exec(
@@ -267,7 +270,7 @@ def test_service_shutdown_releases_the_control_socket(stop):
         try:
             ready = await asyncio.wait_for(child.stdout.readline(), 10)
             assert ready.startswith(b"ready ")
-            path = Path(home) / ".letitcook" / f"control-{int(ready.split()[1])}.sock"
+            path = socket_path(int(ready.split()[1]))
             assert path.is_socket() and path.stat().st_mode & 0o777 == 0o600
             if stop == "terminate":
                 child.terminate()
@@ -281,7 +284,11 @@ def test_service_shutdown_releases_the_control_socket(stop):
             await child.communicate()
 
     with socket_dir() as home:
-        asyncio.run(run(home))
+        if long_home:
+            home = Path(home) / ("语音控制" * 10)
+            home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        asyncio.run(run(str(home)))
 
 
 def test_serve_parser_accepts_provider_flags():

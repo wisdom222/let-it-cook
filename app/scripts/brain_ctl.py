@@ -4,7 +4,7 @@
     python3 app/scripts/brain_ctl.py tasks
     python3 app/scripts/brain_ctl.py run_task "type Jev in the search field and press Search"
 
-This is the same channel the MCP server uses (~/.letitcook/control-<port>.sock).
+The app, MCP and this probe share the current user's local control socket.
 """
 
 import json

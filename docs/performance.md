@@ -392,6 +392,12 @@ Both Whisper runs returned the same transcripts on all 120 inputs. On the 92 com
 
 Across all 120 inputs the word-and-result scores were 116, 95 and 92 respectively. The Freefall script always typed “Jev”, even though Whisper returned “Jev” once, “jev” 20 times and “Jav” three times. Let it Cook preserved the spelling in well-formed requests. Its one exact write ended without confirmation of the result. SenseVoice returned “jv” 17 times. These scripted scores cannot establish real planner accuracy. A separate Swift and Python trial verified that a simulated user could edit “jv” to “Jev” and approve the corrected term before submission. Human edits do not count as recognition successes.
 
+### Checking the screen while a verdict is pending
+
+The Mac service now checks the window identity and ordered control rows locally when a verdict arrives. A simulated verifier returned 0.99 in 912 cases covering early and explicit completion, partial tables and input timestamps. Both versions accepted all 144 stable views. When the view changed during verification, [e7b9b1a](https://github.com/wisdom222/let-it-cook/commit/e7b9b1abca6fc65f9c9006a2934a090627b80d8a) accepted 632 of 768 stale answers. The new service accepted zero. The prompts were byte-for-byte identical.
+
+With 150 controls, checking a stable view and preparing the prompt once took 78.69 µs, down from 121.95 µs. These are medians of 16 alternating batches of 400 calls after two warm-ups on the bundled Python 3.13.18. The measurement excludes real model latency and capture.
+
 ### Checking a submitted search
 
 On one Mac we replayed the same saved English search through each Python service with synthetic 480 × 320 frames, Accessibility tables and acknowledgements. Each build ran 48 repetitions of 12 cases in Private Background. The harness used a local test decider, no planner or tokens, and a 55 ms response limit. Only the new build consumes the simulated window check. A delayed result appeared after 14 ms.
