@@ -12,23 +12,12 @@ public struct KeyStroke: Equatable, Sendable {
     }
 }
 
-/// Maps characters to virtual key codes and required modifier flags for the
-/// user's current keyboard layout. Virtual key codes are positions, not letters:
-/// on AZERTY, code 0 is "q", so `press cmd+a` must not send code 0 blindly
-/// (that would be cmd+q). On ISO layouts punctuation like "=", "/", "[", "]"
-/// and "`" needs Shift or Option on main keyboard keys rather than ANSI
-/// positions or numeric keypad codes.
-///
-/// Carbon's TIS APIs assert that they run on the main thread, while `Executor`
-/// runs on a background queue (`letitcook.exec`). We therefore populate and
-/// refresh the lookup table exclusively on the main thread (on warm-up and
-/// whenever `kTISNotifySelectedKeyboardInputSourceChanged` fires) and read the
-/// cached table lock-safely from any thread.
+/// Carbon must run on the main queue. Executors use immutable snapshots refreshed on input-source changes.
 public final class KeyboardLayout {
     public static let shared = KeyboardLayout()
 
-    private var cache: [String: KeyStroke] = [:]
-    private var layoutID: String?
+    private var cache = Table()
+    private var layout: (id: String, ascii: String, keyboard: UInt32)?
     private let lock = NSLock()
     private var observer: NSObjectProtocol?
 
@@ -57,95 +46,107 @@ public final class KeyboardLayout {
     }
 
     private func read<T>(_ value: () -> T) -> T {
-        if Thread.isMainThread || lock.withLock({ layoutID == nil }) { warmUp() }
+        if let ready = lock.withLock({ layout == nil ? nil : value() }) { return ready }
+        warmUp()
         return lock.withLock(value)
     }
 
-    public var currentLayoutID: String { read { layoutID ?? "" } }
+    public var currentLayoutID: String { read { layout?.id ?? "" } }
 
-    /// Key stroke (code + layer modifiers) that types `char` on the current
-    /// layout, or nil when no single key does. Safe to call from any thread.
-    public func stroke(for char: String) -> KeyStroke? { read { cache[char.lowercased()] } }
+    /// A typed character does not use the Command layer.
+    public func stroke(for char: String) -> KeyStroke? { read { cache.plain[char.lowercased()] } }
+    public func keyCode(for char: String) -> UInt16? { stroke(for: char)?.code }
 
-    /// Key code that types `char` (lowercase) on the current layout, or nil when unavailable.
-    public func keyCode(for char: String) -> UInt16? {
-        stroke(for: char)?.code
-    }
-
-    /// Resolve a grammar key name to its virtual key code and layer modifiers:
-    /// single-character keys go through the active layout; named keys keep fixed codes.
-    public func resolveStroke(_ key: String) -> KeyStroke? {
-        if key.count == 1 { return stroke(for: key) }
+    /// Named keys are fixed. Printable keys follow the layout for the requested modifiers.
+    public func resolveStroke(_ key: String, flags: UInt64 = 0) -> KeyStroke? {
+        if key.utf8.count == 1 || key.count == 1 {
+            return read { cache.stroke(key, flags: flags) ?? cache.stroke(key.lowercased(), flags: flags) }
+        }
         return Keys.codes[key].map { KeyStroke(code: $0) }
     }
 
-    /// Resolve a grammar key name: character keys go through the layout,
-    /// named keys (return, tab, arrows, F-keys, modifiers) keep their fixed codes.
-    public func resolve(_ key: String) -> UInt16? {
-        resolveStroke(key)?.code
-    }
+    public func resolve(_ key: String) -> UInt16? { resolveStroke(key)?.code }
 
     private func refreshOnMain() {
         dispatchPrecondition(condition: .onQueue(.main))
-        let kbdType = UInt32(LMGetKbdType())
+        let kind = UInt32(LMGetKbdType())
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
-            lock.withLock { cache.removeAll(); layoutID = "" }
+            lock.withLock { cache = Table(); layout = nil }
             return
         }
-        let id = (TISGetInputSourceProperty(source, kTISPropertyInputSourceID)).map {
-            Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String
-        } ?? ""
-
-        if lock.withLock({ id == layoutID && !cache.isEmpty }) { return }
-
-        var next = Self.table(for: source, kbdType: kbdType)
-        // For non-Latin layouts (e.g. Cyrillic/Kazakh), merge ASCII-capable
-        // fallback keys so Latin shortcuts like `cmd+c` / `cmd+l` still resolve.
-        if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(), !CFEqual(ascii, source) {
-            next.merge(Self.table(for: ascii, kbdType: kbdType)) { active, _ in active }
+        func id(_ source: TISInputSource) -> String {
+            guard let p = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
+            return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
         }
-        lock.withLock { layoutID = id; cache = next }
+        let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+        let current = (id(source), ascii.map(id) ?? "", kind)
+        if lock.withLock({ layout.map { $0 == current } == true && !cache.plain.isEmpty }) { return }
+
+        var next = Self.table(for: source, kbdType: kind)
+        // Use the ASCII fallback for typing. Command has its own layer even on Cyrillic and Kana.
+        if let ascii, !CFEqual(ascii, source) {
+            let fallback = Self.table(for: ascii, kbdType: kind)
+            next.plain.merge(fallback.plain) { active, _ in active }
+            if next.command.isEmpty { next.command = fallback.command }
+        }
+        lock.withLock { layout = current; cache = next }
     }
 
-    static func buildTable(probe: (UInt16, UInt32) -> String?) -> [String: KeyStroke] {
-        let shiftMod = UInt32((shiftKey >> 8) & 0xff)
-        let optionMod = UInt32((optionKey >> 8) & 0xff)
-        let shiftFlag = Keys.modifierFlags["shift"] ?? 0
-        let optionFlag = Keys.modifierFlags["option"] ?? 0
+    struct Table {
+        var plain: [String: KeyStroke] = [:]
+        var command: [String: KeyStroke] = [:]
+
+        func stroke(_ key: String, flags: UInt64) -> KeyStroke? {
+            flags & CGEventFlags.maskCommand.rawValue == 0 ? plain[key] : command[key]
+        }
+    }
+
+    static func buildTable(probe: (UInt16, UInt32) -> String?) -> Table {
+        let shiftMod = UInt32(shiftKey >> 8), optionMod = UInt32(optionKey >> 8)
+        let shiftFlag = Keys.modifierFlags["shift"]!, optionFlag = Keys.modifierFlags["option"]!
         let layers: [(ucMod: UInt32, cgFlags: UInt64)] = [
             (0, 0),
             (shiftMod, shiftFlag),
             (optionMod, optionFlag),
             (shiftMod | optionMod, shiftFlag | optionFlag),
         ]
-        // Do not let a keypad decimal on Pinyin shadow the main period
-        // on the ASCII fallback. 93 and 94 are main JIS punctuation keys.
+        // Exclude the keypad decimal on Pinyin. Include both JIS punctuation keys.
         let mainCodes: [UInt16] = Array(0...50) + [93, 94]
-        var out: [String: KeyStroke] = [:]
-        for layer in layers {
-            for code in mainCodes {
-                guard let s = probe(code, layer.ucMod)?.lowercased(),
-                      s.count == 1, let u = s.unicodeScalars.first, u.value >= 0x20,
-                      out[s] == nil else { continue }
-                out[s] = KeyStroke(code: code, flags: layer.cgFlags)
+        func strokes(_ base: UInt32) -> [String: KeyStroke] {
+            var out: [String: KeyStroke] = [:]
+            for layer in layers {
+                for code in mainCodes {
+                    guard let s = probe(code, base | layer.ucMod)?.lowercased(),
+                          s.count == 1, let u = s.unicodeScalars.first, u.value >= 0x20,
+                          out[s] == nil || (layer.cgFlags == 0 && Keys.codes[s] == code) else { continue }
+                    out[s] = KeyStroke(code: code, flags: layer.cgFlags)
+                }
+            }
+            return out
+        }
+        let cmd = UInt32(cmdKey >> 8)
+        var table = Table(plain: strokes(0), command: strokes(cmd))
+        // On US, Command-Shift-= translates to "=". Reuse the Shift layer for "+" only
+        // when Command keeps the same base key. On Dvorak-QWERTY it can change the letter.
+        for (key, stroke) in table.plain where stroke.flags == shiftFlag && table.command[key] == nil {
+            if let base = probe(stroke.code, 0), base == probe(stroke.code, cmd), base == probe(stroke.code, cmd | shiftMod) {
+                table.command[key] = stroke
             }
         }
-        return out
+        return table
     }
 
-    static func table(for source: TISInputSource, kbdType: UInt32) -> [String: KeyStroke] {
-        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+    static func table(for source: TISInputSource, kbdType: UInt32) -> Table {
+        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return Table() }
         let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-        return data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> [String: KeyStroke] in
-            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return [:] }
+        return data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> Table in
+            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return Table() }
             return buildTable { code, ucMod in
-                var dead: UInt32 = 0
-                var chars = [UniChar](repeating: 0, count: 4)
-                var len = 0
+                var dead: UInt32 = 0, unit: UniChar = 0, len = 0
                 let err = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), ucMod, kbdType,
-                                         OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &len, &chars)
-                guard err == noErr, len == 1 else { return nil }
-                return String(utf16CodeUnits: chars, count: len)
+                                         OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 1, &len, &unit)
+                guard err == noErr, len == 1, let scalar = UnicodeScalar(unit) else { return nil }
+                return String(scalar)
             }
         }
     }

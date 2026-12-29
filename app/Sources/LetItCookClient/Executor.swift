@@ -313,8 +313,7 @@ public final class Executor {
     struct TargetLeftFront: Error {}
     struct RefusedInput: Error { let message: String }
     static let sessionChordRefused = "bad_command: system chord (lock, log out or Force Quit) is never sent"
-    static let appOnlyChordRefused = "bad_command: system shortcut (app search, app switcher, screenshot, Dock, "
-        + "VoiceOver or a focus key) is not sent while keys go only to the shared app"
+    static let appOnlyChordRefused = "bad_command: a system shortcut cannot be sent to a shared app or added by a keyboard layout"
     static let modifiedTypeRefused = "bad_command: text is not typed while cmd or control is held (it would run "
         + "shortcuts); release them first"
     /// Chords loginwindow handles even when posted to one process (control+cmd+q
@@ -333,11 +332,17 @@ public final class Executor {
         Keys.flags(for: ["control"]): ["f2", "f3", "f8"],
     ]
     /// Each main key sees the same modifiers, even with another letter held.
-    static func refusedChord(_ keys: [String], appOnly: Bool) -> String? {
-        let names = keys.map { Keys.codes[$0] != nil ? $0 : Keys.normalize($0) ?? $0 }
-        let flags = Keys.flags(for: names) & ~(Keys.modifierFlags["fn"] ?? 0)
-        if sessionChords[flags]?.isDisjoint(with: names) == false { return sessionChordRefused }
-        return appOnly && appOnlyChords[flags]?.isDisjoint(with: names) == false ? appOnlyChordRefused : nil
+    /// A layout can also add Shift or Option or place the character on a reserved physical key.
+    static func refusedChord(_ keys: [String], appOnly: Bool, flags: UInt64 = 0, stroke: KeyStroke? = nil) -> String? {
+        let names = keys.map { Keys.normalize($0) ?? $0 }
+        let mask = (flags | Keys.flags(for: names)) & ~Keys.modifierFlags["fn"]!
+        func hits(_ rules: [UInt64: Set<String>]) -> Bool {
+            if rules[mask]?.isDisjoint(with: names) == false { return true }
+            guard let stroke, let reserved = rules[mask | stroke.flags] else { return false }
+            return !reserved.isDisjoint(with: names) || reserved.contains { Keys.codes[$0] == stroke.code }
+        }
+        if hits(sessionChords) { return sessionChordRefused }
+        return appOnly && hits(appOnlyChords) ? appOnlyChordRefused : nil
     }
     /// Private Drive and Background restrict input to the selected app.
     var appOnlyInput: Bool { mode == .background || (mode == .drive && restrictClicksToTarget && (targetApp != nil || boundTarget != nil)) }

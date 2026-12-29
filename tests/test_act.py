@@ -54,7 +54,7 @@ def test_failed_chord_releases_only_posted_keys():
     assert not executor.held.keys
 
 
-def test_layout_key_up_uses_original_code():
+def recording_keyboard():
     from types import SimpleNamespace
     from letitcook.act.quartz import QuartzBackend
 
@@ -64,10 +64,15 @@ def test_layout_key_up_uses_original_code():
     backend.Q = SimpleNamespace(CGEventCreateKeyboardEvent=lambda source, code, down: (code, down))
     sent = []
     backend._post = lambda event, flags, **_: sent.append((event, flags))
-    backend.character_stroke = lambda key: (12, 0x20000)
+    return backend, sent
+
+
+def test_layout_key_up_uses_original_code():
+    backend, sent = recording_keyboard()
+    backend.character_stroke = lambda key, flags: (12, 0x20000)
     down, up = plan("press a")
     backend.post(down)
-    backend.character_stroke = lambda key: (0, 0)
+    backend.character_stroke = lambda key, flags: (0, 0)
     backend.post(up)
     assert sent == [((12, True), 0x20000), ((12, False), 0x20000)]
 
@@ -112,12 +117,56 @@ def test_parse_combo_plus_and_safety():
     assert asyncio.run(gate.check(parse_line("press cmd+plus"))).action == "allow"
 
 
+def test_command_layer_selects_the_shortcut_key_before_posting():
+    cmd = MODIFIER_FLAGS["cmd"]
+    shift = MODIFIER_FLAGS["shift"]
+    # A synthetic Dvorak-QWERTY Command layout. The normal comma becomes Q with Command.
+    glyphs = {(34, 0): "c", (12, 0): ",", (8, cmd): "c", (43, cmd): ",", (12, cmd): "q"}
+    backend, sent = recording_keyboard()
+    backend._probe_char = lambda code, flags: glyphs.get((code, flags), "")
+    for text in ["press c", "press cmd+c", "press rightcmd+shift+comma"]:
+        for ev in plan(text):
+            backend.post(ev)
+    assert [(ev[0], flags) for ev, flags in sent if ev[1] and ev[0] < 51] == [(34, 0), (8, cmd), (43, cmd | shift)]
+    assert not backend.down_strokes
+
+    # A change during a hold cannot turn a repeat into a different key.
+    down, up = plan("press c")
+    backend.post(down)
+    glyphs[8, 0] = "c"
+    with pytest.raises(ValueError, match="changed"):
+        backend.post(down)
+    backend.post(up)
+    assert sent[-2:] == [((34, True), 0), ((34, False), 0)]
+    del glyphs[43, cmd]
+    with pytest.raises(ValueError, match="unavailable key"):
+        backend.post(plan("press cmd+comma")[1])
+
+    glyphs.update(
+        {(33, 0): "ú", (33, cmd): "ú", (33, MODIFIER_FLAGS["option"]): "[", (33, cmd | MODIFIER_FLAGS["option"]): "“"}
+    )
+    with pytest.raises(ValueError, match="unavailable key"):
+        backend.character_stroke("[", cmd)
+
+
+def test_layout_cannot_create_or_hide_a_system_chord():
+    cmd, shift = MODIFIER_FLAGS["cmd"], MODIFIER_FLAGS["shift"]
+    glyphs = {(20, cmd | shift): "3", (12, cmd | shift | MODIFIER_FLAGS["option"]): "q"}
+    backend, sent = recording_keyboard()
+    backend._probe_char = lambda code, flags: glyphs.get((code, flags), "")
+    with pytest.raises(ValueError, match="system chord"):
+        backend.post(plan("press control+cmd+q")[2])
+    # A layout that needs Shift for "3" must not turn Command-3 into a screenshot.
+    executor = Executor(backend, SessionClock(), live=True)
+    result = asyncio.run(executor.execute(parse_line("press cmd+3"), None))
+    assert result.error and not result.injected and not executor.held.keys and not backend.down_strokes
+    assert sent == [((55, True), cmd), ((55, False), 0)]
+    result = asyncio.run(executor.execute(parse_line("press cmd+shift+3"), None))
+    assert result.injected and ((20, True), cmd | shift) in sent
+
+
 def test_layout_shifted_and_option_punctuation():
     """Italian ISO layout stub: no real keyboard, nothing is posted."""
-    from types import SimpleNamespace
-
-    from letitcook.act.quartz import QuartzBackend
-
     shift = MODIFIER_FLAGS["shift"]
     option = MODIFIER_FLAGS["option"]
     iso_map = {
@@ -138,19 +187,8 @@ def test_layout_shifted_and_option_punctuation():
         (33, option): "[",
     }
 
-    backend = QuartzBackend.__new__(QuartzBackend)
-    backend.source = None
-    backend.down_strokes = {}
-    backend._layout_fp = None
-    backend._char_table = {}
-    backend.Q = SimpleNamespace(
-        kCGEventFlagMaskShift=shift,
-        kCGEventFlagMaskAlternate=option,
-        CGEventCreateKeyboardEvent=lambda source, code, down: (code, down),
-    )
-    sent = []
-    backend._post = lambda event, flags, **_: sent.append((event, flags))
-    backend._probe_char = lambda code, flags: iso_map.get((code, flags), "")
+    backend, sent = recording_keyboard()
+    backend._probe_char = lambda code, flags: iso_map.get((code, flags & ~MODIFIER_FLAGS["cmd"]), "")
 
     assert backend.character_stroke("+") == (30, 0)
     assert backend.character_stroke("=") == (29, shift)
@@ -168,9 +206,22 @@ def test_layout_shifted_and_option_punctuation():
         ((KEY_CODES["cmd"], False), 0),
     ]
 
-    # The table is rebuilt when the active layout changes.
+    # Recheck the actual key after a layout change.
     iso_map[(30, 0)] = "]"
     assert backend.character_stroke("]") == (30, 0)
+
+
+def test_shifted_plus_checks_the_current_layout():
+    backend, _ = recording_keyboard()
+    cmd, shift = MODIFIER_FLAGS["cmd"], MODIFIER_FLAGS["shift"]
+    glyphs = {(24, 0): "=", (24, cmd): "=", (24, shift): "+", (24, cmd | shift): "="}
+    probes = []
+    backend._probe_char = lambda code, flags: probes.append(code) or glyphs.get((code, flags), "")
+    assert backend.character_stroke("+", cmd) == (24, shift)
+    assert set(probes) == {24}
+    glyphs[24, cmd | shift] = "x"
+    with pytest.raises(ValueError):
+        backend.character_stroke("+", cmd)
 
 
 def test_retina_mapping_to_points():

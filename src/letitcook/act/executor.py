@@ -12,7 +12,7 @@ from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
 from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
-from .keys import MODIFIER_FLAGS, restricted_chord
+from .keys import MODIFIER_FLAGS, UnavailableKey, restricted_chord
 from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
@@ -114,6 +114,9 @@ class Executor:
                     break
             try:
                 self.backend.post(ev)
+            except UnavailableKey as exc:
+                res.error = str(exc)
+                break
             except DesktopUnavailable as exc:
                 res.error = str(exc)
                 self.killswitch.trigger(res.error)

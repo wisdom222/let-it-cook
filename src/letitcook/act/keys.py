@@ -127,8 +127,19 @@ _APP_ONLY = {
 }
 
 
-def restricted_chord(keys: list[str], app_only: bool = False) -> bool:
-    flags = flags_for(keys) & ~MODIFIER_FLAGS["fn"]
-    return (flags in _SESSION and not _SESSION[flags].isdisjoint(keys)) or (
-        app_only and flags in _APP_ONLY and not _APP_ONLY[flags].isdisjoint(keys)
-    )
+class UnavailableKey(ValueError):
+    """The active layout cannot deliver the requested key safely."""
+
+
+def restricted_chord(
+    keys: list[str], app_only: bool = False, *, flags: int = 0, stroke: tuple[int, int] | None = None
+) -> bool:
+    """Check the requested keys and, when available, the layout's actual position and modifiers."""
+    mask = (flags | flags_for(keys)) & ~MODIFIER_FLAGS["fn"]
+    for rules in (_SESSION, _APP_ONLY) if app_only else (_SESSION,):
+        if mask in rules and not rules[mask].isdisjoint(keys):
+            return True
+        if stroke and (reserved := rules.get(mask | stroke[1])):
+            if not reserved.isdisjoint(keys) or any(KEY_CODES[k] == stroke[0] for k in reserved):
+                return True
+    return False

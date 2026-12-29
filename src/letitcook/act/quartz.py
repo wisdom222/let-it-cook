@@ -10,6 +10,7 @@ import time
 
 from ..capture.displays import require_desktop
 from .events import OSEvent
+from .keys import KEY_CODES, MODIFIER_FLAGS, UnavailableKey, restricted_chord
 
 OUR_TAG = 0x05C7D1FE  # "letitcook" marker in kCGEventSourceUserData
 
@@ -26,8 +27,6 @@ class QuartzBackend:
         Q.CGEventSourceSetLocalEventsSuppressionInterval(self.source, 0.0)
         self.buttons_down: set[str] = set()
         self.down_strokes: dict[str, tuple[int, int]] = {}
-        self._layout_fp: tuple[str, ...] | None = None
-        self._char_table: dict[str, tuple[int, int]] = {}
 
     def _tag(self, ev) -> None:
         self.Q.CGEventSetIntegerValueField(ev, self.Q.kCGEventSourceUserData, OUR_TAG)
@@ -73,41 +72,33 @@ class QuartzBackend:
             return ""
         return (event.characters() or "").lower()
 
-    def _layout_table(self) -> dict[str, tuple[int, int]]:
-        Q = self.Q
-        layers = (
-            0,
-            Q.kCGEventFlagMaskShift,
-            Q.kCGEventFlagMaskAlternate,
-            Q.kCGEventFlagMaskShift | Q.kCGEventFlagMaskAlternate,
-        )
-        # Main keyboard keys only, across the plain, Shift and Option layers, so
-        # ISO and non-US punctuation (which often needs Shift or Option)
-        # resolves without falling back to numeric keypad codes.
-        main_codes = (*range(51), 93, 94)
-        table: dict[str, tuple[int, int]] = {}
-        for flags in layers:
-            for code in main_codes:
-                ch = self._probe_char(code, flags)
-                if len(ch) == 1 and ord(ch) >= 0x20 and ch not in table:
-                    table[ch] = (code, flags)
-        return table
-
-    def character_stroke(self, key: str) -> tuple[int, int]:
-        """(key code, layer flags) that type `key` on the active layout.
-
-        Resolved without posting anything. Never substitutes ANSI positions
-        when the layout cannot produce the character. The table is rebuilt
-        when a fingerprint of the layout changes."""
-        fp_codes = (0, 6, 10, 12, 24, 29, 30, 33, 43, 50)
-        fp = tuple(self._probe_char(code, 0) for code in fp_codes)
-        if fp != self._layout_fp or not self._char_table:
-            self._char_table = self._layout_table()
-            self._layout_fp = fp
-        stroke = self._char_table.get(key)
-        if stroke is None:
-            raise ValueError("unavailable key in active layout")
-        return stroke
+    def character_stroke(self, key: str, flags: int = 0) -> tuple[int, int]:
+        """Probe the active Command or typing layer. Never post the probe."""
+        cmd = flags & MODIFIER_FLAGS["cmd"]
+        # One verified probe on common layouts. No sampled fingerprint that can miss a change.
+        preferred = KEY_CODES.get(key)
+        shift, option = MODIFIER_FLAGS["shift"], MODIFIER_FLAGS["option"]
+        if preferred is not None:
+            base = self._probe_char(preferred, cmd)
+            if base == key:
+                return preferred, 0
+            if key == "+" and base == "=":
+                shifted = self._probe_char(preferred, cmd | shift)
+                if shifted == key or (
+                    shifted == self._probe_char(preferred, 0) == base and self._probe_char(preferred, shift) == key
+                ):
+                    return preferred, shift
+        for layer in (0, shift, option, shift | option):
+            for code in (*range(51), 93, 94):  # main keyboard and JIS punctuation, never the keypad
+                if self._probe_char(code, cmd | layer) == key:
+                    return code, layer
+        if cmd:
+            # Some layouts suppress Shift under Command, including US Command-plus.
+            code, extra = self.character_stroke(key)
+            base = self._probe_char(code, 0)
+            if base and extra == shift and base == self._probe_char(code, cmd) == self._probe_char(code, cmd | shift):
+                return code, extra
+        raise UnavailableKey("unavailable key in active layout")
 
     def post(self, e: OSEvent) -> None:
         Q = self.Q
@@ -138,9 +129,16 @@ class QuartzBackend:
             down = e.kind == "key_down"
             # A key goes up with the code and layer flags it went down with,
             # even if the layout changed while it was held.
-            code, extra = self.down_strokes.get(e.key) or (
-                self.character_stroke(e.key) if len(e.key) == 1 else (e.keycode, 0)
-            )
+            held = self.down_strokes.get(e.key)
+            if down or held is None:
+                code, extra = self.character_stroke(e.key, e.flags) if len(e.key) == 1 else (e.keycode, 0)
+                if held and held != (code, extra):
+                    raise UnavailableKey("keyboard layout changed")
+                remapped = code != e.keycode or bool(extra & ~e.flags)
+                if down and restricted_chord([e.key], remapped, flags=e.flags, stroke=(code, extra)):
+                    raise UnavailableKey("system chord refused for this keyboard layout")
+            else:
+                code, extra = held
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
             self._post(ev, e.flags | extra, release=not down)
             if down:

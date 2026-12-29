@@ -866,6 +866,12 @@ The [key parsers](../tests/test_act.py) disagreed on 210 of 28,296 synthetic cho
 
 For the 17,089 inputs with identical accepted results across all three builds, median Swift parsing time per chord was 1.17 µs in Freefall v0.5.0, 0.79 µs at a7a2a8e and 0.33 µs here. We used optimized builds, all six orders, and four timed batches after a warm-up in each run. This measures name resolution and syntax only. It excludes the keyboard layout, macOS hotkey registration and input delivery.
 
+### Mac keyboard layouts
+
+We queried 251 Apple keyboard layout entries through Carbon without selecting any of them. Each supplied the same 48 printable key requests with Command. For the [5c7b1a0](https://github.com/wisdom222/let-it-cook/commit/5c7b1a08479a6b7c73703d3735f34844032ac47b) comparison we used US as the fallback for non-ASCII layouts. Of 6,526 letter positions, 143 previously produced a different letter or symbol. All 6,526 now agree with the Command layer. Across all 12,048 cases, Swift and a Python backend using the captured translations agreed on 11,786 direct mappings, 190 shifted keys for which Command suppresses Shift in the translation, and 72 unavailable keys. The latter stop without guessing.
+
+Adding combinations of Shift, Control, Option, Fn and two destinations yielded 383,232 cases with a mapping. We replayed the 10,944 distinct combinations of key, code, modifiers and destination through a [Mac event recorder](../app/Tests/LetItCookClientTests/ClientTests.swift). Both final checks agreed with a separate enumeration of the reserved keys. Weighted by layout, 7,322 requests were refused, including 808 that a check of the requested names alone missed. No events went to applications. This tests key positions and policy, not each app’s own menu bindings.
+
 ### Pointing with a 0–1000 grid
 
 For each horizontal size from 1 through 1,280, we encoded every pixel as a prompt coordinate and decoded it as a command. Of 819,840 positions, 780,780 are exactly representable. [The earlier conversion](https://github.com/wisdom222/let-it-cook/commit/f9d28e5ad713df68b8c57a6b4fce08ab33dddd06) recovered 415,058 exactly. The revised conversion recovered all 780,780. The remaining 39,060 positions were one pixel away. On wider frames, one grid interval can span several pixels.

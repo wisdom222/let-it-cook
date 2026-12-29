@@ -1338,6 +1338,81 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         #expect(spoken.shown(at: 10).split(separator: "\n").count <= 3)
     }
 
+    @Test func keyboardLayoutUsesCommandLayerAndKeepsTheKeyUp() throws {
+        let cmd = Keys.modifierFlags["cmd"]!, shift = Keys.modifierFlags["shift"]!
+        let layout = KeyboardLayout.buildTable { code, layer in
+            switch (code, layer) {
+            case (34, 0), (8, 1): return "c"
+            case (12, 0), (43, 1): return ","
+            case (12, 1): return "q"
+            case (24, 0), (24, 1), (24, 3): return "="
+            case (24, 2): return "+"  // ⌘⇧= reports "=" on US
+            case (7, 0): return "'"
+            case (7, 1): return "x"
+            case (33, 0), (33, 1): return "ú"
+            case (33, 8): return "["
+            case (33, 9): return "“"
+            case (10, 1), (50, 1): return "`"
+            case (40, 0): return "л"
+            case (40, 1): return "k"
+            default: return nil
+            }
+        }
+        #expect(layout.stroke("c", flags: 0) == KeyStroke(code: 34))
+        #expect(layout.stroke("c", flags: cmd) == KeyStroke(code: 8))
+        #expect(layout.stroke(",", flags: cmd | shift) == KeyStroke(code: 43))
+        #expect(layout.stroke("+", flags: cmd) == KeyStroke(code: 24, flags: shift))
+        #expect(layout.stroke("'", flags: cmd) == nil)
+        #expect(layout.stroke("k", flags: cmd) == KeyStroke(code: 40))
+        #expect(layout.stroke("[", flags: cmd) == nil)
+        #expect(layout.stroke("`", flags: cmd) == KeyStroke(code: 50))
+
+        let poster = CGEventPoster()
+        var sent: [CGEvent] = []
+        poster.deliver = { event, _ in sent.append(event) }
+        poster.resolveStroke = layout.stroke
+        try poster.post(OSEvent(.keyDown, key: "c", flags: cmd), to: .process(42))
+        poster.resolveStroke = { _, _ in KeyStroke(code: 34) }
+        #expect(throws: Executor.RefusedInput.self) {
+            try poster.post(OSEvent(.keyDown, key: "c", flags: cmd), to: .process(42))
+        }
+        try poster.post(OSEvent(.keyUp, key: "c", flags: cmd), to: .process(42))
+        #expect(sent.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [8, 8])
+        #expect(sent.map(\.flags.rawValue) == [cmd, cmd])
+        #expect(sent.map(\.type) == [.keyDown, .keyUp])
+    }
+
+    @Test func keyboardLayoutCannotAddARestrictedChord() throws {
+        let cmd = Keys.modifierFlags["cmd"]!, shift = Keys.modifierFlags["shift"]!
+        let poster = CGEventPoster()
+        var sent: [CGEvent] = []
+        poster.deliver = { event, _ in sent.append(event) }
+        poster.resolveStroke = { _, _ in KeyStroke(code: 20, flags: shift) }
+        for key in ["3", "/"] {
+            #expect(throws: Executor.RefusedInput.self) {
+                try poster.post(OSEvent(.keyDown, key: key, flags: cmd), to: .process(42))
+            }
+        }
+        #expect(throws: Executor.RefusedInput.self) {
+            try poster.post(OSEvent(.keyDown, key: "3", flags: cmd), to: .system)
+        }
+        // Full-screen Drive allows a screenshot only when Shift was explicit.
+        try poster.post(OSEvent(.keyDown, key: "3", flags: cmd | shift), to: .system)
+        try poster.post(OSEvent(.keyUp, key: "3", flags: cmd | shift), to: .system)
+        #expect(sent.map(\.type) == [.keyDown, .keyUp])
+        sent.removeAll()
+        // A layer cannot hide the original Control-Command-Q either.
+        poster.resolveStroke = { _, _ in KeyStroke(code: 12, flags: shift | Keys.modifierFlags["option"]!) }
+        #expect(throws: Executor.RefusedInput.self) {
+            try poster.post(OSEvent(.keyDown, key: "q", flags: cmd | Keys.modifierFlags["control"]!), to: .system)
+        }
+        poster.resolveStroke = { _, _ in KeyStroke(code: 12) }
+        #expect(throws: Executor.RefusedInput.self) {
+            try poster.post(OSEvent(.keyDown, key: ",", flags: cmd | shift), to: .system)
+        }
+        #expect(sent.isEmpty)
+    }
+
     @Test func keyboardLayoutResolvesNamedKeysToFixedCodes() {
         #expect(KeyboardLayout.shared.resolve("return") == 36)
         #expect(KeyboardLayout.shared.resolve("escape") == 53)
@@ -1350,7 +1425,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
         let optionMod = UInt32((0x0800 >> 8) & 0xff)
         let shiftFlag = Keys.modifierFlags["shift"]!
         let optionFlag = Keys.modifierFlags["option"]!
-        let table = KeyboardLayout.buildTable { code, ucMod in
+        let layout = KeyboardLayout.buildTable { code, ucMod in
             switch (code, ucMod) {
             case (0, 0): return "a"
             case (10, 0): return "\\"
@@ -1368,6 +1443,7 @@ func verifiedSession(config: SessionConfig, overlay: OverlayController? = nil, p
             default: return nil
             }
         }
+        let table = layout.plain
         #expect(table["\\"] == KeyStroke(code: 10, flags: 0))
         #expect(table["."] == nil)  // leave it to the ASCII layout
         #expect(table["+"] == KeyStroke(code: 30, flags: 0))

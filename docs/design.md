@@ -53,6 +53,8 @@ Push-to-talk outside Guide and Live [check for a change of mind](../src/letitcoo
 
 The Mac tracks the foreground process by PID and start time. Direct actions use a session revision so an intervening switch still counts after switching back. Private Background keeps its own app binding. With a whole screen, a foreground browser cannot authorize a shortcut for a different keyboard recipient.
 
+[Keyboard input](../app/Sources/LetItCookClient/KeyboardLayout.swift) resolves typing and Command shortcuts on separate macOS layers. With Dvorak–QWERTY ⌘, copying uses the QWERTY C position and typing uses the Dvorak C position. An unresolved shortcut stops before its main key. A layout may require Shift for a digit, so the final check covers both the requested chord and its physical position with the added modifiers. In particular, Command-3 cannot silently become a screenshot. A key release uses the position from the original press even after an input-source change.
+
 “Press ⌘F” ends at delivery. “Open the Find bar” requires a [newly focused Find field](../app/Sources/LetItCookClient/FindBar.swift) in the original window, outside web content and dialogs. The check reads no field value. Missing Accessibility data, an already focused field or an unfamiliar label can leave the action unverified. Stop cancels the check. Nothing is resent.
 
 Browsers use the registered shortcut. In TextEdit, Preview and Notes, the Mac can instead press the enabled [Edit → Find → Find…](../app/Sources/LetItCookClient/FindMenu.swift) command in the front document. It reuses the focus read to retain that window. Only an explicit request checks the menu, including its assigned shortcut. A changed or ambiguous item blocks input. Requests to find words on a page remain separate.

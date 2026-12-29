@@ -87,6 +87,7 @@ public final class CGEventPoster: EventPoster {
     }
 
     private var downStrokes: [String: KeyStroke] = [:]
+    var resolveStroke: (String, UInt64) -> KeyStroke? = KeyboardLayout.shared.resolveStroke
     var windowAt: (pid_t, CGPoint) -> CGWindowID? = windowID
 
     /// AppKit sends a whole drag and the release to the window that received
@@ -138,10 +139,21 @@ public final class CGEventPoster: EventPoster {
             pointer[target] = (point, window)
         case .keyDown, .keyUp:
             // Character keys follow the user's layout (AZERTY code 0 is "q").
-            guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
+            guard let key = e.key, let stroke = downStrokes[key] ?? resolveStroke(key, e.flags),
                 let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
             else { throw PostError.createFailed(e.kind.rawValue) }
-            tag(ev, flags: e.flags | stroke.flags)
+            let flags = e.flags | stroke.flags
+            if e.kind == .keyDown {
+                if downStrokes[key] != nil, stroke != resolveStroke(key, e.flags) {
+                    throw Executor.RefusedInput(message: "keyboard_layout_changed")
+                }
+                // A layout must not turn Command-3 into Command-Shift-3, even in whole-screen Drive.
+                let limit = target != .system || e.flags != flags || e.keyCode != stroke.code
+                if let reason = Executor.refusedChord([key], appOnly: limit, flags: e.flags, stroke: stroke) {
+                    throw Executor.RefusedInput(message: reason)
+                }
+            }
+            tag(ev, flags: flags)
             deliver(ev, target)
             downStrokes[key] = e.kind == .keyDown ? stroke : nil
         case .unicode:
