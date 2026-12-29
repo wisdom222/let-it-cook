@@ -18,7 +18,9 @@ async def setup(tmp_path, mode="drive", *, bound=False):
     await s.create(dict(mode=mode, modes=[mode], drive_consent=mode == "drive", target_app="One" if bound else None))
 
     async def state(name="One", **fields):
-        await app.receive("client.state", frontmost_app=name, pointer=dict(x=3, y=8), held=[], **fields)
+        await app.receive(
+            "client.state", frontmost_app=name, pointer=dict(x=3, y=8), held=fields.pop("held", []), **fields
+        )
 
     await state(front_revision=4, keys_front=True)
     if bound:
@@ -26,6 +28,199 @@ async def setup(tmp_path, mode="drive", *, bound=False):
     else:  # A full display has no private app's numbered controls.
         s.media(HEADER.pack(1, 1, 1) + jpeg())
     return app, state
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(
+    "scenario,attempts,outcome",
+    [
+        ("steps", 1, "completed"),
+        ("single", 1, "completed"),
+        ("save_without_done", 1, "completed"),
+        ("single_reject", 1, "unverified"),
+        ("early_low", 1, "unverified"),
+        ("no_check", 1, "unverified"),
+        ("duplicate", 1, "unverified"),
+        ("held", 0, "stopped"),
+        ("right_cmd", 1, "completed"),
+        ("reordered", 1, "completed"),
+        ("extra", 0, "stopped"),
+        ("save_as", 0, "stopped"),
+        ("omitted", 0, "unverified"),
+        ("select", 0, "stopped"),
+        ("noop", 0, "unverified"),
+        ("simulated", 0, "unverified"),
+        ("no_route", 0, "unverified"),
+        ("wrong_route", 0, "unverified"),
+        ("withdrawn", 1, "unverified"),
+        ("uncertain", 1, "unverified"),
+        ("wrong", 1, "unverified"),
+        ("events", 1, "unverified"),
+        ("changed", 1, "unverified"),
+        ("rejected", 1, "unverified"),
+        ("refused", 1, "stopped"),
+        ("different", 0, "unverified"),
+        ("denied", 0, "stopped"),
+    ],
+)
+def test_requested_final_document_save_needs_native_evidence(tmp_path, monkeypatch, mode, scenario, attempts, outcome):
+    from letitcook.decide.fake import FakeDecider
+    from letitcook.telemetry import read_run
+
+    async def run():
+        app, state = await setup(tmp_path, mode)
+        s = app.session
+        s.owner = True
+        s.cfg.provider = "ollama:fixture"
+        await state("TextEdit", front_revision=5, keys_front=True, save_menu=True)
+        edit = "press cmd+a" if scenario == "select" else 'type "Title"'
+        save = "press cmd+s"
+        chord = {
+            "right_cmd": "press rightcmd+s",
+            "reordered": "press s+cmd",
+            "extra": "press cmd+s+x",
+            "save_as": "press cmd+shift+s",
+        }.get(scenario, save)
+        done = 'done "Updated and saved"'
+        if scenario in ("single", "single_reject"):
+            lines = [f"{edit}\n{save}\n{done}\n"]
+        elif scenario in ("save_without_done", "early_low"):
+            lines = [f"{edit}\n{save}\n", done + "\n"]
+        elif scenario == "duplicate":
+            lines = [f"{edit}\n{save}\n{edit}\n{save}\n{done}\n"]
+        elif scenario == "omitted":
+            lines = [f"{edit}\n{done}\n"]
+        else:
+            lines = [edit + "\n", f"{chord}\n{done}\n"]
+        planner = FakeProvider(script=lines)
+        score = {"rejected": 0, "single_reject": 0, "early_low": 0.65}.get(scenario, 1)
+        checker = FakeDecider({"step_done": score, "risk": 0})
+        original = checker.decide
+
+        async def judge(questions, **kw):
+            if any(q.name == "step_done" for q in questions):
+                if scenario == "withdrawn":
+                    await state("TextEdit", front_revision=5, keys_front=True)
+                if scenario == "no_check":
+                    return []
+            return await original(questions, **kw)
+
+        checker.decide = judge
+        monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+        monkeypatch.setattr("letitcook.server.session.get_decider", lambda *_: checker)
+        s.cfg.max_turns = 2
+        request = s.request
+
+        async def respond(key, kind, timeout, **kw):
+            if kind == "computer.commands":
+                (command,) = kw["cmds"]
+                line = command["line"]
+                if line in (edit, save):
+                    seq = s.ring.seq + 1
+                    s.media(HEADER.pack(1, float(seq), seq) + jpeg(color="blue" if line == edit else "green"))
+                    if line == edit:
+                        delivery = "hid-events" if mode == "drive" else "ax-insert"
+                        route = {"noop": "noop", "simulated": "dry-run", "wrong_route": "ax-press"}.get(
+                            scenario, delivery
+                        )
+                        app.reply = dict(ok=True, observed={} if scenario == "no_route" else {"via": route})
+                    if line == edit and scenario == "held":
+                        await state("TextEdit", front_revision=5, keys_front=True, save_menu=True, held=["shift"])
+                    if line == edit and scenario == "different":
+                        await state("TextEdit", front_revision=6, keys_front=True, save_menu=True)
+                    if line == save:
+                        result = {"via": "ax-press", "save": "clean"}
+                        if scenario == "uncertain":
+                            result.pop("save")
+                        if scenario == "wrong":
+                            result["save"] = "changed"
+                        if scenario == "events":
+                            result["via"] = "pid-events"
+                        if scenario == "changed":
+                            await state("TextEdit", front_revision=6, keys_front=True, save_menu=True)
+                        app.reply = (
+                            dict(ok=False, error="no_save_menu")
+                            if scenario == "refused"
+                            else dict(ok=True, observed=result)
+                        )
+            return await request(key, kind, timeout, **kw)
+
+        s.request = respond
+        if scenario == "denied":
+            from letitcook.safety.gate import SafetyGate, Verdict
+
+            async def review(self, cmd, *args, **kwargs):
+                return Verdict("confirm" if cmd.raw == save else "allow")
+
+            monkeypatch.setattr(SafetyGate, "assess", review)
+            app.approve = False
+        try:
+            result = await app.ask(
+                "输入标题，然后保存当前文档" if mode == "drive" else "Type Title and save this document"
+            )
+            actual = [c for c in app.commands if c["line"] == save]
+            assert app.lines.count(edit) == 1, (app.lines, result)
+            assert chord == save or chord not in app.lines
+            assert len(actual) == attempts, (app.lines, result)
+            if actual:
+                assert actual[0].get("save_menu") is True and actual[0]["front_revision"] == 5
+            assert all("save_menu" not in c for c in app.commands if c["line"] != save)
+            assert result["outcome"] == outcome, (app.lines, result)
+            if scenario in ("save_without_done", "early_low", "single", "single_reject"):
+                assert len(planner.calls) == 1
+                assert sum("step_done" in q["questions"] for q in checker.calls) == 1
+            if scenario == "denied":
+                assert len(app.data("confirm.request")) == 1
+            logged = [e["status"] for e in read_run(s.telemetry.path) if e["type"] == "run_done"]
+            assert (logged == ["done"]) == (result["state"] == "done")
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Type “Hello” then save the current file.",
+        "Please change the date and save this document",
+        "请把标题换成蓝天并保存当前文件。",
+        "幫我修改標題，然後儲存這份文件",
+        "Escribe Hola y guarda este documento",
+    ],
+)
+def test_final_save_is_an_explicit_edit_followed_by_a_document_save(text):
+    from letitcook import instant
+
+    assert instant.ends_with_save(text)
+    assert instant.match(text, save_menu=True) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "save this document",
+        "Don't type anything and save this document",
+        "Type this and save as a PDF",
+        "Type X and do not save this file",
+        "Type X and save this file as a copy",
+        "Type X and save this page",
+        "Type X and save this document?",
+        "Type X and save this document and quit",
+        'Type "edit the title and save this document"',
+        "修改标题，不要保存当前文件",
+        "改完另存为",
+        "点击保存",
+        "输入‘改一下并保存当前文档’",
+        "编辑并保存草稿",
+        "按下 Command-S",
+        "type hello\nand save this document",
+    ],
+)
+def test_other_requests_do_not_impose_a_document_save(text):
+    from letitcook import instant
+
+    assert not instant.ends_with_save(text)
 
 
 def planned(app, lines):

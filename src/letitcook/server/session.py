@@ -1585,6 +1585,7 @@ class Session:
         if asking and "point.read" in self.capabilities and (kind := instant.point_question(text)):
             valid = self.owner and self.live is None and _request_id(spoken_id)
             pointed = kind, point if valid else None, spoken_id
+        final_save = False
         if direct and key is None and not question and not pointed:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
@@ -1601,13 +1602,15 @@ class Session:
                 and self.keys_on_target(mode)
                 and (mode == "drive" or mode == "background" and self.state.get("keys_front") is True)
             )
+            save_menu = menu and self.state.get("save_menu") is True
+            final_save = save_menu and instant.ends_with_save(text)
             intent = instant.match(
                 text,
                 last_scroll=scroll,
                 now=self.clock.now(),
                 app=app,
                 find_menu=menu and self.state.get("find_menu") is True,
-                save_menu=menu and self.state.get("save_menu") is True,
+                save_menu=save_menu,
                 activate=screen and (mode == "background" or mode == "drive" and "open.active" in self.capabilities),
             )
             if intent and intent.also and (not screen or mode == "guide"):
@@ -1673,6 +1676,8 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if final_save:
+            b.executor.final_save = b.executor.input_scope
         t = self._begin_task(routine.request if routine_only else text, user and not routine_only, key)
         if (
             not routine

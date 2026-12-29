@@ -352,6 +352,21 @@ Each timing cell covers 48 successful Background requests after two warm-ups. Th
 
 Freefall waited one second for a second look after a shortcut. The native route polls the same document, starting at 20 ms and stopping after 1.2 s. This costs time against an immediate scripted answer. The timings exclude speech recognition, cloud latency and real disk I/O.
 
+### Editing before Save
+
+An offline comparison using the [session test fixture](../tests/test_input_target.py) exercised [3019fa1](https://github.com/wisdom222/let-it-cook/commit/3019fa1) and the version with edit-and-save checks. Each received the same 23 scripts in English, Spanish, Simplified Chinese and Traditional Chinese in Background and Drive. The 184 trials per version used synthetic frames and input receipts. The scripted checker generally assumed success, with separate trials for rejection, low confidence and a changed screen.
+
+| Observed across 184 requests | 3019fa1 | With final Save checks |
+|---|---:|---:|
+| Valid requests with one edit, one Save and completion, out of 40 | 24 | 40 |
+| Valid requests that skipped Save | 16 | 0 |
+| Completions without enough evidence, out of 144 | 112 | 0 |
+| Repeated edit or Save | 16 | 0 |
+| Planner calls | 208 | 200 |
+| Content checks | 200 | 80 |
+
+With the checks, 112 requests ended unverified and 32 stopped. Waiting for a save can require an extra planner call where the earlier service accepted an unfinished task. A successful native save still needs a content check. These counts exclude safety scoring and measure orchestration only. They cannot establish accuracy on actual documents or live model latency.
+
 ### Checking a tab change
 
 Each service received 2,304 synthetic Background requests for next, previous and new tabs or the corresponding explicit chords. The 16 cases per chord ran 48 times. No model ran. Each service received 9,280,368 JPEG bytes and issued one chord per request. All kept the 288 matching immediate or delayed receipts and 144 explicit key requests. The other receipts included a wrong direction, old command ID, changed recipient, unrelated focus and wrong input route.

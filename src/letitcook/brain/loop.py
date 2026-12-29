@@ -2014,7 +2014,7 @@ class Brain:
                 return "the field already contains this text, check it before continuing"
         return None
 
-    def _after_repeat(self, changes0: int | None, result: RunResult, *, last=False) -> bool:
+    def _check_progress(self, changes0: int | None, result: RunResult, *, last=False) -> bool:
         """Advancing a wizard can change the screen. So can appending the same text forever."""
         acts = self._turn_actions
         if self._refused_streak >= 3:
@@ -2213,6 +2213,11 @@ class Brain:
     def _observed(self, frame: Frame) -> bool:
         """Never let a stale picture authorize a verdict or another plan."""
         return self.cfg.dry_run or not self.last_input or self.last_input.observed(frame, self.ring.timed)
+
+    @property
+    def _final_action(self) -> tuple[str, str] | None:
+        """After a one-shot action verify once, without planning another attempt."""
+        return ("The checkbox has the requested state.", UNCHECKED) if self._checkbox else None
 
     def _can_finish_early(self) -> bool:
         """Check what actually ran before the next turn can replace its history."""
@@ -2438,7 +2443,7 @@ class Brain:
                 if self.killswitch.stopped or not self.interrupted.is_set() or self._done_summary is not None:
                     break
                 # Re-plan an unfinished turn from a fresh observation.
-                if self._after_repeat(changes0, result):
+                if self._check_progress(changes0, result):
                     break
                 continue
             if (
@@ -2472,12 +2477,16 @@ class Brain:
                 if view and not self._observed(view) and not self._stopping():
                     result.status, result.error = "unverified", UNSEEN
                     break
-                if not self._stopping() and self._after_repeat(changes0, result, last=last):
+                if not self._stopping() and self._check_progress(changes0, result, last=last):
                     break
-                if self._checkbox and not self._done_summary and self.cfg.verify_done and self._can_finish_early():
-                    # There is no second action to plan. Keep the stronger early-completion threshold.
+                if (
+                    (final := self._final_action)
+                    and not self._done_summary
+                    and self.cfg.verify_done
+                    and self._can_finish_early()
+                ):
                     threshold = max(threshold, self.cfg.early_done_threshold)
-                    self._done_summary = "The checkbox has the requested state."
+                    self._done_summary = final[0]
                 if self._done_summary:
                     checked = view  # a heartbeat cannot overturn a failed check
                     if not unchanged and self.cfg.verify_done and not self._stopping():
@@ -2487,8 +2496,10 @@ class Brain:
             if self._stopping():
                 break
             result.verified_p = p
-            if self._checkbox and (unchanged or (p < threshold if p is not None else self.cfg.verify_done)):
-                result.status, result.error = "unverified", self._verify_error or UNCHECKED
+            if (final := self._final_action) and (
+                unchanged or (p < threshold if p is not None else self.cfg.verify_done)
+            ):
+                result.status, result.error = "unverified", self._verify_error or final[1]
                 break
             if unchanged:
                 self.print("done refused: the last action changed nothing on screen")

@@ -16,7 +16,7 @@ from ..clock import ActionTiming, client_seconds
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, POINTER, Command
 from ..commands import command_batch, describe_command, parse_line
 from ..elements import _clean_text
-from ..instant import TargetChanged
+from ..instant import SAVE_DOCUMENT, TargetChanged
 from ..mac_apps import open_kind
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, required_target
@@ -237,6 +237,8 @@ def scripted(spec: str | None) -> bool:
 class WireSink(Executor):
     live_aim = None
     launch_scope = None
+    final_save = None  # original document for an explicit edit-and-save task
+    edit_sent = False
     checklist = None
 
     def __init__(self, session, scripted=False):
@@ -256,6 +258,12 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+
+    def same_document(self):
+        return self.s.state.get("save_menu") is True and self.final_save == self.s.input_scope()
+
+    def save_pending(self):
+        return self.final_save is not None and not (self.shortcut_verified and self.same_document())
 
     def _target_changed(self, cmd):
         # Nothing was posted. Undo this line's gate state and never retry in the new app.
@@ -393,7 +401,18 @@ class WireSink(Executor):
             foreground = cmd.verb in ("press", "type") if direct else s.state.get("keys_front") is True
             if revision is not None and (s.mode == "drive" or (not s.target_app and foreground)):
                 item["front_revision"] = revision
-        menu = f"{self.instant.menu}_menu" if self.instant and self.instant.menu else None
+        shortcut, keys = self.instant, ()
+        if self.final_save and cmd.verb in MUTATING and not self.releasing():
+            if not self.same_document() or s.held or s.state.get("held"):
+                return self._target_changed(cmd)
+            if self.shortcut_verified:
+                return ExecResult(cmd, error="action_unverified")  # do not repeat the edit or save
+            keys = tuple(_unside(k) for k in cmd.args.get("keys", ()))
+            if "cmd" in keys and "s" in keys:
+                if len(keys) != 2 or not self.edit_sent:
+                    return ExecResult(cmd, error="no_save_menu")
+                shortcut, item["line"] = SAVE_DOCUMENT, "press cmd+s"
+        menu = f"{shortcut.menu}_menu" if shortcut and shortcut.menu else None
         if menu:
             if s.state.get(menu) is not True or "front_revision" not in item:
                 return ExecResult(cmd, error="stale_target")
@@ -412,12 +431,12 @@ class WireSink(Executor):
             if scoped and error == "stale_target":
                 return self._target_changed(cmd)
             return ExecResult(cmd, error=error)
-        if self.instant and (effect := self.instant.shortcut_effect):
-            via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
+        keys_via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
+        if shortcut and (effect := shortcut.shortcut_effect):
             self.shortcut_verified = (
                 (not menu or s.state.get(menu) is True)
                 and observed.get(effect[0]) == effect[1]
-                and observed.get("via") == ("ax-press" if menu else via)
+                and observed.get("via") == ("ax-press" if menu else keys_via)
             )
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -438,6 +457,17 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE)
         client_t = client_seconds(reply.get("at"))
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
+        if self.final_save:
+            if menu and self.save_pending():
+                result.error = "action_unverified"
+            # A click or Select All can leave an unrelated, pre-existing edit in the document.
+            if cmd.verb == "type" or keys in {("cmd", "v"), ("cmd", "x"), ("delete",), ("forwarddelete",)}:
+                via = observed.get("via")
+                self.edit_sent = via == keys_via or (
+                    s.mode == "background" and cmd.verb == "type" and via in ("ax-insert", "ax-value")
+                )
+                if not self.edit_sent:
+                    result.error = "action_unverified"
         if button and s.mode != "dry-run" and observed.get("via") != "ax-press":
             result.error = "action_unverified"
         if cmd.verb == "open":
@@ -527,11 +557,16 @@ class SessionBrain(Brain):
                 return "the requested app is already in front"
         return repeated
 
-    def _after_repeat(self, changes0, result, *, last=False):
+    def _check_progress(self, changes0, result, *, last=False):
+        if self.executor.final_save and (
+            not self.executor.same_document() or self._done_summary and not self.executor.shortcut_verified
+        ):
+            result.status, result.error = "unverified", "Could not verify the final save in the original document."
+            return True
         # Even without a front app report, a redraw cannot justify endless launches.
         if self.executor.launch_scope and self._turn_verbs & MUTATING == {"open"}:
             changes0 = None
-        return super()._after_repeat(changes0, result, last=last)
+        return super()._check_progress(changes0, result, last=last)
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -552,7 +587,7 @@ class SessionBrain(Brain):
         return hints
 
     def _verification_scope(self):
-        return self.task, self.executor.s.input_scope()
+        return self.task, self.executor.s.input_scope(), self.executor.save_pending()
 
     def _stopping(self):
         s = self.executor.s
@@ -744,6 +779,18 @@ class SessionBrain(Brain):
         if ready and self._turn_scope != self.executor.s.input_scope():
             raise TargetChanged()
         return ready
+
+    @property
+    def _final_action(self):
+        if self.executor.final_save and self.executor.shortcut_verified:
+            return (
+                "The document contains the requested changes and is saved.",
+                "Check the saved changes before retrying.",
+            )
+        return super()._final_action
+
+    def _can_finish_early(self):
+        return not self.executor.save_pending() and super()._can_finish_early()
 
     async def run(self, task):
         result = await super().run(task)

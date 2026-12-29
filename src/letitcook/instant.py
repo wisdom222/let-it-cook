@@ -273,10 +273,23 @@ _ZH_FIND = re.compile(
 )
 
 
+SAVE_DOCUMENT = Intent("press", keys=("cmd", "s"), menu="save")
 _SAVE = re.compile(
     r"save (?:this|the current) (?:document|file)|guarda (?:este documento|este archivo)|"
     r"(?:帮我|幫我)?(?:保存|存储|儲存)(?:当前|當前|目前|这份|這份|这个|這個)(?:文档|文檔|文件)"
 )
+
+
+_EDIT_SAVE = re.compile(
+    r"(?:(?:type|write|edit|change|update|replace|append|insert|add|remove|escribe|cambia|reemplaza) |"
+    r"(?:[帮幫]我)?(?:输入|輸入|写入|寫入|把|将|將|修改|更改|添加|替[换換]|新增))"
+    r".+(?:\b(?:and|then|y) |并|並|然后|然後)(?:" + _SAVE.pattern + ")"
+)
+
+
+def ends_with_save(text: str) -> bool:
+    """Only veto a premature finish. The planner must still request the save."""
+    return bool(_EDIT_SAVE.fullmatch(_request(text).rstrip(".!。！").lower()))
 
 
 def _request(text):
@@ -764,7 +777,7 @@ def match(
         request = request[: please.start()].rstrip().removesuffix(",")
     phrase = request.rstrip("。！.!")
     if save_menu and not is_browser(app) and _SAVE.fullmatch(phrase.lower()):
-        return Intent("press", keys=("cmd", "s"), menu="save")
+        return SAVE_DOCUMENT
     if activate and (name := _switch(phrase)):
         return Intent("switch", text=name)
     if (m := _DIGIT_KEY.fullmatch(phrase.lower())) and (digit := _DIGITS.get(m[m.lastindex])):
