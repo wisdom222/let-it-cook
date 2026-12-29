@@ -330,7 +330,7 @@ def test_repeating_does_not_evict_or_refresh_the_previous_user_request(tmp_path,
         async with app(tmp_path, monkeypatch, mode=mode) as sim:
             s = sim.session
             s.owner = True
-            planner = FakeProvider(script='done "ok"\n')
+            planner = FakeProvider(script='say "Clear skies."\ndone "ok"\n')
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
             await sim.receive("memory.set", preferences=[], tasks=["Export receipts"])
             await sim.ask("Describe the weather")
@@ -597,7 +597,9 @@ def test_answers_cannot_outlive_their_selected_sources(tmp_path, monkeypatch, so
             s.owner = True
             now = 1000
             monkeypatch.setattr("letitcook.server.recall.time.time", lambda: now)
-            planner = FakeProvider(script=['done "clear skies"\n', 'done "Maple"\n', 'done "Maple at noon"\n'])
+            planner = FakeProvider(
+                script=[f'say "{t}"\ndone "{t}"\n' for t in ("clear skies", "Maple", "Maple at noon")]
+            )
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
             data = dict(preferences=["My calendar uses Maple"], tasks=[], expires=[1020])
             if source == "task":
@@ -640,9 +642,10 @@ def test_guide_follow_ups_inherit_the_original_conversation_limit(tmp_path, monk
     async def run():
         async with app(tmp_path, monkeypatch, mode="guide") as sim:
             s = sim.session
-            planner = FakeProvider(script='done "The button is below the menu"\n')
+            planner = FakeProvider(script='say "The button is below the menu"\ndone "internal note"\n')
             monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
             await sim.ask("Where is the calendar?")
+            assert s.history == [("Where is the calendar?", "The button is below the menu", True)]
             s.clock.t0_mono -= HISTORY_TTL_S - 5
             await sim.ask("And then?")
             assert "Where is the calendar" in planner.calls[-1]["messages"][-1].content

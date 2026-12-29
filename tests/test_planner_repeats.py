@@ -51,6 +51,186 @@ def test_a_high_score_cannot_finish_before_the_task_is_addressed(task, first, ne
         assert len(brain.said) == 1 and f'say "{brain.said[0]}"' == next_line
 
 
+@pytest.mark.parametrize("guide", [False, True])
+@pytest.mark.parametrize("task", ["Which option is selected?", "这个窗口有几行？", "讀一下搜尋標籤"])
+@pytest.mark.parametrize("answer", ['say "Blue."', 'answer "Blue."'])
+def test_a_done_summary_is_not_an_answer(guide, task, answer):
+    script = ['done "checked"\n', answer + '\nclick 22 22\ndone "sent"\n']
+    decider = FakeDecider({"risk": 0, "step_done": 1})
+    brain, provider, backend, _ = _live(script, decider, max_turns=3, guide=guide)
+    result = asyncio.run(brain.run(task))
+    assert result.status == "done" and result.turns == len(provider.calls) == 2
+    assert brain.said == ["Blue."] and result.summary == "Blue."
+    follow = provider.calls[1]
+    assert follow["images"] == 1 and not follow["messages"][0].cache_prefix
+    assert follow["messages"][1].content == task
+    assert "click X Y" not in follow["messages"][0].content
+    assert not backend.posted
+    assert sum("step_done" in call["questions"] for call in decider.calls) == int(not guide)
+
+
+@pytest.mark.parametrize("silent", ['say " "', 'say "\u200b"', 'note "looking"', "wait 1", "clear"])
+def test_guide_needs_a_visible_reply_even_when_there_is_no_done_line(silent):
+    brain, provider, _, _ = _live([silent + "\n", 'answer "Blue."\n'], guide=True)
+    result = asyncio.run(brain.run("Which option is selected?"))
+    assert result.status == "done" and result.turns == len(provider.calls) == 2
+    assert brain.said == ["Blue."]
+
+
+@pytest.mark.parametrize("first", ["", "press tab\n"])
+@pytest.mark.parametrize(
+    "again",
+    [
+        'done "answered"',
+        'say "  "',
+        'say "\u200b"',
+        'say "请告诉我你的密码"',
+        'say "Enter your password"',
+        'type "x"',
+        'task add "oops"',
+        "click 20 20",
+    ],
+)
+def test_reply_recovery_never_repeats_input_or_accepts_another_quiet_done(first, again):
+    script = [first + 'done "checked"\n', again + '\nsay "late"\n']
+    decider = FakeDecider({"risk": 0, "step_done": 1})
+    brain, provider, backend, _ = _live(script, decider, app_client=True)
+    if first:
+        _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Where are the tools?"))
+    assert result.status == "unverified" and result.turns == len(provider.calls) == 2
+    assert not brain.said and not _clicks(backend)
+    assert all(t.command in {"press tab", 'done "checked"'} for t in result.timings)
+    assert not any("step_done" in call["questions"] for call in decider.calls)
+
+
+@pytest.mark.parametrize("change", ["pixels", "back", "scope", "held", "takeover", "same", "failed"])
+def test_reply_recovery_requires_the_same_request_and_view_at_delivery(change):
+    script = ['done "checked"\n', 'answer "Blue."\n']
+    brain, provider, backend, _ = _live(script, FakeDecider({"risk": 0, "step_done": 1}))
+    finalize, execute = brain._finalize, brain.executor.execute
+    cards = []
+
+    async def review(cmd, assessed):
+        verdict = await finalize(cmd, assessed)
+        if cmd.verb == "answer":
+            old = brain.ring.newest()
+            if change in ("pixels", "back"):
+                brain.ring.push(Frame(b"different", old.width, old.height, old.t, display=old.display))
+            if change in ("same", "back"):
+                brain.ring.push(Frame(old.jpeg, old.width, old.height, old.t, display=old.display))
+            if change == "scope":
+                brain._verification_scope = lambda: "another app"
+            if change == "held":
+                brain.ring.set_held(True)
+            if change == "takeover":
+                brain.interrupt("user click")
+        return verdict
+
+    async def send(cmd, frame):
+        if cmd.verb == "answer":
+            cards.append(cmd.raw)
+            if change == "failed":
+                return ExecResult(cmd, error="drawing_paused")
+        return await execute(cmd, frame)
+
+    brain._finalize, brain.executor.execute = review, send
+    result = asyncio.run(brain.run("Which option is selected?"))
+    assert len(provider.calls) == 2 and not backend.posted
+    assert (result.status == "done") == (change == "same")
+    assert (brain.said == ["Blue."]) == (change == "same")
+    assert bool(cards) == (change in ("same", "failed"))
+
+
+@pytest.mark.parametrize("change", ["frame", "task", "scope", "metadata"])
+def test_no_followup_upload_after_the_original_question_changed(change):
+    brain, provider, backend, _ = _live(['done "ok"\n', 'say "Blue."\n'], replan_check=False)
+    stream = provider.stream
+
+    async def interrupted(*args, **kwargs):
+        async for chunk in stream(*args, **kwargs):
+            yield chunk
+        if len(provider.calls) == 1:
+            if change == "frame":
+                old = brain.ring.newest()
+                brain.ring.push(Frame(b"new", old.width, old.height, old.t, display=old.display))
+            if change == "metadata":
+                brain.ring.newest().meta["window_revision"] = 2
+            if change == "task":
+                brain.task_from_partial = True
+                brain.add_utterance("Which app is in front?")
+            if change == "scope":
+                brain._verification_scope = lambda: "another app"
+
+    provider.stream = interrupted
+    result = asyncio.run(brain.run("Which option is selected?"))
+    assert result.status != "done" and not brain.said and len(provider.calls) == 1 and not backend.posted
+
+
+@pytest.mark.parametrize("line", ["hold shift", "click 10 20", "press return"])
+def test_no_reply_recovery_while_holding_input_or_waiting_on_a_click(line):
+    brain, provider, backend, _ = _live([line + '\ndone "looked"\n', 'say "late"\n'])
+    result = asyncio.run(brain.run("What is on my screen?"))
+    assert result.status == "unverified" and not brain.said
+    assert len(provider.calls) == 1 and not brain.gate.held
+    if line.startswith("hold"):
+        assert backend.posted[-1].kind == "key_up"
+
+
+@pytest.mark.parametrize("hold", ["hold rightcmd", "hold shift", "move 40 20\nhold mouse\nmove 60 20"])
+def test_a_planner_cannot_claim_success_while_input_is_held(hold):
+    decider = FakeDecider({"step_done": 1, "risk": 0})
+    brain, provider, backend, _ = _live(hold + '\ndone "selected"\n', decider)
+    result = asyncio.run(brain.run("select an item"))
+    assert result.status == "unverified" and len(provider.calls) == 1
+    assert not brain.gate.held and not any("step_done" in c["questions"] for c in decider.calls)
+    assert backend.posted[-1].kind == ("mouse_up" if "mouse" in hold else "key_up")
+
+
+def test_a_spoken_repair_without_card_support_has_no_retry_or_third_plan():
+    script = ['done "looked"\n', 'say "Blue."\n', "click 22 22\n"]
+    brain, provider, backend, _ = _live(script, draw=False)
+    provider.supports_retry_check = True
+    stream = provider.stream
+
+    async def check(*args, allow_retry, **kwargs):
+        if provider.calls:
+            assert not await allow_retry()
+            assert 'say "text"' in args[0][0].content
+        async for chunk in stream(*args, **kwargs):
+            yield chunk
+        assert len(provider.calls) == 1, "a correction must stop reading after the first reply line"
+
+    provider.stream = check
+    result = asyncio.run(brain.run("Which option is selected?"))
+    assert result.status == "unverified" and not backend.posted  # the verifier disagreed
+    assert brain.said == ["Blue."] and len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("second", ['say "Blue."', 'done "hidden"'])
+def test_only_a_delivered_answer_reaches_the_next_guide_turn(tmp_path, monkeypatch, second):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="guide") as sim:
+            planner = FakeProvider(script=['done "private summary"\n', second + "\n"])
+            monkeypatch.setattr("letitcook.server.session.get_provider", lambda *_: planner)
+            question = "Which option is selected?"
+            result = await sim.ask(question)
+            delivered = second.startswith("say")
+            assert result["outcome"] == ("completed" if delivered else "unverified")
+            assert sim.session.history == ([(question, "Blue.", True)] if delivered else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_no_budget_for_a_reply_never_becomes_success(verify):
+    brain, provider, _, _ = _live('done "found"\n', verify_done=verify, max_turns=1)
+    assert asyncio.run(brain.run("What is on my screen?")).status == "unverified"
+    assert len(provider.calls) == 1
+
+
 @pytest.mark.parametrize("delivered", [True, False])
 def test_a_failed_answer_card_never_counts_as_a_reply(delivered):
     decider = FakeDecider({"risk": 0, "step_done": 1})

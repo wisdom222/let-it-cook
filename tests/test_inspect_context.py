@@ -119,11 +119,15 @@ def test_animation_away_from_the_box_keeps_only_the_unchanged_zoom():
     assert "shows inspect (96" not in call["messages"][1].content
 
 
-def test_final_reply_does_not_decode_an_unused_zoom(monkeypatch):
-    brain, _ = guide_brain(['inspect 0 0 10 10\ndone "Explained"\n'])
-    monkeypatch.setattr(Image, "open", lambda *_: pytest.fail("no next turn"))
-    asyncio.run(brain.run("Explain the field"))
-    assert len(brain.provider.calls) == 1
+@pytest.mark.parametrize("delivered", [True, False])
+def test_final_reply_does_not_decode_an_unused_zoom(monkeypatch, delivered):
+    answer = 'say "Enter a name."\n'
+    first = "inspect 0 0 10 10\n" + (answer if delivered else "")
+    brain, _ = guide_brain([first + 'done "Explained"\n', answer])
+    monkeypatch.setattr(Image, "open", lambda *_: pytest.fail("unused zoom"))
+    result = asyncio.run(brain.run("Explain the field"))
+    assert result.status == "done" and brain.said == ["Enter a name."]
+    assert [call["images"] for call in brain.provider.calls] == ([1] if delivered else [1, 1])
 
 
 @pytest.mark.parametrize("screens", [1, 2, 3])

@@ -1859,8 +1859,8 @@ class Session:
                     self.planning = None
             warning = getattr(b, "delivery_warning", None)
             if b.cfg.guide:
-                shown = "; ".join(b.confirmed)
-                self.remember(t, b.receipt(shown) or "(nothing)")
+                if result.status == "done":
+                    self.remember(t, " ".join(b.said) or b.receipt(b.shown) or "(nothing)")
             elif not routine_only:
                 outcome = warning or result.summary or " ".join(b.said[-2:]) or result.status
                 if result.status != "done":
