@@ -416,7 +416,10 @@ def drive_launches(monkeypatch, turns, front, kind="app", display=None, switch=F
                 f = s.ring.newest()
                 s.ring.push(Frame(b"blink", f.width, f.height, s.clock.now()))
                 if line.startswith("open"):
-                    return dict(ok=True, observed=dict(open=kind, via="workspace", opened_app=display))
+                    receipt = dict(open=kind, via="workspace", opened_app=display)
+                    if kind == "url":
+                        receipt["destination"] = "matched"
+                    return dict(ok=True, observed=receipt)
                 return {"ok": True}
 
             monkeypatch.setattr(s, "request", request)
@@ -493,6 +496,39 @@ def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
             assert last["line"] == 'done "OK"'
             await ack(ws, last)
             await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["drive", "background"])
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {},
+        {"via": "workspace", "open": "url"},
+        {"via": "pid-events", "open": "url", "destination": "matched"},
+        {"via": "workspace", "open": "app", "destination": "matched"},
+    ],
+)
+def test_unverified_web_navigation_aborts_the_queued_plan(monkeypatch, mode, receipt):
+    seen = []
+    link = 'open "https://example.org/account"'
+    planner(monkeypatch, [[link, 'type "private"', 'done "ok"']], seen)
+
+    async def run():
+        async with client(mode, drive_consent=mode == "drive") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="go to my account and edit the title")
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert cmd["line"] == link
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed=receipt)],
+            )
+            await asyncio.wait_for(s.job, 1)
+            assert (await until(ws, "task.updated", state="stopped"))["outcome"] == "unverified"
+            assert len(seen) == s.serial == 1 and not s.pending
 
     asyncio.run(run())
 

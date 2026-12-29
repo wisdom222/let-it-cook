@@ -820,7 +820,10 @@ def test_shortcuts_require_the_matching_workspace_receipt(monkeypatch, spoken, t
             (cmd,) = (await until(ws, "computer.commands"))["cmds"]
             assert cmd["line"] == f'open "{target}"'
             seen = kind if correct else "folder" if kind == "app" else "app"
-            await ack(ws, cmd, observed={"open": seen, "via": via})
+            receipt = {"open": seen, "via": via}
+            if kind == "url":
+                receipt["destination"] = "matched"
+            await ack(ws, cmd, observed=receipt)
             await asyncio.wait_for(s.job, 1)
             success = seen == kind and via == "workspace"
             final = await until(ws, "task.updated", state="done" if success else "stopped")

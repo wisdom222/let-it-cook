@@ -7,11 +7,13 @@ struct ShortcutCheck {
     let app: ProcessIdentity
     let check: () -> Bool?  // nil while the original state is unchanged
 
-    func wait(current: () -> Bool) -> Bool {
-        let until = DispatchTime.now() + .milliseconds(360)
+    func wait(milliseconds: Int = 360, current: () -> Bool) -> Bool {
+        let until = DispatchTime.now() + .milliseconds(milliseconds)
+        var pause: useconds_t = 20_000
         while .now() < until && current() {
             if let changed = check() { return changed && .now() < until && current() }
-            usleep(20_000)
+            usleep(pause)
+            if milliseconds > 360 { pause = min(80_000, pause * 2) }
         }
         return false
     }

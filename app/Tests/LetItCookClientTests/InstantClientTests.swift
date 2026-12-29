@@ -108,8 +108,59 @@ import Testing
             let drive = executor(.drive, opens: opens)
             let result = drive.execute(.open(target: address), mapping: nil)
             #expect(result.ok && opens.calls.count == count + 1 && drive.postedCount == 0)
+            #expect(result.observed["destination"] == nil)  // Workspace delivery alone cannot prove navigation.
+            #expect(!String(describing: result.observed).contains(address))
+            #expect(dry.observed["destination"] == nil)
             #expect(opens.calls.last?.0 == .link(url: url, browser: nil))
             #expect(opens.calls.last?.1 == true)
+        }
+    }
+
+    @Test func destinationComparesTheWholeAddressAndOnlyUsesNativeWindowMetadata() throws {
+        let target = try #require(WebDestination("https://example.org/docs%2Ffaq?q=a+b#top"))
+        let equivalent = "HTTPS://EXAMPLE.ORG:443/docs%2Ffaq?q=a+b#top"
+        #expect(WebDestination(equivalent) == target)
+        #expect(WebDestination("http://Example.org:80") == WebDestination("http://example.org/"))
+        #expect(WebDestination("https://example.org") == WebDestination("https://example.org/"))
+        let loopback = try #require(WebDestination("https://[::1]/docs:3?q=a:b"))
+        #expect(WebDestination("https://[::1]:443/docs:3?q=a:b") == loopback)
+        for invalid in ["", "file:///tmp/x", "mailto:a@example.org", "no host", "https://", "https://x@example.org",
+                        "https://example.org:0/", "https://example.org/%00", "https://example.org/%zz"] {
+            #expect(WebDestination(invalid) == nil)
+        }
+        var fields: AXNode.Attributes = ["AXRole": "AXWindow" as NSString, "AXSubrole": "AXStandardWindow" as NSString,
+                                         "AXModal": false as NSNumber, "AXMinimized": false as NSNumber,
+                                         "AXTitle": equivalent as NSString, "AXValue": equivalent as NSString]
+        #expect(!target.matches(fields))
+        fields["AXDocument"] = equivalent as NSString
+        #expect(target.matches(fields))
+        fields["AXURL"] = URL(string: equivalent)! as NSURL
+        #expect(target.matches(fields))
+        for changed in ["http://example.org/docs%2Ffaq?q=a+b#top", "https://example.org:8443/docs%2Ffaq?q=a+b#top",
+                        "https://example.org.evil.test/docs%2Ffaq?q=a+b#top", "https://example.org/docs/faq?q=a+b#top",
+                        "https://example.org/docs%2Ffaq?q=a%20b#top", "https://example.org/docs%2Ffaq?q=a+b#TOP",
+                        "https://example.org/DOCS%2Ffaq?q=a+b#top", "https://example.org/docs%2Ffaq?q=a+b"] {
+            #expect(WebDestination(changed) != target)
+            #expect(!target.matches(fields.merging(["AXDocument": changed as NSString]) { $1 }))
+        }
+        for (key, bad) in [("AXModal", true), ("AXMinimized", true), ("AXHidden", true), ("AXProtectedContent", true),
+                           ("AXRole", "AXWebArea"), ("AXSubrole", "AXDialog"), ("AXDocument", 77)] as [(String, Any)] {
+            #expect(!target.matches(fields.merging([key: bad as AnyObject]) { $1 }))
+        }
+        fields.removeValue(forKey: "AXDocument")
+        #expect(target.matches(fields))
+    }
+
+    @Test func pageNeedsALoadedVisibleWebAreaAndANativeURL() throws {
+        let url = try #require(URL(string: "https://example.org/path"))
+        let target = try #require(WebDestination(url.absoluteString))
+        let page: AXNode.Attributes = ["AXRole": "AXWebArea" as NSString, "AXLoaded": true as NSNumber, "AXURL": url as NSURL]
+        #expect(target.matchesPage(page))
+        #expect(!target.matchesPage(page.filter { $0.key != "AXLoaded" }))
+        for (key, bad) in [("AXElementBusy", true), ("AXHidden", true), ("AXProtectedContent", true), ("AXLoaded", false),
+                           ("AXLoaded", 1), ("AXRole", "AXLink"), ("AXURL", url.absoluteString), ("AXURL", url.appendingPathComponent("q"))]
+            as [(String, Any)] {
+            #expect(!target.matchesPage(page.merging([key: bad as AnyObject]) { $1 }))
         }
     }
 
@@ -169,8 +220,9 @@ import Testing
             #expect(e.execute(.open(target: address), mapping: nil).error == "open_scheme_refused")
         }
         for address in ["https:///missing", "http://user@example.com", "mailto:a@example.com?attach=example",
+                        "https://example.org:/account", "https://example.org:999999999999999999999999/", "https://[::1]:/",
                         "mailto:a@example.com?subject=x%0Aheader", "https://example.com/%00"] {
-            #expect(e.execute(.open(target: address), mapping: nil).error == "open_invalid_url")
+            #expect(e.execute(.open(target: address), mapping: nil).error == "open_invalid_url", "\(address)")
         }
         #expect(opens.calls.isEmpty)
     }

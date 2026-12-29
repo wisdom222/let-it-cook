@@ -188,6 +188,7 @@ public final class ClientSession {
     var secureInput = SecureFieldMask.liveAX.secureInput
     private var controlsHidden = false
     var readShortcut: (pid_t, AXNode?, TabAction?, () -> Bool) throws -> ShortcutCheck? = ShortcutCheck.init
+    var readDestination: (String, ProcessIdentity) -> ShortcutCheck? = ShortcutCheck.init
     public private(set) var live: LiveState?
     private(set) var liveRequest: String?
     /// Only the app opens an input device. A Live connection alone carries no such guarantee.
@@ -2049,19 +2050,29 @@ public final class ClientSession {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
                                       findWindow: document)
             }
+            let web = out.via == "workspace" && out.observed["open"] == "url"
+            if web, case .open(let link) = command {
+                proof = backend.webApp.flatMap { self.readDestination(link, $0) }
+                backend.webApp = nil
+            }
             if out.ok, let proof {
                 // Stop synchronizes with the input queue. Never wait for the UI on it.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let verified = proof.wait {
+                    let verified = proof.wait(milliseconds: web ? 1200 : 360) {
                         self.generation == ticket && desktop?.available() != false && backend.targetAlive(proof.app)
+                            && self.generationLock.withLock { self.viewRevision == revision }
                     }
                     DispatchQueue.main.async {
                         guard self.generation == ticket else { return }
-                        var result = out
+                        var result = web ? ExecOutcome.interrupted : out
                         let pid = backend.mode == .drive ? backend.frontmostPID() : backend.targetPID(at: nil)
-                        if verified, self.viewRevision == revision, pid == proof.app.pid, backend.targetAlive(proof.app),
+                        if verified, self.sharesControls(), self.viewRevision == revision, pid == proof.app.pid,
+                           backend.targetAlive(proof.app), bound == backend.capturedApp,
                            expected == nil || expected == self.frontRevision {
-                            if let tab { result.observed["tab"] = tab.rawValue }
+                            if web {
+                                result = out
+                                result.observed["destination"] = "matched"
+                            } else if let tab { result.observed["tab"] = tab.rawValue }
                             else { result.observed["find"] = "focused" }
                         }
                         self.finish(cmd, result)
@@ -2071,6 +2082,7 @@ public final class ClientSession {
             }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
+                if web { return self.finish(cmd, .interrupted) }
                 if self.viewRevision != revision, out.via == "ax-read" || command.isShow || (entry != nil && out.via == "dry-run") {
                     return self.finish(cmd, .staleTarget)
                 }

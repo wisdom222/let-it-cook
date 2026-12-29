@@ -8,7 +8,7 @@ from letitcook import instant
 from letitcook.commands import Command, Rejected, parse_line, quote
 from letitcook.safety.gate import SafetyGate
 from test_brain import make
-from test_instant import ack, client, send, until
+from test_instant import NoNetwork, ack, client, send, until
 
 
 @pytest.mark.parametrize(
@@ -51,6 +51,8 @@ def test_unknown_scheme_never_falls_back_to_a_planner(address):
         "https:///missing",
         "http://user@example.org",
         "https://example.org:99999",
+        "https://example.org:/account",
+        "https://example.org:999999999999999999999999/",
         "https://example.org/%00",
         "https://example.org/%zz",
         "https://example.org/a b",
@@ -131,3 +133,27 @@ def test_wire_opens_without_planner_and_refuses_unknown_scheme():
             await asyncio.wait_for(session.job, 2)
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize("mode", ["drive", "background"])
+@pytest.mark.parametrize("destination", [None, "matched", "wrong", True, "https://example.org/account"])
+def test_web_shortcut_needs_a_destination_receipt_and_never_repeats(monkeypatch, mode, destination):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode) as (ws, s):
+            await s.start("Open https://example.org/account", user=True)
+            (command,) = (await until(ws, "computer.commands"))["cmds"]
+            receipt = {"open": "url", "via": "workspace"}
+            if destination is not None:
+                receipt["destination"] = destination
+            await ack(ws, command, observed=receipt)
+            await asyncio.wait_for(s.job, 1)
+            ok = destination == "matched"
+            assert (s.serial, len(s.pending)) == (1, 0)
+            assert bool(s.unverified) == (not ok)
+            final = await until(ws, "task.updated", state="done" if ok else "stopped")
+            assert final["outcome"] == ("completed" if ok else "unverified")
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+    assert not net.calls

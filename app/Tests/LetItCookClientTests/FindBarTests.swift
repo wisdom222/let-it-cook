@@ -6,6 +6,82 @@ import Testing
 @testable import LetItCookCore
 
 extension FlightDispatchTests {
+    @MainActor @Test(arguments: [InputMode.background, .drive],
+                     ["matched", "delayed", "wrong", "missing", "owner", "moved", "layout", "stop", "secure", "unreported"])
+    func browserReceiptIsLocalToOneLaunch(mode: InputMode, scenario: String) async throws {
+        var cfg = SessionConfig()
+        cfg.captureEnabled = false
+        cfg.captureMode = .screen
+        cfg.mode = mode
+        cfg.driveConsent = true
+        let poster = RecordingPoster(), s = verifiedSession(config: cfg, poster: poster)
+        let app = try #require(ProcessIdentity.of(getppid()))
+        let url = "https://example.org/docs?p=1#start"
+        var opens = 0, probes = 0, entered = false
+        var current = true
+        s.readingFocus = true
+        s.executor.injected = InjectedInput()
+        s.executor.frontmostPID = { current ? app.pid : nil }
+        s.executor.defaultHandler = { _ in URL(fileURLWithPath: "/tmp/Browser.app") }
+        s.executor.runningPID = { _ in current ? app.pid : nil }
+        s.executor.performOpen = { [weak s] _, active in
+            opens += 1
+            #expect(active == (mode == .drive))
+            if scenario != "owner" { s?.executor.webApp = app }
+            return nil
+        }
+        s.latest = Mapping(shotW: 1512, shotH: 982, display: Self.display)
+        s.history.record(seq: 1, ts: 0, changedRect: nil)
+        s.publishState()
+        let resume = DispatchSemaphore(value: 0)
+        let blocked = ["stop", "moved", "layout", "secure", "unreported"].contains(scenario)
+        s.readDestination = { address, owner in
+            #expect(address == url && owner == app)
+            if scenario == "missing" { return nil }
+            return ShortcutCheck(app: app) {
+                probes += 1
+                if scenario == "delayed", probes == 1 { return nil }
+                if blocked {
+                    DispatchQueue.main.async { entered = true }
+                    #expect(resume.wait(timeout: .now() + 1) == .success)
+                }
+                return scenario != "wrong"
+            }
+        }
+        let cmd = WireCommand(cmdID: "link", line: "open \"\(url)\"", frameSeq: 1, mode: mode.rawValue)
+        var result: ExecOutcome?
+        s.events.commandDone = { _, out in result = out }
+        s.queue = [cmd]
+        s.pump()
+        if blocked {
+            await waitUntil { entered }
+            #expect(entered && result == nil)
+            switch scenario {
+            case "stop": s.userStop()
+            case "layout": s.latest?.display.x += 1
+            case "secure", "unreported":
+                s.secureInput = { true }
+                if scenario == "secure" { s.publishState(force: true) }
+            default: current = false
+            }
+            resume.signal()
+        }
+        if scenario == "stop" {
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(result == nil && !s.busy)
+        } else {
+            await waitUntil { result != nil }
+            let out = try #require(result)
+            let ok = ["matched", "delayed"].contains(scenario)
+            #expect(out.ok == ok)
+            #expect(out.observed["destination"] == (ok ? "matched" : nil))
+            #expect(out.error == (ok ? nil : "action_unverified"))
+            #expect(!String(describing: s.commandResult(cmd, out)).contains(url))
+        }
+        #expect(opens == 1 && poster.log.isEmpty)
+        #expect(probes == (["owner", "missing"].contains(scenario) ? 0 : scenario == "delayed" ? 2 : 1))
+    }
+
     @MainActor @Test func nativeTabsUseIdentityEvenWithTheSameTitle() throws {
         let group = NSTabView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
         func read() throws -> TabSelection<NSTabViewItem> {

@@ -492,6 +492,8 @@ import LetItCookCore
         if hidden {
             let opened = ExecOutcome(ok: true, via: "workspace", observed: ["open": "app", "opened_app": "Private name"])
             #expect(s.commandResult(cmd, opened).observed == .object(["via": "workspace", "open": "app"]))
+            let web = ExecOutcome(ok: true, via: "workspace", observed: ["open": "url", "destination": "matched", "title": "private"])
+            #expect(s.commandResult(cmd, web).observed == .object(["via": "workspace", "open": "url"]))
         }
         s.secureInput = { false }
         s.publishState(force: true)

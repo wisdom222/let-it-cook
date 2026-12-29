@@ -156,6 +156,7 @@ public final class Executor {
     private enum Launch { case app(NSRunningApplication), pending(String?) }
     private var launch: Launch?
     private var activatedName: String?
+    var webApp: ProcessIdentity?
     var launchWait = 2.0
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
@@ -983,6 +984,7 @@ public final class Executor {
         if case .folder = target { return nil }
         guard let opened else {
             if case .app = target { return "action_unverified" }
+            if case .link(let url, _) = target, url.scheme?.lowercased() != "mailto" { return "action_unverified" }
             return nil
         }
         let pid = opened.processIdentifier
@@ -990,6 +992,11 @@ public final class Executor {
             guard self.confirmLaunch(path: path, bundle: opened.bundleURL, pid: pid, activate: activate),
                   !opened.isTerminated else { return "action_unverified" }
             if activate { self.activatedName = opened.localizedName }
+        } else if case .link(let url, let browser) = target, url.scheme?.lowercased() != "mailto" {
+            guard pid > 0, pid != self.ownPID, let id = ProcessIdentity.of(pid), let path = self.browserURL(pid),
+                  browser == nil || path == browser, opened.bundleURL?.resolvingSymlinksInPath() == path,
+                  !opened.isTerminated, self.boundTarget == nil || self.capturedApp == id else { return "action_unverified" }
+            self.webApp = id
         } else if !activate && (pid <= 0 || pid == self.ownPID || opened.isTerminated) {
             return "no_target_app"
         }
@@ -1098,6 +1105,7 @@ public final class Executor {
         }
         if retarget { lastPID = nil; launch = .pending(nil) }
         activatedName = nil
+        webApp = nil
         if let err = performOpen(target, mode == .drive) { return .refused(err) }
         if retarget, case .app(let app) = launch {
             lastPID = app.processIdentifier

@@ -35,8 +35,10 @@ public enum OpenTarget: Equatable, Sendable {
                   (parts.queryItems ?? []).allSatisfy({ ["subject", "body"].contains($0.name.lowercased()) && $0.value != nil })
             else { throw LinkError.invalid }
         } else {
+            // Foundation also reports nil for an empty or overflowing port.
             guard let host = parts.percentEncodedHost, !host.isEmpty, !host.contains("%"),
-                  parts.port.map({ (1...65535).contains($0) }) ?? true else { throw LinkError.invalid }
+                  let raw = parts.string, let end = parts.rangeOfHost?.upperBound,
+                  parts.port.map({ (1...65535).contains($0) }) ?? !raw[end...].hasPrefix(":") else { throw LinkError.invalid }
         }
         return url
     }

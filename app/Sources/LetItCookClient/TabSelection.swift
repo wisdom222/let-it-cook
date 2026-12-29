@@ -39,25 +39,29 @@ struct TabSelection<T: Hashable>: Equatable {
 
 extension AXNode {
     /// Search only the native window structure. Never enter a webpage, sheet or tab's contents.
-    func tabGroup(stopped: () -> Bool = { false }) throws -> AXNode? {
+    func nativeChild(_ target: String, stopped: () -> Bool = { false }) throws -> AXNode? {
+        let page = target == "AXWebArea"
+        let containers = [kAXGroupRole, kAXSplitGroupRole, kAXTabGroupRole, page ? kAXScrollAreaRole : kAXToolbarRole]
         var pending: [(AXNode, AXNode?)] = [(self, nil)], match: AXNode?
         let owner = pid, deadline = DispatchTime.now() + .milliseconds(100)
         var visited = Set<AXUIElement>()
         while let (node, parent) = pending.popLast() {
-            let path = parent == nil ? FindBar.windowKeys : [kAXParentAttribute]
+            let path = parent == nil ? FindBar.windowKeys : page ? [] : [kAXParentAttribute]
             guard .now() < deadline, !stopped(), visited.insert(node.element).inserted, node.limitShortcutWait(),
                   let fields = node.read(Self.roleKeys + FindBar.visibility + path),
                   let (role, subrole) = Self.kind(fields) else { return nil }
-            if fields["AXHidden"] as? Bool == true { continue }
+            guard let hidden = Self.flag(fields["AXHidden"], default: false) else { return nil }
+            if hidden { continue }
             if ElementContext.layer(role: role, subrole: subrole) != nil || FindBar.windowKeys.contains(where: { fields[$0] as? Bool == true }) {
                 throw OffTarget()
             }
-            guard FindBar.permits(fields) else { continue }
+            guard page && role == target || FindBar.permits(fields) else { continue }
             if let parent {
-                guard [kAXToolbarRole, kAXGroupRole, kAXSplitGroupRole, kAXTabGroupRole].contains(role) else { continue }
-                guard let actual = try? node.link(fields[kAXParentAttribute]), actual == parent else { return nil }
+                guard role == target || containers.contains(role) else { continue }
+                // WebKit can return a renderer's parent. Follow only same-owner children from the active window.
+                if !page, (try? node.link(fields[kAXParentAttribute])) != parent { return nil }
             } else if !FindBar.standardWindow(fields) { return nil }
-            if role == kAXTabGroupRole {
+            if role == target {
                 guard match == nil else { return nil }
                 match = node
                 continue
@@ -88,7 +92,7 @@ extension ShortcutCheck {
             guard !IsSecureEventInputEnabled(), let active = root.node(kAXFocusedWindowAttribute) else { return false }
             return active == window
         }
-        let group = try window.tabGroup(stopped: stopped)
+        let group = try window.nativeChild(kAXTabGroupRole, stopped: stopped)
         guard !stopped(), current() else { throw AXNode.OffTarget() }
         let before = group?.tabSelection(in: window)
         guard !stopped(), current() else { throw AXNode.OffTarget() }
@@ -96,7 +100,7 @@ extension ShortcutCheck {
         self.init(app: app) {
             guard current(), let after = group.tabSelection(in: window) else { return false }
             guard let changed = before.check(action, after) else { return nil }
-            guard changed, let visible = try? window.tabGroup(), visible == group else { return false }
+            guard changed, let visible = try? window.nativeChild(kAXTabGroupRole), visible == group else { return false }
             return group.tabSelection(in: window) == after && current()
         }
     }

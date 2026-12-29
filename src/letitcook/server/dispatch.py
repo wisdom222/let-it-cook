@@ -437,7 +437,13 @@ class WireSink(Executor):
             result.error = "action_unverified"
         if cmd.verb == "open":
             kind, workspace = observed.get("open"), observed.get("via") == "workspace"
-            if self.instant and s.mode != "dry-run" and (not workspace or kind != open_kind(cmd.args["text"])):
+            expected = open_kind(cmd.args["text"])
+            matched = expected != "url" or observed.get("destination") == "matched"
+            if (
+                s.mode != "dry-run"
+                and (self.instant or expected == "url")
+                and not (workspace and kind == expected and matched)
+            ):
                 result.error = "action_unverified"
                 return result
             verified = workspace and kind == "app"
