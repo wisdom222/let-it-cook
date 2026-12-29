@@ -49,6 +49,33 @@ import Testing
         state.checkMicrophoneAudio()
     }
 
+    @Test(arguments: ["STOP!", "cancel", "please stop", "停止", " 停下。 ", "取消当前任务", "取消當前任務", "请停止操作", "请停一下"])
+    func typedStopReleasesTheMicWithoutSendingARequest(_ words: String) {
+        defer { session.close() }
+        state.startListening()
+        state.draft = words
+        state.ask(words)
+        #expect(mic.stops == 1 && state.audioTake == nil && !state.listening)
+        #expect(session.stopped && mic.events == [EventType.inputNack])
+        #expect(state.draft.isEmpty && state.pendingText.isEmpty)
+    }
+
+    @Test func typedStopDuringStartupCancelsTheOldConnectionAndKeepsLiteralRequests() {
+        session.close()
+        state.session = nil
+        state.status = .off
+        var done: ((BrainProcess.Outcome) -> Void)?
+        state.ensureBrain = { _, reply in done = reply }
+        state.ask("stop the timer")
+        state.ask("不要停止")
+        state.ask("“停止”")
+        state.ask("stop", replay: true)
+        #expect(state.pendingText.map(\.text) == ["stop the timer", "不要停止", "“停止”", "stop"])
+        state.ask("停止当前任务")
+        done?(.failed("late response"))
+        #expect(state.pendingText.isEmpty && state.status == .off && state.session == nil)
+    }
+
     @Test(arguments: ["talk", "live"])
     func anOpenSelectionIsOnlyForReading(_ mode: String) {
         state.attachSelection = true

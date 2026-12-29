@@ -171,6 +171,45 @@ def test_lists_that_need_editing_end_before_a_task_exists(tmp_path, monkeypatch,
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("command", ["Stop now!", "请立即停止", "取消当前任务。", "arrête", "توقف", "止めて"])
+def test_typed_stop_interrupts_the_active_review_without_starting_a_new_task(tmp_path, monkeypatch, command):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as mac:
+            mac.approve = None
+            await mac.receive("input.text.append", text="Tasks:\n- Press delete\n- Open Notes")
+            await asyncio.wait_for(mac.blocked.wait(), 2)
+            for data in [
+                {"text": "stop the timer"},
+                {"text": "不要停止"},
+                {"text": "Stop", "replay": True},
+                {"text": '"stop"'},
+                {"text": "stop (music)"},
+                {"text": "“停止”"},
+            ]:
+                with pytest.raises(ValueError, match="busy"):
+                    await mac.receive("input.text.append", **data)
+                assert mac.session.turn_busy()
+            await mac.receive("input.text.append", text=command)
+            assert not mac.session.turn_busy() and not mac.session.pending
+            assert not mac.lines and mac.data("computer.label.updated")[-1]["label"] == "Paused"
+            (task,) = await mac.session.call("tasks")
+            assert task["title"] == "Press delete" and task["outcome"] == "stopped"
+
+    asyncio.run(run())
+
+
+def test_typed_stop_cancels_an_unfinished_transcription(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as mac:
+            s = mac.session
+            recording = s.transcription = asyncio.create_task(asyncio.sleep(60))
+            await mac.receive("input.text.append", text="请停一下")
+            assert recording.cancelled() and s.job is None and not s.tasks.list()
+            assert mac.data("computer.label.updated")[-1]["label"] == "Paused"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("ending", ["asked", "failed", "stop", "refused", "pause"])
 def test_a_question_failure_or_stop_never_runs_the_tail(tmp_path, monkeypatch, ending):
     async def run():

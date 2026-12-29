@@ -72,6 +72,8 @@ For one digit, try “Press number seven” or “按下数字七”. In Backgro
 
 In **Background**, scrolling a window leaves the keyboard target alone. For “Reload”, “Go back” and similar shortcuts, the Mac checks that the receiving app can open both HTTP and HTTPS links. If keys go to another app, share the browser in Private mode and try again.
 
+Type **Stop** or **停止** in the Mac app to cancel the current task, end Live and clear queued requests. Both work even while the service starts. “Stop the timer” remains a regular request.
+
 To interrupt a task by voice, try “Stop now”, “停止” or “请停一下”. Speech recognition can miss a short command. **Press Esc twice** for a direct stop. A spoken stop in Live pauses screen sharing and keeps the microphone connected until you end Live.
 
 Stopping screen sharing in the macOS menu ends the session and turns off the microphone. Sharing stays off across restarts. Choose **Resume sharing** in the Let it Cook menu to reconnect. For a temporary system interruption, the Mac tries the same display or private app up to five times. Pending clicks are discarded.

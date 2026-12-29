@@ -923,13 +923,21 @@ class Session:
                 ):
                     raise ValueError("unknown routine")
                 if not replay and not required:
+                    text = d["text"]
+                    if not isinstance(text, str):
+                        raise ValueError("invalid task")
+                    if is_stop(text.strip(), typed=True):
+                        if not self.stopping:
+                            await self.stop()
+                            await self.live_stop()
+                        return
                     try:
-                        items = checklist.pending(d["text"])
+                        items = checklist.pending(text)
                     except ValueError as exc:
                         return await self.emit("error", code="checklist", message=str(exc))
                     if items is not None:
                         return await self.start_list(items, d.get("pointer"))
-                    if await self.local_memory(d["text"], event.get("id")):
+                    if await self.local_memory(text, event.get("id")):
                         return
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.

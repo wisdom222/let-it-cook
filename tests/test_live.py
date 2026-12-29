@@ -1865,7 +1865,8 @@ def test_stop_cancels_a_pending_upload_and_tools_before_their_first_step():
     asyncio.run(asyncio.wait_for(run(), 3))
 
 
-def test_live_protocol_events_route_audio_and_stop():
+@pytest.mark.parametrize("typed", [False, True])
+def test_live_protocol_events_route_audio_and_stop(typed):
     class WS:
         def __init__(self):
             self.sent = []
@@ -1880,11 +1881,19 @@ def test_live_protocol_events_route_audio_and_stop():
         s.media(bytes([2]) + b"\0" * 12 + tone(0.04))
         await asyncio.sleep(0.05)
         heard = s.live.metrics.audio_s
-        await s.receive(
-            json.dumps({"type": "computer.input.nack", "data": {"scope": "escape", "cmd_ids": [], "released": []}})
-        )
-        types = [json.loads(m)["type"] for m in s.ws.sent if isinstance(m, str)]
-        return heard, s.live, types, len(s.audio)
+        try:
+            if typed:
+                await s.receive(json.dumps({"type": "input.text.append", "data": {"text": "please stop"}}))
+            else:
+                await s.receive(
+                    json.dumps(
+                        {"type": "computer.input.nack", "data": {"scope": "escape", "cmd_ids": [], "released": []}}
+                    )
+                )
+            types = [json.loads(m)["type"] for m in s.ws.sent if isinstance(m, str)]
+            return heard, s.live, types, len(s.audio)
+        finally:
+            await s.close()
 
     heard, live, types, buffered = asyncio.run(run())
     assert heard > 0 and buffered == 0  # live audio is not buffered for push-to-talk

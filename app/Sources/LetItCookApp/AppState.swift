@@ -1264,11 +1264,24 @@ final class AppState: ObservableObject {
         discardQuote()
     }
 
+    // A local stop must work during startup or while a first frame is pending.
+    private static let stopWords: Set<String> = [
+        "stop", "stop now", "please stop", "stop it", "stop this task", "stop the current task", "cancel", "cancel this task",
+        "停", "停下", "停止", "取消", "停止操作", "停止当前任务", "停止當前任務", "取消当前任务", "取消當前任務",
+        "请停止", "請停止", "请停一下", "請停一下", "请停止操作", "請停止操作", "立即停止", "请立即停止", "請立即停止"
+    ]
+
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !replay, t.utf8.count <= 64,
+           Self.stopWords.contains(t.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "!！.。"))) {
+            draft = ""
+            stop()
+            return
+        }
         guard !t.isEmpty, checkSharing() else { return }
         discardMemoryCard()
         if let session, status == .connected, disclosureAccepted {

@@ -102,9 +102,10 @@ _STOP = re.compile(
 _HAN_GAP = re.compile(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])")
 
 
-def is_stop(text: str) -> bool:
-    if not text:
+def is_stop(text: str, *, typed=False) -> bool:
+    # A typed request has no recognition tags. Quoted words and lists stay literal.
+    if not text or typed and (len(text) > 160 or not text[0].isalpha() or not text.isprintable()):
         return False
-    s = _norm(clean_transcript(text) if _TAGS.search(text) else text)
+    s = _norm(clean_transcript(text) if not typed and _TAGS.search(text) else text)
     # Recognizers can insert spaces or commas between individual Chinese characters.
     return bool(_STOP.fullmatch(s) or (not s.isascii() and " " in s and _STOP.fullmatch(_HAN_GAP.sub("", s))))
