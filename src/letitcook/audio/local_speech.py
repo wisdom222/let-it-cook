@@ -450,6 +450,16 @@ def _wave(np, pcm: bytes, rate: int):
     return wave
 
 
+def decodable(pcm: bytes, rate: int) -> bool:
+    """Local models require 100 ms. A stuck input can be loud but never varies."""
+    n = len(pcm) // 2
+    if not n or n * 10 < rate or len(pcm) % 2:
+        return False
+    # Stop at the first variation. The final block covers a short tail too.
+    flat = pcm[:2] * min(n, 2048)
+    return not pcm.endswith(flat) or any(not pcm.startswith(flat, i) for i in range(0, len(pcm) - len(flat), len(flat)))
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -472,9 +482,9 @@ class Model:
         )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
-        wave = _wave(self.np, pcm, rate)
-        if len(wave) < RATE // 10:
+        if not decodable(pcm, rate):
             return ""
+        wave = _wave(self.np, pcm, rate)
         # The loaded model is shared. Override its default only for this utterance.
         model = MODELS[self.spec]
         use_hint = language_hint and (model.kind in ("whisper", "sensevoice") or language_hint in model.languages)
@@ -492,6 +502,8 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         if _model is None or _model.spec != spec:
             if why := problem(spec):
                 raise LocalSpeechError(why)
+            if pcm is not None and not decodable(pcm, rate):
+                return ""
             _model = None  # free the other one first
             _model = Model(spec)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""

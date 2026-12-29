@@ -28,11 +28,14 @@ MAX_TALK_BYTES = TALK_RATE * 2 * MAX_TALK_S
 # speech from any microphone (about -40 to -15 dBFS), so a quiet speaker
 # still gets through; a noisy room does too and is left to the transcript check.
 SILENCE_DBFS = -55.0
-_WINDOW_S = 0.03
+
+
+def window_bytes(rate: int) -> int:
+    return max(1, int(rate * 0.03)) * 2
 
 
 def heard_speech(pcm: bytes, rate: int) -> bool:
-    step = max(2, int(rate * _WINDOW_S) * 2)
+    step = window_bytes(rate)
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 

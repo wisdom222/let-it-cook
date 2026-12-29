@@ -22,6 +22,7 @@ SPEC = "whisper:small"
 
 @pytest.fixture
 def files(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_speech, "_model", None)  # the tiny fixture replaces an installed model of the same name
     data = {"a.onnx": b"a" * 5000, "vocab.txt": b"b" * 10}
     remote = {"a.onnx": "onnx/a.onnx", "vocab.txt": "vocab.txt"}
     files = {n: (remote[n], len(d), hashlib.sha256(d).hexdigest()) for n, d in data.items()}
@@ -239,6 +240,20 @@ def test_sensevoice_trims_only_digital_silence_before_splitting():
     chunks.clear()
     assert model.recognize(wave, sample_rate=rate) == "heard heard"
     np.testing.assert_array_equal(np.concatenate(chunks), wave)
+
+
+@pytest.mark.parametrize("rate", [8000, 16000, 24000, 44100, 48000])
+def test_local_model_checks_every_sample_including_block_edges(rate):
+    n = rate // 10
+    level = b"\xf8\x10"
+    assert not local_speech.decodable(level * n, rate)
+    assert not local_speech.decodable(level * (n - 2) + bytes(2), rate)
+    assert local_speech.decodable(level * (n - 1) + bytes(2), rate)
+    flat = level * 10241
+    assert not local_speech.decodable(flat, rate)
+    for offset in (0, 1, 4095, 4096, 8192, 12289, len(flat) - 1):
+        changed = flat[:offset] + b"\0" + flat[offset + 1 :]
+        assert local_speech.decodable(changed, rate)
 
 
 def test_language_follows_the_user(monkeypatch):

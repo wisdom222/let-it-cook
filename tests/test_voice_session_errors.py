@@ -12,6 +12,7 @@ from letitcook.config import Config
 from letitcook.server.session import Session
 
 SPEECH = b"\x00\x10\x00\xf0" * 80
+RECOVERY_AUDIO = SPEECH * 15  # 100 ms, the shortest input the local models decode
 
 
 @pytest.fixture
@@ -190,8 +191,8 @@ def test_service_outage_uses_one_installed_model_and_keeps_the_point(session, mo
             monkeypatch.setattr(stt, "client", lambda _: client)
             monkeypatch.setattr(local_speech, "installed", lambda name: name != "parakeet:v3")
             with patch.object(local_speech, "_run", return_value="click here") as local:
-                await session.listen(SPEECH, point=point)
-                local.assert_called_once_with(model, SPEECH, 24000, stt.normalize_language(language))
+                await session.listen(RECOVERY_AUDIO, point=point)
+                local.assert_called_once_with(model, RECOVERY_AUDIO, 24000, stt.normalize_language(language))
         assert len(sent) == 1 and session.cfg.stt == "openai-compatible:test"
         session.start.assert_awaited_once_with("click here", user=True, point=point, spoken_id="")
 
@@ -207,7 +208,7 @@ def test_offline_recovery_still_checks_speech_before_acting(session, monkeypatch
     monkeypatch.setattr(local_speech, "installed", lambda name: name == "sensevoice:small")
     session.stop, session.start = AsyncMock(), AsyncMock()
     with patch.object(local_speech, "_run", return_value=text) as local:
-        asyncio.run(session.listen(SPEECH))
+        asyncio.run(session.listen(RECOVERY_AUDIO))
         local.assert_called_once()
     session.start.assert_not_awaited()
     if text == "stop":
@@ -414,16 +415,57 @@ def test_disabled_silent_and_long_recordings_never_start_a_backup(session, monke
         backup.assert_not_called()
 
 
+@pytest.mark.parametrize("reply", ["", "   ", "[music]", "[静音]", "♪"])
+@pytest.mark.parametrize("installed", [False, True])
+def test_empty_recovery_preserves_the_original_error_and_never_retries_silence(session, monkeypatch, reply, installed):
+    session.owner = True
+    session.capabilities.add("speech.local")
+    session.cfg.stt = "openai:missing"
+    session.start = AsyncMock()
+    session.request = AsyncMock(return_value=reply)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: installed)
+    with patch.object(local_speech, "_run", return_value=reply) as local:
+        asyncio.run(session.listen(RECOVERY_AUDIO, request_id="take"))
+        assert local.call_count == installed
+    assert session.request.await_count == int(not installed)
+    session.start.assert_not_awaited()
+    session.emit.assert_any_await("speech.local", request_id="take", retry=False)
+    message = session.emit.await_args.kwargs["message"]
+    assert "OpenAI" in message and len(message) <= 40
+
+
 def test_failed_backup_preserves_the_primary_error_and_never_tries_a_second_model(session, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(local_speech, "installed", lambda _: True)
     session.cfg.stt = "openai:missing"
     session.cfg.stt_language = "en"
     with patch.object(local_speech, "_run", side_effect=RuntimeError("private path")) as local:
-        asyncio.run(session.listen(SPEECH))
+        asyncio.run(session.listen(RECOVERY_AUDIO))
         local.assert_called_once()
     message = session.emit.await_args.kwargs["message"]
     assert "OpenAI" in message and "private" not in message
+
+
+@pytest.mark.parametrize("kind", ["short", "constant", "edge", "late"])
+def test_only_decodable_audio_loads_a_backup(session, monkeypatch, kind):
+    pcm = {
+        "short": RECOVERY_AUDIO[:-2],
+        "constant": b"\x00\x18" * 6000,
+        "edge": RECOVERY_AUDIO,
+        "late": b"\0\0" * 2400 + RECOVERY_AUDIO + b"\0\0" * 2400,
+    }[kind]
+    session.owner = True
+    session.capabilities.add("speech.local")
+    session.cfg.stt = "openai:missing"
+    session.request, session.start, session.stop = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(local_speech, "installed", lambda _: True)
+    with patch.object(local_speech, "_run", return_value="停止") as local:
+        asyncio.run(session.listen(pcm, request_id="take"))
+        assert local.call_count == session.stop.await_count == int(kind in ("edge", "late"))
+    session.request.assert_not_awaited()
+    session.start.assert_not_awaited()
 
 
 def test_local_backup_excludes_the_selected_model_and_unrelated_languages(monkeypatch):

@@ -51,6 +51,8 @@ A separate client opened an authenticated dry-run WebSocket and requested Stop o
 
 These are control acknowledgements while loading models. No screen, physical input, planner or active recognition was involved. In separate runs, transcripts matched exactly on 20 Mandarin and 20 English synthetic requests per model. A correction during an early SenseVoice request initially caused a reload on every trial. Letting the old result finish briefly and discarding it avoided all 20 reloads. After repeated recognition the summed macOS physical footprint grew by about 22–25 MiB across the service and helper in this test.
 
+Push-to-talk now checks 30 ms windows as audio arrives. A probe fed 40 ms packets with speech only in the final 100 ms of a two-minute recording. Across five trials with early transcription enabled, median release handling fell from 27.7 ms at [e22c32a](https://github.com/wisdom222/let-it-cook/commit/e22c32a) to 0.2 ms on bundled Python 3.13.18. The recognizer was a stub. With early transcription off, the same check moves work into packet handling. A separate test with the installed SenseVoice model preserved all 96 synthetic English and Mandarin transcripts, including 64 correctly recognized stops and 32 other phrases.
+
 ### Switching Mac apps by voice
 
 Run `.venv/bin/python scripts/bench_speech.py sensevoice:small --switches --auto` with the [listed voices](../tests/fixtures/voice-bench/switches.json) installed. This test generates 24 kHz audio and feeds 40 ms packets to the push-to-talk recognizer, including its early transcription path. It scores the exact app proposed by the direct command parser, without controlling the Mac.

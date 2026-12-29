@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosed
 from .. import draw, instant
 from ..act.mapping import coordinates
 from ..app_notes import AppNotes
-from ..audio.local_speech import SHORT_AUDIO_S, LocalSpeechError, is_local
+from ..audio.local_speech import SHORT_AUDIO_S, LocalSpeechError, decodable, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import (
     AudioTooLong,
@@ -613,11 +613,10 @@ class Session:
     def feed_early(self, payload):
         if self.early is None:
             try:
-                if not early_enabled(self.cfg):
-                    return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), TALK_RATE)
+                stt = make_stt(self.cfg.stt, self.cfg) if early_enabled(self.cfg) else None
             except Exception:
-                return  # a bad setting or STT: transcribe at release as before
+                stt = None  # a bad setting or STT: transcribe at release as before
+            self.early = EarlyTranscriber(stt, TALK_RATE)
         self.early.feed(payload, self.audio)
 
     def input_scope(self):
@@ -710,7 +709,7 @@ class Session:
         short = len(pcm) <= SHORT_AUDIO_S * TALK_RATE * 2
         native = short and self.mac_retry(request_id)
         try:
-            if self.cfg.ptt_disabled or not heard_speech(pcm, TALK_RATE):
+            if self.cfg.ptt_disabled or not (early.audible if early else heard_speech(pcm, TALK_RATE)):
                 if early:
                     early.cancel()
                 if self.cfg.ptt_disabled:
@@ -724,20 +723,21 @@ class Session:
         except Exception as exc:
             if self.stopping or not short or not can_retry_locally(self.cfg, exc):
                 raise
+            text = None  # Only an unavailable recognizer allows another attempt. Silence ends recovery.
             try:
                 local = await asyncio.to_thread(local_backup, self.cfg, exc)
                 if local:
-                    text = await local.transcribe(pcm, TALK_RATE)
-                    log(f"push to talk: used installed {local.name} after {type(exc).__name__}")
-                    return text
+                    text = await local.transcribe(pcm, TALK_RATE) if decodable(pcm, TALK_RATE) else ""
+                    if text:
+                        log(f"push to talk: used installed {local.name} after {type(exc).__name__}")
             except Exception:
                 pass  # keep the original setup or connection error
-            if native and not self.stopping and self.live is None:
+            if text is None and native and not self.stopping and self.live is None:
                 # Ask the verified Mac to use its own recording. A reply can
                 # resolve only this utterance, never an approval or command.
                 text = await self.request(("speech", request_id), "speech.local", 12, request_id=request_id, retry=True)
-                if text:
-                    return text
+            if text and clean_transcript(text):
+                return text
             raise
         finally:
             if native:

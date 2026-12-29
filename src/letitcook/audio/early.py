@@ -16,11 +16,10 @@ from dataclasses import dataclass, field
 
 from .local_speech import _service
 from .stt import STT, voice_stays_local
-from .utterance import SILENCE_DBFS
+from .utterance import SILENCE_DBFS, heard_speech, window_bytes
 from .vad import rms_dbfs
 
 MODES = ("auto", "on", "off")
-WINDOW_MS = 30
 
 
 def check_mode(value) -> str:
@@ -61,7 +60,7 @@ class EarlyTranscriber:
     caller should transcribe the whole recording itself.
     """
 
-    stt: STT
+    stt: STT | None  # None checks for silence without transcribing until release.
     rate: int
     pause_ms: int = 250
     margin_db: float = 12.0  # above the noise floor counts as voice
@@ -76,13 +75,16 @@ class EarlyTranscriber:
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
+    _audible: bool = False
 
     @property
-    def _window_bytes(self) -> int:
-        return max(2, int(self.rate * WINDOW_MS / 1000) * 2)
+    def audible(self) -> bool:
+        """Only a partial window remains to check on push-to-talk release."""
+        return self._audible or rms_dbfs(self._rest) > SILENCE_DBFS
 
     def _observe(self, window: bytes) -> None:
         db = rms_dbfs(window)
+        self._audible |= db > SILENCE_DBFS
         voice = db > max(self.min_db, self.noise_db + self.margin_db)
         sound = db > max(self.after_min_db, self.noise_db + self.after_margin_db)
         if not voice and not (self._heard and sound):
@@ -100,10 +102,15 @@ class EarlyTranscriber:
     def feed(self, chunk: bytes, audio: bytes | bytearray | Callable[[], bytes]) -> None:
         """`audio` is the recording so far, or a function returning it: it is
         copied only when an early run starts."""
+        if self._audible and self.stt is None:
+            return
         data = self._rest + chunk
-        step = self._window_bytes
+        step = window_bytes(self.rate)
         whole = len(data) - len(data) % step
         self._rest = data[whole:]
+        if self.stt is None:
+            self._audible = heard_speech(data[:whole], self.rate)
+            return
         for i in range(0, whole, step):
             self._observe(data[i : i + step])
         if (

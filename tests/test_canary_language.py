@@ -11,7 +11,7 @@ from letitcook.audio.stt import make_stt
 from letitcook.config import Config
 
 CANARY = "canary:180m-flash"
-PCM = bytes(6400)
+PCM = b"\x00\x10\x00\xf0" * 1600  # 200 ms of varying PCM16
 
 
 @pytest.fixture
@@ -34,6 +34,14 @@ def runtime(monkeypatch):
 def recognize(spec, code):
     stt = make_stt(spec, Config(stt_language=code))
     return asyncio.run(stt.transcribe(PCM, local_speech.RATE))
+
+
+def test_invalid_recording_never_loads_or_evicts_a_model(runtime):
+    local_speech._run(CANARY, None)
+    for pcm in (bytes(6400), PCM[:1600], PCM[:-1], b"\x00\x10" * 3200):
+        assert local_speech._run("whisper:small", pcm) == ""
+    assert recognize(CANARY, "es") == "test"
+    assert runtime.load_model.call_count == runtime.load_model.return_value.recognize.call_count == 1
 
 
 @pytest.mark.parametrize(

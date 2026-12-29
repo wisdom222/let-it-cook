@@ -882,7 +882,10 @@ def test_bad_audio_discards_the_entire_take_including_the_tail(monkeypatch, bad)
             await ws.send(HEADER.pack(2, 0, 0) + b"ay")
             await send(ws, "input.audio.end", audio_bytes=4)
             await asyncio.wait_for(accepted.wait(), 1)
-            listen.assert_awaited_once_with(b"okay", None, None, None)
+            take = listen.await_args.args[1]
+            listen.assert_awaited_once_with(b"okay", take, None, None)
+            assert take is not early and take.stt is None and take._task is None
+            assert take._rest == b"okay"  # no samples from the rejected take
 
     asyncio.run(run())
 

@@ -59,6 +59,38 @@ def feed_all(early, *chunks):
     return bytes(audio)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("size", [2, 598, 960, 1440, 1920, 10560])
+def test_recording_checks_the_same_windows_and_short_tail_only_once(monkeypatch, enabled, size):
+    from letitcook.audio.utterance import heard_speech
+    from letitcook.server.session import Session
+
+    stt = CountingSTT()
+    monkeypatch.setattr("letitcook.server.session.make_stt", lambda *_: stt)
+
+    def redundant(*args):
+        pytest.fail("release rescanned audio that was checked on arrival")
+
+    monkeypatch.setattr("letitcook.server.session.heard_speech", redundant)
+
+    async def run():
+        s = Session(Config(stt="fake", stt_early="on" if enabled else "off"))
+        try:
+            for pcm in [quiet(59), tone(61, -55.2), tone(90, -54.8), quiet(60) + voiced(1), voiced(60) + quiet(360)]:
+                stt.calls.clear()
+                for i in range(0, len(pcm), size):
+                    s.media(HEADER.pack(2, 0, i // size) + pcm[i : i + size])
+                await asyncio.sleep(0)
+                assert len(stt.calls) == int(enabled and pcm == voiced(60) + quiet(360))
+                assert bool(await s.transcribe(pcm, s.early)) == heard_speech(pcm, RATE)
+                assert len(stt.calls) == int(heard_speech(pcm, RATE))
+                s.drop_audio()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_pause_then_release_uses_the_early_transcript():
     async def run():
         stt = CountingSTT()
