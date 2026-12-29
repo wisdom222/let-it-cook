@@ -11,6 +11,38 @@ extension FrameGate {
 }
 
 struct FrameGateDriftTests {
+    @Test(arguments: [1, 4, 156])
+    func animationCannotResetAnotherColorChannel(blink: Int) {
+        var gate = FrameGate()
+        var pixels = [UInt8](repeating: 120, count: 160)
+        func sample() -> [Int]? { gate.feed(pixels, width: 40, height: 1) }
+        #expect(sample() == [0, 0, 40, 1])
+        pixels[0] = 124
+        pixels[blink] = 240 // another channel, an adjacent pixel or a distant icon
+        #expect(sample() == [blink / 4, 0, 1, 1])
+        pixels[0] = 127
+        #expect(sample() == [0, 0, 1, 1])
+        #expect(sample() == nil)
+    }
+
+    @Test func aReversalCountsOnlyAfterTheRangeExceedsTheThreshold() {
+        var gate = FrameGate()
+        func sample(_ color: UInt8) -> [Int]? { gate.feed([0, color, 0, 255], width: 1, height: 1) }
+        #expect(sample(120) != nil)
+        #expect(sample(124) == nil)
+        #expect(sample(120) == nil)
+        #expect(sample(118) == nil)
+        #expect(sample(117) != nil)
+        #expect(sample(117) == nil)
+        #expect(sample(123) == nil)
+        gate.reset()
+        #expect(sample(117) != nil)
+        #expect(sample(116) == nil)
+        gate.threshold = 0
+        #expect(sample(116) != nil)
+        #expect(sample(116) == nil)
+    }
+
     @Test func detectsSmallHollowIndicatorsAtEveryOffset() throws {
         // ScreenCaptureKit can go idle as soon as the focus ring appears.
         let w = 1280, h = 19

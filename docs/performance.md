@@ -759,6 +759,19 @@ At 1280 × 800 the first Mac color sampler retained 195,200 bytes, up from 40,96
 
 We repeated the 1,080 pairs against [683c012](https://github.com/wisdom222/let-it-cook/commit/683c012) with [four-pixel blocks](../app/Sources/LetItCookClient/FrameGate.swift) staggered across six rows at 1280 px. All 648 changes reached Live before the heartbeat, up from 640. Live sent none of the other 432. The 2,160 JPEGs matched byte for byte. The reference now uses 691,200 bytes. In eight alternating runs per optimized build on 1280 × 800 buffers, median comparison time went from 58 to 53 µs for small changes and 100 to 106 µs for full changes. An additional 10,976 generated edits on narrow, portrait and unaligned buffers had 36 misses before and zero after. Smaller marks can still fall between samples.
 
+### Gradual changes on the Mac
+
+We alternated all six orders twice with [Freefall 0.5.0](https://github.com/walidboulanouar/freefall/tree/548a00995765f6f5c8c3d8b6a3b9ddf98026ba88), [91f7b83](https://github.com/wisdom222/let-it-cook/commit/91f7b83) and the [per-channel check](../app/Sources/LetItCookClient/FrameGate.swift). Each optimized Swift process timed 200 calls after 30 warmups per case using 1280 × 800 BGRA buffers with 13 bytes of row padding and an unaligned start. Figures are medians of process medians in microseconds, excluding capture, masks and encoding.
+
+| Frame | Freefall | 91f7b83 | Per-channel |
+|---|---:|---:|---:|
+| Identical | 53 | 158 | 68 |
+| Red and green at equal luma | 55 (missed) | 158 | 71 |
+| 73 × 47 edit | 123 | 158 | 71 |
+| Full change | 179 | 165 | 89 |
+
+The two Let it Cook builds also checked six sets of 216 [gradual changes](../app/Tests/LetItCookClientTests/FrameGateDriftTests.swift), varying the channel, row, stride and dimensions. Detection rose from 648 to 1,296. The old build missed reversals and slow fades interrupted by an animation. Neither flagged any of 216 changes within tolerance. Both caught all 10,976 earlier generated edits. These cases use sampled locations. Changes between samples can still escape detection. At 1280 × 800 the range buffer retains 1,382,400 bytes instead of 691,200, eliminating the second 691,200-byte allocation on every comparison.
+
 ### Waiting for the latest Mac picture
 
 Four alternating pairs of Python processes compared [f4c6bdf](https://github.com/wisdom222/let-it-cook/commit/f4c6bdf2a4c5603153852f2c2803bb6d9d73094a) with grouped notifications. Timings are medians of process medians. Each Live case used 32 synthetic 320 × 160 JPEGs and a fake backend. From replacing a pending JPEG with a fully described screen to backend receipt took 52.51 → 0.075 ms. Replacing it with 11 frames took 52.49 → 0.078 ms. The old path waited out the superseded frame's metadata allowance. This excludes capture, upload and model time.
