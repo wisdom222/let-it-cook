@@ -45,10 +45,20 @@ public enum Disclosure {
         }
     }
 
+    public static func cloudTag(_ model: String) -> Bool {
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return id == "cloud" || id.hasSuffix(":cloud") || id.hasSuffix("-cloud")
+    }
+
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
+    public static func plannerName(provider: String, model: String?, localBaseURL: String? = nil) -> String? {
+        let selected = BrainLaunch.provider(named: provider)
+        if selected.vendor == "ollama" {
+            let server = localServer(baseURL: localBaseURL)
+            return cloudTag(selected.modelID(model)) ? cloud("Ollama", via: server) : server
+        }
+        guard let company = company(vendor: selected.vendor) else { return nil }
         guard let model, let routed = modelCompany(model), routed != company else { return company }
         return "\(company) (\(routed) model)"
     }
@@ -57,8 +67,7 @@ public enum Disclosure {
     /// model's company when a router forwards it), the Live model's (pass it
     /// only while Live is on), and OpenAI when its key is saved
     /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
-    /// address keeps frames on this Mac; any other host is named.
+    /// `localBaseURL`: name the Ollama server if remote and disclose cloud relays.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
@@ -67,8 +76,7 @@ public enum Disclosure {
                                   localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(plannerName(provider: provider, model: model, localBaseURL: localBaseURL))
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -95,6 +103,11 @@ public enum Disclosure {
     public static func remoteBrain(_ url: URL?) -> String? {
         guard let host = url?.host, !isLoopback(host: host) else { return nil }
         return "the service at \(host)"
+    }
+
+    fileprivate static func cloud(_ label: String, via server: String?) -> String {
+        let target = label == "Ollama" ? "Ollama Cloud" : "a cloud model"
+        return server.map { "\(target) via \($0)" } ?? target
     }
 
     /// Names used for consent come from the same routes as the sharing indicator.
@@ -183,8 +196,7 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
-        return plannerName(provider: provider, model: model)
+        plannerName(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
@@ -295,12 +307,31 @@ public enum Disclosure {
 }
 
 extension ServiceDestination {
+    fileprivate static let servers = ["ollama": "Ollama", "vllm": "vLLM", "lmstudio": "LM Studio",
+                                      "nemotron": "Nemotron", "openai-compatible": "model", "dexter": "Dexter"]
     public var name: String {
-        let vendors = ["ollama": "Ollama", "vllm": "vLLM", "lmstudio": "LM Studio",
-                       "nemotron": "Nemotron", "openai-compatible": "model", "dexter": "Dexter"]
-        let label = Disclosure.company(vendor: vendor) ?? vendors[vendor] ?? "unrecognized"
-        var name = host.map { "the \(label) server at \($0)" } ?? label
+        let label = Disclosure.company(vendor: vendor) ?? Self.servers[vendor] ?? "unrecognized"
+        let server = host.map { "the \(label) server at \($0)" }
+        if route == "cloud", Self.servers[vendor] != nil { return Disclosure.cloud(label, via: server) }
+        var name = server ?? label
         if let route { name += " (\(Disclosure.modelCompany(route + "/") ?? route) model)" }
         return name
+    }
+}
+
+extension SessionCreated {
+    /// Older services omitted loopback relays. Respect a cloud tag in their reported model.
+    public var reportingCloudRelays: Self {
+        var session = self
+        guard services != nil else { return self }
+        for (role, spec) in [("planner", provider), ("checker", decider)] {
+            guard let spec, Disclosure.cloudTag(spec) else { continue }
+            let parts = spec.split(separator: ":", maxSplits: 2).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            guard parts.count > 1 else { continue }
+            let vendor = parts[0] == "structured" ? parts[1] : parts[0]
+            guard ServiceDestination.servers[vendor] != nil, services?[role]?.route == nil else { continue }
+            session.services?[role] = ServiceDestination(vendor: vendor, route: "cloud", host: services?[role]?.host)
+        }
+        return session
     }
 }

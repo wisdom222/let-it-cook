@@ -701,7 +701,8 @@ final class AppState: ObservableObject {
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
-                                          legacyAccepted: d.bool(forKey: "disclosureAccepted"),
+                                          legacyAccepted: d.bool(forKey: "disclosureAccepted") &&
+                                              !(provider == "Local" && Disclosure.cloudTag(model)),
                                           legacyRecipients: { self.recipients(includeLive: false) })
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
@@ -1121,7 +1122,7 @@ final class AppState: ObservableObject {
         }
         s.events.authorize = { created in
             guard let self = current() else { return false }
-            self.voiceSession = created
+            self.voiceSession = created.reportingCloudRelays
             if self.disclosureAccepted { return true }
             self.session = nil
             self.withdrawPending()

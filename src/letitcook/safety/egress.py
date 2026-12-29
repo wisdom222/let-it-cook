@@ -11,8 +11,7 @@ the user's own configuration instead of taking the caller's word:
 - the specs the user lists in `allowed_providers` / `allowed_deciders`
   (user config or environment only: a cloned repo's config cannot add any,
   config.CWD_CONFIG_UNTRUSTED). An entry without a model (`openrouter`)
-  allows any model of that vendor, and `*` allows any spec (the user opts
-  out of the check);
+  allows its models except cloud-tagged relays, and `*` allows any spec;
 - local ones that send nothing off this computer: the offline deciders, the
   scripted `fake` provider, and self-hosted servers (Ollama, LM Studio,
   vLLM, OpenAI-compatible, Nemotron) whose configured address is loopback.
@@ -25,7 +24,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..config import DEFAULT_BASE_URLS, KEYLESS, SELF_HOSTED, Config, _is_loopback, service, split_spec
+from ..config import DEFAULT_BASE_URLS, KEYLESS, SELF_HOSTED, Config, _is_loopback, cloud_model, service, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
@@ -40,12 +39,16 @@ def destinations(cfg: Config, *, private: bool, live: bool) -> dict[str, dict[st
         if vendor in ("chatgpt", "codex"):
             result[role] = {"vendor": "chatgpt"}
             return
+        item = {"vendor": vendor}
         if vendor in SELF_HOSTED:
-            if cfg.local_planner(vendor):
+            if cloud_model(spec):
+                item["route"] = "cloud"
+            if cfg.loopback_planner(vendor):
+                if "route" in item:
+                    result[role] = item
                 return
         elif not vendor or vendor in KEYLESS or (url is None and not cfg.api_key(vendor) and role != "planner"):
             return
-        item = {"vendor": vendor}
         if vendor in ("openrouter", "vercel") and "/" in model:
             item["route"] = model.partition("/")[0].lower()
         try:
@@ -93,7 +96,7 @@ def _same(spec: str, allowed: str) -> bool:
     a_vendor, a_rest = split_spec(allowed)
     if not a_vendor or vendor != a_vendor:
         return False
-    return not a_rest or rest == a_rest
+    return rest == a_rest if a_rest else not cloud_model(spec)
 
 
 def configured(kind: str, cfg: Config) -> list[str]:

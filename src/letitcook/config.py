@@ -266,7 +266,10 @@ class Config:
         return (env or self.base_urls.get(vendor) or "").rstrip("/")
 
     def local_planner(self, spec: str) -> bool:
-        """Shared by configuration defaults and the per-task egress check."""
+        return self.loopback_planner(spec) and not cloud_model(spec)
+
+    def loopback_planner(self, spec: str) -> bool:
+        """A cloud tag on a local server grants no access to other hosted services."""
         vendor, _ = split_spec(spec)
         if vendor == "fake":
             return True
@@ -486,7 +489,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     if early not in ("auto", "on", "off"):
         raise ConfigError("stt_early must be auto, on or off (check LET_IT_COOK_STT_EARLY or the config file)")
     cfg.stt_early = early
-    if cfg.local_planner(cfg.provider):
+    if cfg.loopback_planner(cfg.provider):
         if "decider" not in cfg.named:
             cfg.kept_local.append(f"using the offline safety check instead of {cfg.decider} with {cfg.provider}")
             cfg.decider = "local"
@@ -543,6 +546,13 @@ def service(spec: str) -> tuple[str, str]:
     if vendor in {"jev", "typesafe"} and model.startswith("openrouter:"):
         return split_spec(model)
     return SERVICES.get(vendor, vendor), model
+
+
+def cloud_model(spec: str) -> bool:
+    """Ollama can forward a cloud tag through a compatible local endpoint."""
+    vendor, model = service(spec)
+    model = model.lower()
+    return vendor in SELF_HOSTED and (model == "cloud" or model.endswith((":cloud", "-cloud")))
 
 
 def key_vendor(spec: str) -> str | None:

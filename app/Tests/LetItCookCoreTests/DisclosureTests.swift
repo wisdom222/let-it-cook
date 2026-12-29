@@ -3,6 +3,32 @@ import Testing
 @testable import LetItCookCore
 
 @Suite struct DisclosureTests {
+    @Test func cloudTagsNameTheSameRecipientBeforeAndAfterTheHandshake() {
+        for (server, recipient) in [
+            ("http://127.0.0.1:11434/v1", "Ollama Cloud"),
+            ("https://relay.example/private", "Ollama Cloud via the Ollama server at relay.example")
+        ] {
+            let host = server.hasPrefix("https") ? "relay.example" : nil
+            let service = ServiceDestination(vendor: "ollama", route: "cloud", host: host)
+            let report = Disclosure.Sharing(["planner": service, "checker": service], brain: nil, live: nil, cloudReply: false)
+            #expect(report.screen == [recipient])
+            #expect(report.voice.isEmpty)
+            for tag in ["tiny:cloud", " tiny:4b-CLOUD ", "lab/tiny-cloud", "cloud"] {
+                let names = Disclosure.recipients(provider: "Local", model: tag, liveProvider: nil,
+                                                  openAIKey: false, localBaseURL: server)
+                #expect(names == report.recipients)
+                #expect(Disclosure.notesRecipient(provider: "Local", model: tag, localBaseURL: server) == recipient)
+                #expect(!Disclosure.Consent(accepted: []).covers(names))
+            }
+        }
+        for local in ["cloudwatch", "demo-cloud:local", "cloud-model:latest"] {
+            #expect(Disclosure.recipients(provider: "Local", model: local, liveProvider: nil, openAIKey: false).isEmpty)
+        }
+        let compatible = ServiceDestination(vendor: "openai-compatible", route: "cloud")
+        #expect(compatible.name.contains("cloud"))
+        #expect(!compatible.name.contains("Ollama"))
+    }
+
     @Test func theLiveProviderAndGrounderOnlyReceiveDataWhileLiveIsOn() throws {
         let session = try JSONDecoder().decode(SessionCreated.self, from: Data(#"""
             {"session":"s","services":{

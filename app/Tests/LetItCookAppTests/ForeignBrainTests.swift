@@ -73,6 +73,38 @@ import Testing
     #expect(!state.sendingText.contains("OpenAI"))
 }
 
+@MainActor @Test func reviewCloudRelayBeforeSharingEvenWithAnOlderLocalService() {
+    for role in ["planner", "checker"] {
+        for reported in [false, true] {
+            let state = onboardingState()
+            state.provider = "Local"
+            state.model = "tiny:local"
+            state.consent = Disclosure.Consent(accepted: [])
+            var cfg = SessionConfig()
+            cfg.captureEnabled = false
+            cfg.blankFrames = true
+            let s = ClientSession(config: cfg)
+            defer { s.close() }
+            state.session = s
+            state.wire(s)
+            var prompts = 0
+            state.showDisclosure = { prompts += 1 }
+            state.pendingText = ["private draft"]
+            s.opened()
+            s.handle(Envelope(type: EventType.sessionCreated, session: "s", ts: 0, data: [
+                "session": "s", "provider": role == "planner" ? "ollama:demo:cloud" : "ollama:tiny:local",
+                "decider": role == "checker" ? "structured:ollama:demo:4b-cloud" : "local",
+                "services": reported ? [role: ["vendor": "ollama", "route": "cloud"]] : [:]
+            ]))
+            #expect(prompts == 1 && state.needsDisclosure && state.status == .off)
+            #expect(state.shownRecipients == ["Ollama Cloud"])
+            #expect(state.notesRecipient == (role == "planner" ? "Ollama Cloud" : nil))
+            #expect(state.pendingText.isEmpty && state.draft == "private draft")
+            #expect(s.stopped && s.stateTimer == nil && s.connection.sentEvents == 1 && s.connection.sentFrames == 0)
+        }
+    }
+}
+
 @MainActor @Test func remoteRecognitionCannotOverrideALocalSpeechChoice() {
     let mic = MicrophoneTests.Input()
     let state = onboardingState(mic: mic)

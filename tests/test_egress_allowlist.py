@@ -107,6 +107,38 @@ def test_a_self_hosted_server_off_this_computer_is_not_local():
         egress.check("decider", "nemotron", cfg)
 
 
+@pytest.mark.parametrize("vendor", ["ollama", "openai-compatible", "vllm", "lmstudio"])
+@pytest.mark.parametrize("model", ["tiny:cloud", "tiny:4b-CLOUD", "lab/tiny-cloud", "tiny:CLOUD ", "cloud"])
+def test_a_cloud_tag_requires_an_exact_choice_even_on_loopback(vendor, model):
+    cfg = _cfg(allowed_providers=[vendor], allowed_deciders=["structured"], stt="off")
+    cfg.base_urls[vendor] = "http://127.0.0.1:11434/v1"
+    spec = f"{vendor}:{model}"
+    assert not cfg.local_planner(spec)
+    for kind, requested in (("provider", spec), ("decider", f"structured:{spec}")):
+        assert not egress.is_local(kind, requested, cfg)
+        with pytest.raises(ValueError, match="not allowed"):
+            egress.check(kind, requested, cfg)
+        setattr(cfg, kind, requested)
+        assert egress.check(kind, requested, cfg) == requested.strip()
+    report = {"vendor": vendor, "route": "cloud"}
+    assert egress.destinations(cfg, private=True, live=False) == {"planner": report, "checker": report}
+    cfg.base_urls[vendor] = "https://relay.example/private/path?token=secret"
+    assert egress.destinations(cfg, private=False, live=False)["checker"] == {**report, "host": "relay.example"}
+
+
+def test_cloud_tags_neither_enable_other_services_nor_affect_local_model_names(local_setup):
+    cfg = config_mod.load_config(overrides={"provider": "ollama:demo:cloud"})
+    assert (cfg.stt, cfg.decider) == ("off", "local")
+    assert egress.destinations(cfg, private=False, live=False) == {"planner": {"vendor": "ollama", "route": "cloud"}}
+    for local in ("ollama:cloudwatch", "ollama:cloud-model:latest", "ollama:tiny-cloud:local"):
+        assert cfg.local_planner(local)
+        assert egress.check("provider", local, cfg) == local
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("provider", "ollama:other:cloud", cfg)
+    cfg.allowed_providers = ["*"]
+    assert egress.check("provider", "ollama:other:cloud", cfg)
+
+
 def test_the_users_allowlist_widens_the_choice():
     cfg = _cfg(allowed_providers=["openrouter", "anthropic:claude-x"], allowed_deciders=["jev"])
     assert egress.check("provider", "openrouter:any/model", cfg)  # a vendor alone: any model
@@ -131,6 +163,8 @@ def test_an_mcp_caller_cannot_route_a_task_to_an_unconfigured_cloud():
         async with _session(_cfg(), "dry-run") as (_, s):
             for args in (
                 {"provider": "openrouter:google/gemini-3.1-flash-lite"},
+                {"provider": "ollama:large:cloud"},
+                {"decider": "structured:ollama:large:12b-cloud"},
                 {"decider": "jev"},
                 {"provider": "fake:demo", "decider": "openai:gpt-6-luna"},
             ):

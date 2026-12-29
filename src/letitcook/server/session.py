@@ -1185,7 +1185,7 @@ class Session:
         cfg = self.cfg
         # A task can override a cloud planner with a local one. Do not
         # silently carry the default hosted checker into that request.
-        if provider and not decider and "decider" not in cfg.named and cfg.local_planner(provider):
+        if provider and not decider and "decider" not in cfg.named and cfg.loopback_planner(provider):
             decider = "local"
         try:
             decision = get_decider(decider or cfg.decider, cfg)

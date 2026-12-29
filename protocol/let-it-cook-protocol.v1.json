@@ -483,7 +483,7 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "services": {
-          "description": "External destinations by role. Local operations are omitted. Live entries apply only to the selected Live provider and its grounder.",
+          "description": "External destinations by role. For self-hosted adapters route=cloud means the model may relay data off the Mac, even over loopback. Live entries apply only to the selected Live provider and its grounder.",
           "type": "object",
           "propertyNames": {"enum": ["planner", "checker", "speech", "pointer", "grounder", "live_openai", "live_gemini"]},
           "additionalProperties": {
@@ -499,7 +499,8 @@
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"letitcook owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
       "examples": [{"session": "s_1", "brain": "letitcook/0.2", "provider": "fake:demo", "decider": "local", "services": {}, "voice_local": false, "ptt_disabled": true, "audio_cancel": true},
-                   {"session": "s_2", "brain": "letitcook/0.2", "services": {"planner": {"vendor": "openrouter", "route": "google"}, "speech": {"vendor": "openai-compatible", "host": "speech.example"}}}]
+                   {"session": "s_2", "brain": "letitcook/0.2", "services": {"planner": {"vendor": "openrouter", "route": "google"}, "speech": {"vendor": "openai-compatible", "host": "speech.example"}}},
+                   {"session": "s_3", "brain": "letitcook/0.1", "services": {"checker": {"vendor": "ollama", "route": "cloud"}}}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
