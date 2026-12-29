@@ -28,7 +28,7 @@ from typing import Any
 from PIL import Image
 
 from .. import draw
-from ..audio.utterance import clean_transcript, is_stop
+from ..audio.utterance import TALK_RATE, clean_transcript, is_stop
 from ..audio.vad import rms
 from ..capture.gate import change_box, encode_jpeg
 from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, command_line, parse_line
@@ -390,7 +390,7 @@ class LiveAgent:
         """Bound pending 24 kHz PCM16 to two seconds, including the send in flight."""
         if self.next_audio_seq is not None and seq != self.next_audio_seq:
             return False
-        if not pcm or len(pcm) % 2 or self.audio_q.full() or self.audio_bytes + len(pcm) > 2 * 24000 * 2:
+        if not pcm or len(pcm) % 2 or self.audio_q.full() or self.audio_bytes + len(pcm) > 2 * TALK_RATE * 2:
             return False
         if seq is not None:  # older clients send unnumbered kind 2 audio
             self.next_audio_seq = (seq + 1) & 0xFFFFFFFF
@@ -400,15 +400,27 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
+        # Leave the provider its full endpoint window and a margin, then send
+        # one silent packet per 30 s. A single nonzero sample ends the gap.
+        tail = TALK_RATE * max(1000, self.s.cfg.live_silence_ms + 500) // 1000
+        quiet = 0
         while True:
             pcm = await self.audio_q.get()
-            self.metrics.audio_s += len(pcm) / 2 / 24000
-            if voiced(pcm):
-                now = self.s.clock.now()
-                if now - self.last_voice_t >= 1.0:
-                    self._activity.set()
-                self.last_voice_t = now
-            await self.backend.send_audio(pcm, 24000)
+            samples = len(pcm) // 2
+            silent = pcm == bytes(len(pcm))
+            if not silent:
+                quiet = 0
+                if voiced(pcm):
+                    now = self.s.clock.now()
+                    if now - self.last_voice_t >= 1.0:
+                        self._activity.set()
+                    self.last_voice_t = now
+            if quiet < tail or quiet >= tail + 30 * TALK_RATE:
+                await self.backend.send_audio(pcm, TALK_RATE)
+                self.metrics.audio_s += samples / TALK_RATE
+                quiet = min(quiet, tail)
+            if silent:
+                quiet += samples
             self.audio_bytes -= len(pcm)
 
     def frame_gap(self) -> float:

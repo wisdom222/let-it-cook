@@ -666,6 +666,12 @@ Each configuration ran the same 26 [scenarios](../tests/test_live.py) 100 times 
 
 The ordinary pair measures tool receipt through two simulated acknowledgements. Process measurements include startup and all 2,600 trials. A separate 400-trial run over a local socket used 1,200 synthetic PCM packets and 38.1 MB of JPEGs of a hidden AppKit tab group. A recording keyboard sink saw 500 chords, one per interrupted sequence and two per ordinary sequence. In 50 speech-only interruptions with an acknowledgement pending, the service returned to Listening in 0.31 / 0.64 ms median / p95 from submission of the second tone. The local detector has no network delay. These measurements exclude physical input, human speech and hosted models. No paid tokens were used. The change added 28 runtime lines.
 
+### Live audio during digital silence
+
+The Mac still numbers every microphone packet. Live forwards at least a second of digital silence, or the configured end-of-speech interval plus 500 ms if longer. It then sends one zero packet every 30 seconds. A single nonzero sample resumes forwarding immediately. This does not mute the microphone or stop screen sharing.
+
+In a local replay through the OpenAI, Gemini and Qwen adapters, two minutes of all-zero 40 ms packets at the default setting sent 28 packets per adapter, down from 3,000 in [31baf05](https://github.com/wisdom222/let-it-cook/commit/31baf05ed55680f3aa3e02582d25c0508d836bf2). Even one-bit background noise kept all 3,000. With 96 synthesized English and Chinese clips at three levels, all 2,041 nonzero packets retained their positions and converted bytes on each adapter. The local voice detector found the same 32 utterances at both 300 and 1,800 ms. The other clips were below its threshold. This measures local forwarding. No provider was contacted.
+
 ### Live frame pacing
 
 With a synthetic backend capped at 1 fps, an idle interval of three seconds and one changed 80 × 60 JPEG already available, 20 concurrent sessions received voiced PCM 1.010–1.086 seconds after the previous frame. The frame cap had elapsed. From audio arrival to the next frame reaching the test backend, 100 ms polling took 67.5 ms at p50 and 101.9 ms at p95. Waking on speech or tool activity took 0.32 ms and 0.60 ms. In a separate quiet three-second gap the number of pacing checks fell from 31 to two. Waiting still lasts the full gap during silence. This measurement excludes screen capture, network and provider processing.

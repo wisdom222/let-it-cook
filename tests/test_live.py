@@ -1546,6 +1546,50 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
     assert not acted
 
 
+@pytest.mark.parametrize("end_ms", [300, 1800])
+@pytest.mark.parametrize("samples", [480, 1024, 2400])
+def test_live_skips_only_whole_zero_packets_after_the_end_of_speech(samples, end_ms):
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_silence_ms = end_ms
+        await s.live_start()
+        a = s.live
+        forwarded = []
+        seq = 0xFFFFFFF0
+
+        async def record(pcm, rate):
+            assert rate == 24000
+            forwarded.append(pcm)
+
+        async def feed(pcm):
+            nonlocal seq
+            assert a.feed_audio(pcm, seq)
+            seq = (seq + 1) & 0xFFFFFFFF
+            await asyncio.sleep(0)
+            assert not a.audio_bytes
+
+        a.backend.send_audio = record
+        zero = bytes(2 * samples)
+        tail = math.ceil(max(1000, end_ms + 500) * 24 / samples)
+        try:
+            for _ in range(math.ceil(65 * 24000 / samples)):
+                await feed(zero)
+            assert forwarded == [zero] * (tail + 2)  # two keepalives
+            for offset in (0, 2, len(zero) - 2):
+                quiet = zero[:offset] + b"\x01\x00" + zero[offset + 2 :]
+                forwarded.clear()
+                await feed(quiet)
+                for _ in range(tail + 5):
+                    await feed(zero)
+                assert forwarded == [quiet] + [zero] * tail
+            assert a.metrics.audio_s == pytest.approx((tail * 4 + 5) * samples / 24000)
+            assert not a.feed_audio(zero, (seq + 1) & 0xFFFFFFFF)  # a gap during silence still ends Live
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("activity", ["voice", "tool"])
 def test_frame_gap_wakes_on_activity_and_reads_only_the_newest_frame(activity):
     async def run():
