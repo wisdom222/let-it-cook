@@ -18,12 +18,7 @@ public enum DrawShape: String, Sendable, CaseIterable {
     case box, highlight, circle, ellipse, line, arrow, stroke, step, label, card, text, pen, marker, erase, answer
 
     /// Shapes that also take `#N` (an element of the turn's table).
-    public var takesElement: Bool {
-        switch self {
-        case .box, .highlight, .circle, .ellipse, .arrow, .step, .label, .card, .answer: return true
-        default: return false
-        }
-    }
+    public var takesElement: Bool { takesLabel || (needsText && self != .text) }
     var takesLabel: Bool { [.box, .highlight, .circle, .ellipse, .arrow, .step].contains(self) }
     var needsText: Bool { [.label, .card, .text, .answer].contains(self) }
     var takesWidth: Bool { [.line, .arrow, .stroke, .pen, .marker, .box, .highlight, .circle, .ellipse].contains(self) }
@@ -93,7 +88,7 @@ public enum DrawParser {
     enum Failure: Error { case bad(String) }
 
     /// Split on spaces and commas outside quotes (mirror of `draw.tokens`).
-    static func tokens(_ rest: String) -> [String]? {
+    static func tokens(_ rest: String, plainAnswer: Bool) throws -> [String] {
         let s = Array(rest.unicodeScalars)
         var out: [String] = []
         var i = 0
@@ -108,13 +103,21 @@ public enum DrawParser {
                     if s[j] == q { closed = true; break }
                     j += 1
                 }
-                guard closed, j < s.count else { return nil }
+                guard closed, j < s.count else { throw Failure.bad("unterminated quoted string") }
                 out.append(String(String.UnicodeScalarView(s[i...j])))
                 i = j + 1
             } else {
                 var j = i
                 while j < s.count, !s[j].properties.isWhitespace, s[j] != ",", CommandParser.quotes[s[j]] == nil { j += 1 }
-                out.append(String(String.UnicodeScalarView(s[i..<j])))
+                let word = String(String.UnicodeScalarView(s[i..<j]))
+                // Apostrophes and button names in an unplaced answer are literal.
+                if plainAnswer && out.isEmpty && elementRef(word) == nil && CommandParser.number(word) == nil {
+                    if word.range(of: #"^(?:#\d+|[+-]?(?:\d*\.)?\d+)$"#, options: .regularExpression) != nil {
+                        throw Failure.bad("invalid answer placement")
+                    }
+                    return [rest]
+                }
+                out.append(word)
                 i = j
             }
         }
@@ -125,7 +128,7 @@ public enum DrawParser {
     }
 
     static func elementRef(_ t: String) -> Int? {
-        guard t.range(of: #"^#\p{Nd}{1,6}$"#, options: .regularExpression) != nil else { return nil }
+        guard t.utf8.first == UInt8(ascii: "#"), t.range(of: #"^#\p{Nd}{1,6}$"#, options: .regularExpression) != nil else { return nil }
         return CommandParser.number(String(t.dropFirst()))
     }
 
@@ -136,29 +139,24 @@ public enum DrawParser {
     }
 
     static func text(_ raw: String, _ shape: DrawShape) throws -> String {
-        guard let t = CommandParser.unquote(raw, required: true) else { throw Failure.bad("unterminated quoted string") }
+        guard let t = CommandParser.unquote(raw) else { throw Failure.bad("unterminated quoted string") }
+        let s: String
         if shape == .card || shape == .answer {
             let limit = shape == .card ? DrawLimits.maxCard : DrawLimits.maxAnswer
-            let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
-            if s.unicodeScalars.count > limit { throw Failure.bad("\(shape.rawValue) text longer than \(limit) chars") }
-            if !printable(s, allowNewlines: true) { throw Failure.bad("\(shape.rawValue) text has control characters") }
-            let plain = stripLinks(s)
-            if asksForSecret(plain) { throw Failure.bad(secretRefusal(shape)) }
-            return plain
+            let body = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.unicodeScalars.count > limit { throw Failure.bad("\(shape.rawValue) text longer than \(limit) chars") }
+            if !printable(body, allowNewlines: true) { throw Failure.bad("\(shape.rawValue) text has control characters") }
+            s = stripLinks(body).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            s = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let limit = shape == .text ? DrawLimits.maxText : DrawLimits.maxLabel
+            if s.unicodeScalars.count > limit || !printable(s) {
+                throw Failure.bad("\(shape.rawValue) text must be 1-\(limit) printable chars on one line")
+            }
         }
-        let s = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        let limit = shape == .text ? DrawLimits.maxText : DrawLimits.maxLabel
         if shape.needsText && s.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
-        if s.unicodeScalars.count > limit || !printable(s) {
-            throw Failure.bad("\(shape.rawValue) text must be 1-\(limit) printable chars on one line")
-        }
-        if asksForSecret(s) { throw Failure.bad(secretRefusal(shape)) }
+        if asksForSecret(s) { throw Failure.bad("\(shape.rawValue) text asks for a password or code: Let it Cook never asks for one on screen") }
         return s
-    }
-
-    static func secretRefusal(_ shape: DrawShape) -> String {
-        "\(shape.rawValue) text asks for a password or code: Let it Cook never asks for one on screen"
     }
 
     /// Icons a drawing may not wear (they would pass a mark off as the system's).
@@ -167,18 +165,32 @@ public enum DrawParser {
     public static let minAlpha = 0x40
 
     /// Text that asks the user for a credential (mirror of `draw._ASKS_SECRET`).
-    public static func asksForSecret(_ s: String) -> Bool {
-        let pattern = #"\b(?:enter|type|give|send|share|tell|provide|paste|input|write|re-?enter|confirm|submit|say|read out|"#
+    private static let secret = try! NSRegularExpression(
+        pattern: #"\b(?:enter|type|give|send|share|tell|provide|paste|input|write|re-?enter|confirm|submit|say|read out|"#
             + #"what(?:['‘’]s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"#
             + #"(?:verification|security|one[- ]time|2fa|login|sms|authentication) code)s?\b"#
-        return s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+            + #"|(?:^|[\s。！？：:；,，])(?:[请請]\s*)?(?:在这里|在這裡|在此)?"#
+            + #"(?:(?:[输輸]入|提供|[贴貼]上|粘[贴貼]|告[诉訴]我|[发發][给給]我|念出|[读讀]出)"#
+            + #"[^。！？，,；\n]{0,16}?(?:密[码碼]|[验驗][证證][码碼]|安全[码碼]|PIN(?:\s*[码碼]|\b))"#
+            + #"|[把将將][^。！？，,；\n]{0,12}?(?:密[码碼]|[验驗][证證][码碼]|安全[码碼]|PIN)"#
+            + #"\s*(?:告[诉訴]我|[发發][给給]我|念出|[读讀]出))"#,
+        options: .caseInsensitive
+    )
+
+    public static func asksForSecret(_ s: String) -> Bool {
+        secret.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 
     /// `[text](url)` becomes `text` and `<scheme:...>` its plain address
     /// (mirror of `draw.strip_links`): nothing on the overlay is a live link.
     public static func stripLinks(_ s: String) -> String {
-        var out = s.replacingOccurrences(of: #"\[([^\]\n]*)\]\(([^)\n]*)\)"#, with: "$1", options: .regularExpression)
-        out = out.replacingOccurrences(of: #"<([a-zA-Z][a-zA-Z0-9+.-]*:[^>\s]*)>"#, with: "$1", options: .regularExpression)
+        var out = s
+        if s.utf8.contains(UInt8(ascii: "[")) {
+            out = s.replacingOccurrences(of: #"\[([^\]\n]*)\]\(([^)\n]*)\)"#, with: "$1", options: .regularExpression)
+        }
+        if out.utf8.contains(UInt8(ascii: "<")) {
+            out = out.replacingOccurrences(of: #"<([a-zA-Z][a-zA-Z0-9+.-]*:[^>\s]*)>"#, with: "$1", options: .regularExpression)
+        }
         return out
     }
 
@@ -243,8 +255,6 @@ public enum DrawParser {
         .step: "step needs K X Y or K #N", .erase: "erase needs @id or X Y W H",
         .answer: "answer needs \"text\" (answer \"...\", answer #N \"...\", answer X Y \"...\")",
     ]
-    static let counts: [DrawShape: Int] = [.box: 4, .highlight: 4, .ellipse: 4, .circle: 3, .line: 4, .arrow: 4,
-                                           .label: 2, .card: 2, .text: 2]
 
     /// One draw line (`verb` already lowercased and de-aliased). nil = prose
     /// ("Label the field"). `inBounds`: the point is inside the screenshot.
@@ -254,27 +264,15 @@ public enum DrawParser {
         func bad(_ r: String) -> ParsedLine.Result? { proseOK ? nil : .rejected(r) }
         if verb == "clear" { return rest.isEmpty ? .command(.clearInk) : nil }
         guard let shape = DrawShape(rawValue: verb) else { return nil }
-        guard var toks = tokens(rest) else { return bad("unterminated quoted string") }
-        if shape == .answer, let f = toks.first, f.hasPrefix(":") {
-            toks[0] = String(f.dropFirst())
-            if toks[0].isEmpty { toks.removeFirst() }
-        }
-        let first = toks.first ?? ""
-        var starts = !first.isEmpty && (CommandParser.number(first) != nil || elementRef(first) != nil || quoted(first)
-                                         || (shape == .erase && first.hasPrefix("@")))
-        if shape == .answer, !toks.isEmpty, !starts, !proseOK {
-            // `answer The menu is at the top` (lowercase verb): the rest is the text.
-            var body = rest.trimmingCharacters(in: .whitespaces)
-            if body.hasPrefix(":") { body = String(body.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            body = body.replacingOccurrences(of: "\\", with: "\\\\")
-            toks = ["\"" + body.replacingOccurrences(of: "\"", with: "\\\"") + "\""]
-            starts = true
-        }
-        guard starts else { return nil }
+        let plainAnswer = shape == .answer && !proseOK
+        let body = shape == .answer && rest.hasPrefix(":") ? String(rest.dropFirst()).trimmingCharacters(in: .whitespaces) : rest
         var spec = DrawSpec(shape: shape)
-        var i = 0
-        var nums: [Int] = []
         do {
+            let toks = try tokens(body, plainAnswer: plainAnswer)
+            guard let first = toks.first, plainAnswer || quoted(first) || (shape == .erase && first.hasPrefix("@"))
+                    || elementRef(first) != nil || CommandParser.number(first) != nil else { return nil }
+            var i = 0
+            var nums: [Int] = []
             if shape == .step {
                 guard let k = CommandParser.number(first) else { throw Failure.bad(needs[.step]!) }
                 guard (1...DrawLimits.maxStep).contains(k) else { throw Failure.bad("step number must be 1-\(DrawLimits.maxStep)") }
@@ -289,7 +287,7 @@ public enum DrawParser {
             } else {
                 while i < toks.count, let v = CommandParser.number(toks[i]) { nums.append(v); i += 1 }
             }
-            if i < toks.count, quoted(toks[i]) {
+            if i < toks.count, quoted(toks[i]) || (plainAnswer && i == 0) {
                 let t = try text(toks[i], shape)
                 guard shape.takesLabel || shape.needsText else { throw Failure.bad("\(verb) takes no text") }
                 spec.text = t
@@ -312,47 +310,34 @@ public enum DrawParser {
     static func geometry(_ spec: inout DrawSpec, _ nums: [Int], width w: Int?, height h: Int?,
                          inBounds: (Int, Int) -> Bool) throws {
         let shape = spec.shape, verb = shape.rawValue, n = nums.count
-        if let c = counts[shape] {
-            guard n == c else { throw Failure.bad(needs[shape]!) }
-        } else {
-            switch shape {
-            case .step:
-                guard n == 2 else { throw Failure.bad(needs[.step]!) }
-            case .stroke:
-                guard n % 2 == 0, (4...2 * DrawLimits.maxStrokePoints).contains(n) else { throw Failure.bad(needs[.stroke]!) }
-            case .pen, .marker:
-                guard n % 2 == 0, (4...2 + 2 * DrawLimits.maxInkMoves).contains(n) else {
-                    throw Failure.bad("\(verb) needs X Y then 1-\(DrawLimits.maxInkMoves) moves DX DY")
-                }
-            case .erase:
-                if n == 0 && spec.id != nil && spec.color == nil && !spec.keep && spec.icon == nil {
-                } else if n != 4 || spec.id != nil || spec.color != nil || spec.keep {
-                    throw Failure.bad(needs[.erase]!)
-                }
-            case .answer:
-                guard n == 0 || n == 2 else { throw Failure.bad(needs[.answer]!) }
-            default: break
-            }
-        }
+        let invalid = Failure.bad(needs[shape]!)
         switch shape {
-        case .erase where n == 0: break
+        case .erase where n == 0:
+            guard spec.id != nil, spec.color == nil, !spec.keep else { throw invalid }
         case .box, .highlight, .ellipse, .erase:
+            guard n == 4, shape != .erase || (spec.id == nil && spec.color == nil && !spec.keep) else { throw invalid }
             let (x, y, bw, bh) = (nums[0], nums[1], nums[2], nums[3])
             if !inBounds(x, y) { throw Failure.bad("\(verb) corner \(x),\(y) outside screenshot") }
             if bw <= 0 || bh <= 0 { throw Failure.bad("\(verb) needs positive W H") }
             if let w, let h, x + bw > w || y + bh > h { throw Failure.bad("\(verb) \(x),\(y) \(bw)x\(bh) runs outside screenshot") }
         case .circle:
+            guard n == 3 else { throw invalid }
             if !inBounds(nums[0], nums[1]) { throw Failure.bad("circle centre \(nums[0]),\(nums[1]) outside screenshot") }
             if nums[2] <= 0 { throw Failure.bad("circle needs a positive R") }
             if let w, let h, nums[2] > max(w, h) { throw Failure.bad("circle R larger than the screenshot") }
         case .line, .arrow:
+            guard n == 4 else { throw invalid }
             if !(inBounds(nums[0], nums[1]) && inBounds(nums[2], nums[3])) { throw Failure.bad("\(verb) point outside screenshot") }
             if nums[0] == nums[2] && nums[1] == nums[3] { throw Failure.bad("\(verb) needs two different points") }
         case .stroke:
+            guard n % 2 == 0, (4...2 * DrawLimits.maxStrokePoints).contains(n) else { throw invalid }
             for j in stride(from: 0, to: n, by: 2) where !inBounds(nums[j], nums[j + 1]) {
                 throw Failure.bad("stroke point outside screenshot")
             }
         case .pen, .marker:
+            guard n % 2 == 0, (4...2 + 2 * DrawLimits.maxInkMoves).contains(n) else {
+                throw Failure.bad("\(verb) needs X Y then 1-\(DrawLimits.maxInkMoves) moves DX DY")
+            }
             var cx = nums[0], cy = nums[1]
             if !inBounds(cx, cy) { throw Failure.bad("\(verb) start \(cx),\(cy) outside screenshot") }
             for j in stride(from: 2, to: n, by: 2) {
@@ -360,8 +345,10 @@ public enum DrawParser {
                 cy += nums[j + 1]
                 if !inBounds(cx, cy) { throw Failure.bad("\(verb) runs outside screenshot at \(cx),\(cy)") }
             }
-        default:
-            if n == 2, !inBounds(nums[0], nums[1]) { throw Failure.bad("\(verb) \(nums[0]),\(nums[1]) outside screenshot") }
+        case .answer where n == 0: break
+        case .answer, .step, .label, .card, .text:
+            guard n == 2 else { throw invalid }
+            if !inBounds(nums[0], nums[1]) { throw Failure.bad("\(verb) \(nums[0]),\(nums[1]) outside screenshot") }
         }
         spec.nums = nums
     }

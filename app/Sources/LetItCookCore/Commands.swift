@@ -217,7 +217,8 @@ public enum CommandParser {
     }
 
     static func number(_ t: String) -> Int? {
-        if t.first != "+", let n = Int32(t) { return Int(n) }
+        guard let first = t.unicodeScalars.first, first == "-" || first.properties.generalCategory == .decimalNumber else { return nil }
+        if let n = Int32(t) { return Int(n) }
         // Accept decimal digits from other scripts only where the grammar expects a number.
         guard t.range(of: #"^-?\p{Nd}+(?:\.\p{Nd}+)?$"#, options: .regularExpression) != nil,
               let d = Double(t) ?? Double(t.map { $0.wholeNumberValue.map(String.init) ?? String($0) }.joined()),

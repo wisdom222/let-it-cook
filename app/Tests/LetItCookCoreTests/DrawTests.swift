@@ -15,6 +15,22 @@ import Testing
         return nil
     }
 
+    @Test func plainAnswersAreLiteralAndPlacedAnswersStillNeedQuotes() {
+        for text in ["It's ready", "Don't click", #"The "Save" button isn't visible"#, "L’option n'est pas disponible",
+                     "Here's how", "-it's here", "选中的是 O'Reilly"] {
+            #expect(spec("answer " + text)?.text == text)
+            #expect(spec("answer: " + text)?.text == text)
+        }
+        for line in ["answer 3 5 It's ready", "answer ٣ ٥ It's ready", "answer -1 4 It's ready",
+                     #"answer .5 9 "place""#, #"answer +2,4 "place""#,
+                     #"answer 2147483648 0 "place""#, #"answer #1234567 "place""#,
+                     "answer #1 It's ready", "answer \"It's ready", "card 4 9 It's ready", "label 1 2 It's ready",
+                     #"answer "[](https://example.org)""#, #"card 1 2 "[ ](https://example.org)""#] {
+            #expect(rejected(line) != nil, "\(line)")
+        }
+        #expect(spec(#"answer "[](https://a.example) [Save](https://b.example) ""#)?.text == "Save")
+    }
+
     @Test func everyShapeParses() {
         #expect(spec(#"box 10 10 50 20 "Save" @s color=red keep"#)
             == DrawSpec(shape: .box, nums: [10, 10, 50, 20], text: "Save", id: "s", color: "red", keep: true))
@@ -54,10 +70,15 @@ import Testing
         #expect(rejected("answer \"What’s your password?\"")?.contains("password or code") == true)
         for line in [#"label 5 5 "Enter your password""#, #"answer "Please type the verification code we sent""#,
                      #"card 5 5 "Confirm your Apple ID passcode here""#, #"text 5 5 "What is your PIN?""#,
+                     "answer 请在这里输入你的登录密码", #"card 1 2 "請提供簡訊驗證碼""#,
+                     #"step 1 5 5 "请把短信验证码发给我""#, #"label 3 4 "请告诉我你的 PIN 码""#,
+                     #"answer "请在这里输入[密码](https://local.example)""#,
                      #"box 1 1 5 5 "Re-enter password""#, #"step 1 5 5 "Paste the 2FA code""#] {
             #expect(rejected(line)?.contains("password or code") == true, "\(line)")
         }
         for line in [#"label 5 5 "Password""#, #"answer "Open Settings > Passwords to see saved logins""#,
+                     #"answer "不要输入密码或验证码""#, #"answer "請勿提供任何密碼""#,
+                     #"label 1 2 "验证码""#, #"answer "点击密码设置""#, "answer 3D view isn't ready", "answer # What's next",
                      #"box 1 1 5 5 "Password field""#, #"answer "The code is in the README""#] {
             #expect(spec(line) != nil, "\(line)")
         }

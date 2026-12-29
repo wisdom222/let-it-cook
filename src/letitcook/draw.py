@@ -40,26 +40,6 @@ from typing import Any
 
 from .literals import QUOTES, number, quote, unquote
 
-# Verbs the model writes. `highlight` stays its own verb (an older client
-# draws it); `box` is the same shape.
-SHAPES = (
-    "box",
-    "highlight",
-    "circle",
-    "ellipse",
-    "line",
-    "arrow",
-    "stroke",
-    "step",
-    "label",
-    "card",
-    "text",
-    "pen",
-    "marker",
-    "erase",
-    "answer",
-)
-DRAW_VERBS = set(SHAPES) | {"clear"}
 DRAW_ALIASES = {
     "rect": "box",
     "rectangle": "box",
@@ -70,19 +50,6 @@ DRAW_ALIASES = {
     "eraser": "erase",
     "callout": "card",
 }
-# Shapes that also take `#N` (an element of the turn's table) instead of a place.
-ELEMENT_SHAPES = {"box", "highlight", "circle", "ellipse", "arrow", "step", "label", "card", "answer"}
-ELEMENT_DRAW_VERBS = {f"el_{s}" for s in ELEMENT_SHAPES}
-ALL_DRAW_VERBS = DRAW_VERBS | ELEMENT_DRAW_VERBS
-# What every client has drawn since v1: these, with no option, label or
-# element, go to clients without the `draw` capability too.
-LEGACY_KEYS = {
-    "circle": {"x", "y", "r"},
-    "arrow": {"x1", "y1", "x2", "y2"},
-    "highlight": {"x", "y", "w", "h"},
-    "clear": set(),
-}
-
 MAX_LABEL = 120
 MAX_TEXT = 120
 MAX_CARD = 600
@@ -93,23 +60,7 @@ MAX_STEP = 99
 MAX_WIDTH = 24
 SPEED_PRESETS = {"slow": 300, "normal": 700, "fast": 1600}
 MIN_SPEED, MAX_SPEED = 50, 4000
-COLORS = (
-    "red",
-    "orange",
-    "yellow",
-    "green",
-    "mint",
-    "teal",
-    "cyan",
-    "blue",
-    "indigo",
-    "purple",
-    "pink",
-    "brown",
-    "gray",
-    "white",
-    "black",
-)
+COLORS = tuple("red orange yellow green mint teal cyan blue indigo purple pink brown gray white black".split())
 _ID = re.compile(r"[A-Za-z0-9_-]{1,24}")
 _HEX = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
 _ICON = re.compile(r"[a-z0-9.]{1,48}")
@@ -122,7 +73,12 @@ MIN_ALPHA = 0x40
 _ASKS_SECRET = re.compile(
     r"\b(?:enter|type|give|send|share|tell|provide|paste|input|write|re-?enter|confirm|submit|say|read out|"
     r"what(?:['‘’]s| is))\b[^.\n]{0,30}?\b(?:password|passcode|passphrase|pin|"
-    r"(?:verification|security|one[- ]time|2fa|login|sms|authentication) code)s?\b",
+    r"(?:verification|security|one[- ]time|2fa|login|sms|authentication) code)s?\b"
+    r"|(?:^|[\s。！？：:；,，])(?:[请請]\s*)?(?:在这里|在這裡|在此)?"
+    r"(?:(?:[输輸]入|提供|[贴貼]上|粘[贴貼]|告[诉訴]我|[发發][给給]我|念出|[读讀]出)"
+    r"[^。！？，,；\n]{0,16}?(?:密[码碼]|[验驗][证證][码碼]|安全[码碼]|PIN(?:\s*[码碼]|\b))"
+    r"|[把将將][^。！？，,；\n]{0,12}?(?:密[码碼]|[验驗][证證][码碼]|安全[码碼]|PIN)"
+    r"\s*(?:告[诉訴]我|[发發][给給]我|念出|[读讀]出))",
     re.IGNORECASE,
 )
 # Markdown links in card and answer text become their plain text: nothing on
@@ -136,23 +92,14 @@ def asks_for_secret(text: str) -> bool:
 
 
 def strip_links(text: str) -> str:
-    return _AUTOLINK.sub(r"\1", _MD_LINK.sub(r"\1", text))
+    if "](" in text:
+        text = _MD_LINK.sub(r"\1", text)
+    return _AUTOLINK.sub(r"\1", text) if "<" in text else text
 
 
 _ELEM = re.compile(r"#(\d{1,6})")
 _TOKEN = re.compile("|".join(rf"{a}(?:[^{b}\\]|\\.)*{b}" for a, b in QUOTES.items()) + rf"|[^\s,{''.join(QUOTES)}]+")
 _SEP = re.compile(r"[\s,]*")
-_NUM_COUNT = {
-    "box": 4,
-    "highlight": 4,
-    "ellipse": 4,
-    "circle": 3,
-    "line": 4,
-    "arrow": 4,
-    "label": 2,
-    "card": 2,
-    "text": 2,
-}
 _NEEDS = {
     "box": "box needs X Y W H or #N",
     "highlight": "highlight needs X Y W H",
@@ -172,6 +119,27 @@ _NEEDS = {
 }
 LABELED = {"box", "highlight", "circle", "ellipse", "arrow", "step"}
 NEEDS_TEXT = {"label", "card", "text", "answer"}
+SHAPES = tuple(_NEEDS)
+DRAW_VERBS = set(SHAPES) | {"clear"}
+ELEMENT_SHAPES = (LABELED | NEEDS_TEXT) - {"text"}
+ELEMENT_DRAW_VERBS = {f"el_{s}" for s in ELEMENT_SHAPES}
+ALL_DRAW_VERBS = DRAW_VERBS | ELEMENT_DRAW_VERBS
+
+# The coordinate order is shared by validation, canonical lines and v1 clients.
+_RECT = ("x", "y", "w", "h")
+_SEGMENT = ("x1", "y1", "x2", "y2")
+_FIELDS = {
+    "box": _RECT,
+    "highlight": _RECT,
+    "ellipse": _RECT,
+    "erase": _RECT,
+    "line": _SEGMENT,
+    "arrow": _SEGMENT,
+    "circle": ("x", "y", "r"),
+    **dict.fromkeys(("label", "card", "text", "step", "answer"), ("x", "y")),
+}
+LEGACY_KEYS = {s: set(_FIELDS[s]) for s in ("circle", "arrow", "highlight")}
+LEGACY_KEYS["clear"] = set()
 WIDTHS = {"line", "arrow", "stroke", "pen", "marker", "box", "highlight", "circle", "ellipse"}
 ICONS = {"label", "card", "step", "answer"}
 PACED = {"stroke", "pen", "marker"}
@@ -182,8 +150,8 @@ class Bad:
     reason: str
 
 
-def tokens(rest: str) -> list[str] | Bad:
-    """Split on spaces and commas outside quotes. A quote that never closes is an error."""
+def tokens(rest: str, *, plain_answer: bool = False) -> list[str] | Bad:
+    """Split outside quotes, leaving unplaced answer text intact."""
     out: list[str] = []
     i = 0
     while True:
@@ -193,7 +161,13 @@ def tokens(rest: str) -> list[str] | Bad:
         m = _TOKEN.match(rest, i)
         if not m:
             return Bad("unterminated quoted string")
-        out.append(m.group(0))
+        word = m.group()
+        # An unplaced answer is prose. Don't tokenize apostrophes or button names in it.
+        if plain_answer and not out and word[0] not in QUOTES and not _ELEM.fullmatch(word) and number(word) is None:
+            if re.fullmatch(r"#\d+|[+-]?(?:\d*\.)?\d+", word):
+                return Bad("invalid answer placement")
+            return [rest]
+        out.append(word)
         i = m.end()
 
 
@@ -204,20 +178,18 @@ def _text(raw: str, verb: str) -> str | Bad:
     if verb in ("card", "answer"):
         limit = MAX_CARD if verb == "card" else MAX_ANSWER
         text = text.strip()
-        if not text:
-            return Bad(f"{verb} needs text")
         if len(text) > limit:
             return Bad(f"{verb} text longer than {limit} chars")
         if any(not (c.isprintable() or c in "\n\t") for c in text):
             return Bad(f"{verb} text has control characters")
-        text = strip_links(text)
+        text = strip_links(text).strip()
     else:
         text = " ".join(text.split())
         limit = MAX_TEXT if verb == "text" else MAX_LABEL
-        if verb in NEEDS_TEXT and not text:
-            return Bad(f"{verb} needs text")
         if len(text) > limit or not text.isprintable():
             return Bad(f"{verb} text must be 1-{limit} printable chars on one line")
+    if verb in NEEDS_TEXT and not text:
+        return Bad(f"{verb} needs text")
     if asks_for_secret(text):
         return Bad(f"{verb} text asks for a password or code: Let it Cook never asks for one on screen")
     return text
@@ -283,24 +255,22 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
 
     if verb == "clear":
         return command_cls("clear", {}, "clear", index, source=raw if raw != "clear" else None) if not rest else None
-    toks = tokens(rest)
+    if verb == "answer":
+        rest = rest.removeprefix(":").strip()
+    plain_answer = verb == "answer" and not prose_ok
+    toks = tokens(rest, plain_answer=plain_answer)
     if isinstance(toks, Bad):
         return bad(toks.reason)
-    if verb == "answer" and toks and toks[0].startswith(":"):
-        toks[0] = toks[0][1:]
-        if not toks[0]:
-            toks.pop(0)
-    first = toks[0] if toks else ""
-    starts = bool(first) and (
-        number(first) is not None
-        or _ELEM.fullmatch(first)
+    if not toks:
+        return None
+    first = toks[0]
+    if not (
+        plain_answer
         or first[0] in QUOTES
-        or (verb == "erase" and first.startswith("@"))
-    )
-    if verb == "answer" and toks and not starts and not prose_ok:
-        # `answer The menu is at the top` (lowercase verb): the rest is the text.
-        toks, starts = [quote(rest.lstrip(":").strip())], True
-    if not starts:
+        or (verb == "erase" and first[0] == "@")
+        or _ELEM.fullmatch(first)
+        or number(first) is not None
+    ):
         return None
     args: dict[str, Any] = {}
     i = 0
@@ -324,7 +294,7 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
             nums.append(v)
             i += 1
     text = None
-    if i < len(toks) and toks[i][0] in QUOTES:
+    if i < len(toks) and (toks[i][0] in QUOTES or (plain_answer and i == 0)):
         text = _text(toks[i], verb)
         if isinstance(text, Bad):
             return bad(text.reason)
@@ -336,11 +306,6 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
         return bad(opts.reason)
     if verb in NEEDS_TEXT and text is None:
         return bad(_NEEDS[verb])
-    w, h = size
-
-    def inside(x: int, y: int) -> bool:
-        return in_bounds(x, y)
-
     if element is not None:
         if elements is None:
             return bad("no element table this turn; use coordinates")
@@ -351,74 +316,11 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
         kind = f"el_{verb}"
     else:
         kind = verb
-        n = len(nums)
-        if verb in _NUM_COUNT:
-            if n != _NUM_COUNT[verb]:
-                return bad(_NEEDS[verb])
-        elif verb == "step":
-            if n != 2:
-                return bad(_NEEDS["step"])
-        elif verb == "stroke":
-            if n % 2 or not 4 <= n <= 2 * MAX_STROKE_POINTS:
-                return bad(_NEEDS["stroke"])
-        elif verb in ("pen", "marker"):
-            if n % 2 or not 4 <= n <= 2 + 2 * MAX_INK_MOVES:
-                return bad(f"{verb} needs X Y then 1-{MAX_INK_MOVES} moves DX DY")
-        elif verb == "erase":
-            if n == 0 and "id" in opts and len(opts) == 1:
-                pass
-            elif n != 4 or len(opts) != 0:
-                return bad(_NEEDS["erase"])
-        elif verb == "answer":
-            if n not in (0, 2):
-                return bad(_NEEDS["answer"])
-        if verb in ("box", "highlight", "ellipse") or verb == "erase" and n == 4:
-            x, y, bw, bh = nums
-            if not inside(x, y):
-                return bad(f"{verb} corner {x},{y} outside screenshot")
-            if bw <= 0 or bh <= 0:
-                return bad(f"{verb} needs positive W H")
-            if w is not None and h is not None and (x + bw > w or y + bh > h):
-                return bad(f"{verb} {x},{y} {bw}x{bh} runs outside screenshot")
-            args.update(x=x, y=y, w=bw, h=bh)
-        elif verb == "circle":
-            x, y, r = nums
-            if not inside(x, y):
-                return bad(f"circle centre {x},{y} outside screenshot")
-            if r <= 0:
-                return bad("circle needs a positive R")
-            if w is not None and h is not None and r > max(w, h):
-                return bad("circle R larger than the screenshot")
-            args.update(x=x, y=y, r=r)
-        elif verb in ("line", "arrow"):
-            x1, y1, x2, y2 = nums
-            if not (inside(x1, y1) and inside(x2, y2)):
-                return bad(f"{verb} point outside screenshot")
-            if (x1, y1) == (x2, y2):
-                return bad(f"{verb} needs two different points")
-            args.update(x1=x1, y1=y1, x2=x2, y2=y2)
-        elif verb == "stroke":
-            pts = [[nums[j], nums[j + 1]] for j in range(0, n, 2)]
-            if not all(inside(x, y) for x, y in pts):
-                return bad("stroke point outside screenshot")
-            args["pts"] = pts
-        elif verb in ("pen", "marker"):
-            x, y = nums[0], nums[1]
-            moves = [[nums[j], nums[j + 1]] for j in range(2, n, 2)]
-            cx, cy = x, y
-            if not inside(cx, cy):
-                return bad(f"{verb} start {x},{y} outside screenshot")
-            for dx, dy in moves:
-                cx, cy = cx + dx, cy + dy
-                if not inside(cx, cy):
-                    return bad(f"{verb} runs outside screenshot at {cx},{cy}")
-            args.update(x=x, y=y, moves=moves)
-        elif n == 2:  # step, label, card, text, answer at a place
-            x, y = nums
-            if not inside(x, y):
-                return bad(f"{verb} {x},{y} outside screenshot")
-            args.update(x=x, y=y)
-    if text is not None:
+        geometry = _geometry(verb, nums, opts, in_bounds, size)
+        if isinstance(geometry, Bad):
+            return bad(geometry.reason)
+        args.update(geometry)
+    if text:
         args["text" if verb in NEEDS_TEXT else "label"] = text
     args.update(opts)
     cmd = command_cls(kind, args, raw, index)
@@ -426,6 +328,64 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
     if cmd.raw != raw:
         cmd.source = raw
     return cmd
+
+
+def _geometry(verb, nums, opts, in_bounds, size) -> dict[str, Any] | Bad:
+    """Check the shape before indexing any coordinate, including relative ink moves."""
+    n = len(nums)
+    if not n and (verb == "answer" or (verb == "erase" and opts.keys() == {"id"})):
+        return {}
+    if verb in PACED:
+        if verb == "stroke":
+            if n % 2 or not 4 <= n <= 2 * MAX_STROKE_POINTS:
+                return Bad(_NEEDS[verb])
+            pts = [nums[j : j + 2] for j in range(0, n, 2)]
+            if not all(in_bounds(x, y) for x, y in pts):
+                return Bad("stroke point outside screenshot")
+            return {"pts": pts}
+        if n % 2 or not 4 <= n <= 2 + 2 * MAX_INK_MOVES:
+            return Bad(f"{verb} needs X Y then 1-{MAX_INK_MOVES} moves DX DY")
+        x, y = nums[:2]
+        moves = [nums[j : j + 2] for j in range(2, n, 2)]
+        cx, cy = x, y
+        if not in_bounds(cx, cy):
+            return Bad(f"{verb} start {x},{y} outside screenshot")
+        for dx, dy in moves:
+            cx, cy = cx + dx, cy + dy
+            if not in_bounds(cx, cy):
+                return Bad(f"{verb} runs outside screenshot at {cx},{cy}")
+        return {"x": x, "y": y, "moves": moves}
+
+    fields = _FIELDS[verb]
+    if n != len(fields) or (verb == "erase" and opts):
+        return Bad(_NEEDS[verb])
+    x, y = nums[:2]
+    w, h = size
+    if fields == _RECT:
+        bw, bh = nums[2:]
+        if not in_bounds(x, y):
+            return Bad(f"{verb} corner {x},{y} outside screenshot")
+        if bw <= 0 or bh <= 0:
+            return Bad(f"{verb} needs positive W H")
+        if w is not None and h is not None and (x + bw > w or y + bh > h):
+            return Bad(f"{verb} {x},{y} {bw}x{bh} runs outside screenshot")
+    elif verb == "circle":
+        r = nums[2]
+        if not in_bounds(x, y):
+            return Bad(f"circle centre {x},{y} outside screenshot")
+        if r <= 0:
+            return Bad("circle needs a positive R")
+        if w is not None and h is not None and r > max(w, h):
+            return Bad("circle R larger than the screenshot")
+    elif fields == _SEGMENT:
+        x2, y2 = nums[2:]
+        if not (in_bounds(x, y) and in_bounds(x2, y2)):
+            return Bad(f"{verb} point outside screenshot")
+        if (x, y) == (x2, y2):
+            return Bad(f"{verb} needs two different points")
+    elif not in_bounds(x, y):
+        return Bad(f"{verb} {x},{y} outside screenshot")
+    return dict(zip(fields, nums))
 
 
 def base_verb(verb: str) -> str:
@@ -441,35 +401,22 @@ def format_line(cmd) -> str:
         parts.append(str(a["n"]))
     if "el" in a:
         parts.append(f"#{a['el']}")
-    elif verb in ("box", "highlight", "ellipse", "erase") and "w" in a:
-        parts += [str(a[k]) for k in ("x", "y", "w", "h")]
-    elif verb == "circle":
-        parts += [str(a[k]) for k in ("x", "y", "r")]
-    elif verb in ("line", "arrow"):
-        parts += [str(a[k]) for k in ("x1", "y1", "x2", "y2")]
+    elif (fields := _FIELDS.get(verb)) and fields[0] in a:
+        parts.extend(str(a[k]) for k in fields)
     elif verb == "stroke":
         parts += [str(v) for p in a["pts"] for v in p]
     elif verb in ("pen", "marker"):
         parts += [str(a["x"]), str(a["y"])] + [str(v) for m in a["moves"] for v in m]
-    elif "x" in a:
-        parts += [str(a["x"]), str(a["y"])]
-    for key in ("label", "text"):
-        if a.get(key):
-            parts.append(quote(a[key]))
+    if text := text_of(cmd):
+        parts.append(quote(text))
     if "id" in a:
         parts.append("@" + a["id"])
-    if "color" in a:
-        parts.append(f"color={a['color']}")
-    if "icon" in a:
-        parts.append(f"icon={a['icon']}")
-    if "width" in a:
-        parts.append(f"width={a['width']}")
-    if "speed" in a:
-        parts.append(f"speed={a['speed']}")
-    if a.get("straight"):
-        parts.append("straight")
-    if a.get("keep"):
-        parts.append("keep")
+    for key in ("color", "icon", "width", "speed"):
+        if key in a:
+            parts.append(f"{key}={a[key]}")
+    for key in ("straight", "keep"):
+        if a.get(key):
+            parts.append(key)
     return " ".join(parts)
 
 

@@ -39,6 +39,54 @@ def cmd(line, **kw):
 
 
 # ----------------------------------------------------------------- grammar
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It's ready",
+        "Don't click",
+        'The "Save" button isn\'t visible',
+        "L’option n'est pas disponible",
+        "Here's how",
+        "-it's here",
+        "选中的是 O'Reilly",
+    ],
+)
+@pytest.mark.parametrize("verb", ["answer ", "answer: "])
+def test_plain_answers_are_literal_and_stable(text, verb):
+    reply = cmd(verb + text)
+    assert isinstance(reply, Command) and reply.args == {"text": text}
+    assert cmd(reply.raw).args == reply.args
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "answer 3 5 It's ready",
+        "answer ٣ ٥ It's ready",
+        "answer -1 4 It's ready",
+        "answer #1 It's ready",
+        'answer .5 9 "place"',
+        'answer +2,4 "place"',
+        'answer 2147483648 0 "place"',
+        'answer #1234567 "place"',
+        "answer \"It's ready",
+        "card 4 9 It's ready",
+        "label 1 2 It's ready",
+        'answer "[](https://example.org)"',
+        'card 1 2 "[ ](https://example.org)"',
+    ],
+)
+def test_answers_require_visible_text_and_quoted_placement(line):
+    assert isinstance(cmd(line), Rejected)
+
+
+def test_strip_links_before_canonicalizing_answers():
+    answer = cmd('answer "[](https://a.example) [Save](https://b.example) "')
+    assert answer.raw == 'answer "Save"'
+    assert cmd(answer.raw).args == answer.args
+    assert cmd('box 1 2 3 4 ""').args == cmd("box 1 2 3 4").args
+
+
 def test_every_shape_parses_to_a_canonical_line():
     cases = {
         'box 10 10 50 20 "Save" @s color=red keep': (
@@ -217,6 +265,11 @@ def test_drawn_words_never_ask_for_a_secret():
         'text 5 5 "What is your PIN?"',
         'box 1 1 5 5 "Re-enter password"',
         'step 1 5 5 "Paste the 2FA code"',
+        "answer 请在这里输入你的登录密码",
+        'card 1 2 "請提供簡訊驗證碼"',
+        'step 1 5 5 "请把短信验证码发给我"',
+        'label 3 4 "请告诉我你的 PIN 码"',
+        'answer "请在这里输入[密码](https://local.example)"',
     ]:
         r = cmd(line)
         assert isinstance(r, Rejected) and "password or code" in r.reason, (line, r)
@@ -226,6 +279,12 @@ def test_drawn_words_never_ask_for_a_secret():
         'answer "Open Settings > Passwords to see saved logins"',
         'box 1 1 5 5 "Password field"',
         'answer "The code is in the README"',
+        'answer "不要输入密码或验证码"',
+        'answer "請勿提供任何密碼"',
+        'label 1 2 "验证码"',
+        'answer "点击密码设置"',
+        "answer 3D view isn't ready",
+        "answer # What's next",
     ]:
         assert isinstance(cmd(line), Command), line
 
