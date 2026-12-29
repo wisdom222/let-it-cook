@@ -2922,6 +2922,136 @@ def test_live_user_speaking_cuts_off_pending_text_and_audio(end):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("speak", [False, True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "equal-size",
+        "only-final",
+        "same",
+        "reasoning",
+        "too-long",
+        "old-app",
+        "not-owner",
+        "other-item",
+        "wrong-output",
+        "wrong-content",
+        "mixed",
+        "other-role",
+        "ambiguous",
+        "bad-body",
+        "wrong-mode",
+        "incomplete",
+        "cancelled",
+        "unidentified",
+        "stopped",
+        "review",
+        "speech",
+        "other-reply",
+        "untagged",
+        "bad-scalar",
+        "bad-index",
+        "different-end",
+        "superseded",
+    ],
+)
+def test_live_final_caption_is_scoped_to_the_streamed_assistant_message(case, speak):
+    async def run():
+        s, _ = local_session()
+        s.owner = case != "not-owner"
+        s.capabilities = {"live.delta"} if case == "old-app" else {"live.delta", "live.final"}
+        s.emit = AsyncMock()
+        b = OpenAIRealtimeBackend(api_key="fixture", speak=speak)
+        a = LiveAgent(s, b, None, None, speak=speak)
+        word = "transcript" if speak else "text"
+        mode = "output_audio" if speak else "output_text"
+        answer = "不要点这里 👩🏿‍💻" if case != "too-long" else "字" * 22000
+        draft = {"same": answer, "only-final": "", "equal-size": "只要点这里 👩🏿‍💻"}.get(case, "要点这里 👩🏿‍💻")
+        part = dict(type="wrong" if case == "wrong-mode" else mode, **{word: answer})
+        msg = dict(
+            type="message",
+            role="user" if case == "other-role" else "assistant",
+            status="completed",
+            id="answer",
+            content=[part],
+        )
+        output = dict(reasoning=[dict(type="reasoning"), msg], ambiguous=[msg, dict(msg, id="two")]).get(case, [msg])
+        if case == "bad-body":
+            msg["content"] = 7
+        if case == "bad-scalar":
+            part[word] = "\ud803"
+        created = dict(type="response.created", response=dict(id="r"))
+        delta = dict(
+            type="response.output_audio_transcript.delta" if speak else "response.output_text.delta",
+            response_id="r",
+            item_id="other" if case == "other-item" else "answer",
+            output_index=int(case in ("wrong-output", "reasoning")),
+            content_index=int(case == "wrong-content"),
+            delta=draft,
+        )
+        status = case if case in ("cancelled", "incomplete") else "completed"
+        done = dict(
+            type="response.done",
+            response=dict(id=None if case == "unidentified" else "r", status=status, output=output),
+        )
+        packets = [created] + ([delta] if draft else [])
+        if case == "bad-index":
+            delta["output_index"] = False
+        if case == "different-end":
+            packets.append(dict(delta, type=delta["type"].removesuffix(".delta") + ".done", content_index=1))
+        if case == "untagged":
+            packets.append(dict(delta, response_id=None, delta="ghost"))
+        if case == "superseded":
+            packets[:0] = [dict(created, response={"id": "prior"}), dict(delta, response_id="prior", delta="stale")]
+        if case == "mixed":
+            packets.append(dict(delta, item_id="other", delta="!"))
+            draft += "!"
+        if case == "other-reply":
+            packets.extend(
+                [dict(delta, response_id="old", delta="ghost"), dict(done, response=dict(done["response"], id="old"))]
+            )
+        if case == "speech":
+            packets.extend(
+                [dict(type="input_audio_buffer.speech_started"), dict(type="input_audio_buffer.speech_stopped")]
+            )
+        packets.extend([done, dict(type="error", error=dict(code="end"))])
+        b._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, packets)))
+        try:
+            async for ev in b.events():
+                if ev.kind == "error":
+                    break
+                await a._on_event(ev)
+                if ev.kind == "transcript_out":
+                    if case == "review":
+                        with a.review():
+                            pass
+                    if case == "stopped":
+                        a.cancel_tools()
+            rows = [m.kwargs for m in s.emit.await_args_list if m.args[0] == "live.transcript"]
+            finals = [row for row in rows if row["final"]]
+            if case in ("missing", "equal-size", "only-final", "reasoning", "other-reply", "untagged", "superseded"):
+                if case == "superseded":
+                    assert any(
+                        c.args[0] == "live.activity" and c.kwargs.get("interrupted") for c in s.emit.await_args_list
+                    )
+                else:
+                    assert [r["text"] for r in rows if not r["final"]] == ([draft] if draft else [])
+                assert finals == [dict(role="agent", text=answer, final=True, offset=len(draft.encode()))]
+            elif case == "too-long":
+                assert finals == [dict(role="agent", text="", final=True, offset=65537)]
+            elif case == "not-owner":
+                assert finals == [dict(role="agent", text=draft, final=True)]
+            else:
+                assert all(not f["text"] for f in finals)
+                if case in ("same", "old-app"):
+                    assert len(finals) == 1 and finals[0]["offset"] == len(draft.encode())
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("interrupt", [True, False])
 def test_late_cancelled_response_cannot_contaminate_a_new_reply(interrupt):
     async def run():
@@ -2945,12 +3075,14 @@ def test_late_cancelled_response_cannot_contaminate_a_new_reply(interrupt):
         ]
         backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, packets)))
         events = backend.events()
+        assert await anext(events) == LiveEvent("reply_started")
         if interrupt:
             assert await anext(events) == LiveEvent("activity", active=True)
             assert await anext(events) == LiveEvent("activity", active=False)
         else:
             assert await anext(events) == LiveEvent("interrupted")
             assert await anext(events) == LiveEvent("turn_complete")
+        assert await anext(events) == LiveEvent("reply_started")
         assert await anext(events) == LiveEvent("transcript_out", text="fresh")
         assert await anext(events) == LiveEvent("audio_out", audio=b"cd")
         assert await anext(events) == LiveEvent("turn_complete")

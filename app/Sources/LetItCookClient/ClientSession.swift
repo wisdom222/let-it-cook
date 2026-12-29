@@ -288,22 +288,26 @@ public final class ClientSession {
         let final = t.final == true, spoken = playVoice
         defer { if final { captionTick = nil; liveLine = nil; liveReply = "" } }
         guard let count = liveReply?.utf8.count else { return }
+        let correction = final && t.offset != nil && !t.text.isEmpty
         if t.offset != nil || count > 0 {
             guard config.ownerToken?.isEmpty == false else { return }
             let offset = t.offset ?? -1, limit = 64 * 1024
-            guard offset == count, t.text.utf8.count <= limit - count, t.text.isEmpty == final else {
+            guard offset == count, t.text.utf8.count <= (correction ? limit : limit - count),
+                  final || !t.text.isEmpty else {
                 resetLiveCaption()
                 liveReply = nil
                 overlay?.model.caption(offset > limit ? "Live reply too long to show in full" : "Incomplete Live reply")
                 return
             }
-            liveReply?.append(t.text)
-            t.text = liveReply ?? ""
+            if !correction {
+                liveReply?.append(t.text)
+                t.text = liveReply ?? ""
+            }
             t.offset = 0  // local consumers receive a complete snapshot
             if t.text.isEmpty { return }  // audio-only turn
         }
         if spoken {
-            liveCaption().update(t.text, final: final, extending: t.offset != nil)
+            liveCaption().update(t.text, final: final, extending: t.offset != nil && !correction)
         } else if final || count == 0 || t.offset == nil {
             overlay?.model.caption(t.text)
         } else if captionTick == nil, overlay != nil {
@@ -389,7 +393,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = LetItCook.capabilities
         c.append("point.window")
-        if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta"] }
+        if config.ownerToken?.isEmpty == false { c += ["point.read", "live.delta", "live.final"] }
         if config.mode == .drive, config.driveConsent, config.ownerToken?.isEmpty == false,
            config.captureMode == .screen, config.targetApp == nil {
             c.append("open.active")

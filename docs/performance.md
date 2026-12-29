@@ -700,6 +700,10 @@ With 64 readers on one event loop, a capture thread scheduled one callback per f
 
 A local WebSocket simulated a saved focus and press routine, including Mac control tables and acknowledgements. In 24 runs of each of 15 cases, correct action sequences and task states rose from 216/360 to 360/360. The old path sent 120 extra presses when a timestamp was missing or invalid or the first metadata arrived after eviction. It also stopped 24 times on a continuous JPEG-only stream. The new path allowed one 50 ms grace interval per step for that stream. Ordinary timed replies took 11.30 → 10.93 ms from acknowledgement to the next command, including simulated delays. There was no physical input or model call. See the [frame](../tests/test_frame_receive.py), [notification](../tests/test_frame_notifications.py) and [Live](../tests/test_live.py) regression cases.
 
+### Correcting Live captions
+
+We passed the Python service’s JSON events through the Swift client with capture and input disabled. In 1,056 synthetic trials we varied the playback setting, eight multilingual answers, six fragment lengths and eleven cases. The expected result was one complete answer or no reading card after cancellation, speech interruption or overflow. The [earlier build](https://github.com/wisdom222/let-it-cook/commit/a6abbdd710b7d1fc82781c2e038ea6d1514c9b9b) met that expectation in 384 trials and the corrected build in 1,056. The set deliberately includes dropped fragments, equal-byte edits, missing streams, late output and mismatched message IDs. Neither build repeated the full text on any of the 96 unchanged streams. This measures reply assembly, independent of speech recognition.
+
 ### Long Live sessions
 
 A Python 3.12 probe fed 5,000 synthetic turns to the Live event handler. Each turn contained speech start and end, 12 user fragments, a final user transcript, 12 answer fragments and a completed turn. All 140,000 emitted events had the same combined SHA-256 digest before and after the change, including roles, final flags and text.

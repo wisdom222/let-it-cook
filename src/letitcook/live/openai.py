@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections import deque
 from typing import Any, AsyncIterator, Sequence
 
@@ -40,6 +41,26 @@ def usage_from(u: dict[str, Any]) -> Usage:
     if not o and u.get("output_tokens"):
         out.out_text = int(u["output_tokens"])
     return out
+
+
+def _final_text(response, source, speak):
+    """A completed message may repair a gap only in its own caption stream."""
+    entries = response.get("output")
+    if response.get("status") != "completed" or not isinstance(entries, list):
+        return ""
+    messages = [(i, m) for i, m in enumerate(entries) if isinstance(m, dict) and m.get("type") == "message"]
+    if len(messages) != 1:
+        return ""
+    i, message = messages[0]
+    match message:
+        case {"role": "assistant", "id": str(key), "status": "completed", "content": [dict(content)]} if key:
+            if source is not None and source != (key, i, 0):
+                return ""
+            if content.get("type") == ("output_audio" if speak else "output_text"):
+                text = content.get("transcript" if speak else "text")
+                if isinstance(text, str) and text.strip() and not re.search(r"[\ud800-\udfff]", text):
+                    return text
+    return ""
 
 
 class OpenAIRealtimeBackend(LiveSocket):
@@ -151,7 +172,8 @@ class OpenAIRealtimeBackend(LiveSocket):
         )
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        current = utterance = finished = None
+        current = utterance = finished = source = None
+        caption = "response.output_audio_transcript" if self.speak else "response.output_text"
         closed = deque(maxlen=8)
         ws = self._ws
         while ws is not None and self._ws is ws:
@@ -166,18 +188,34 @@ class OpenAIRealtimeBackend(LiveSocket):
             if self._ws is not ws:
                 return
             ev = json.loads(raw)
-            if ev.get("response_id") in closed:
-                continue  # A late chunk cannot start a new reply.
             kind = ev.get("type", "")
+            rid = ev.get("response_id")
+            if rid in closed or (current and rid != current and (rid or kind.startswith("response.output_"))):
+                continue  # Once a reply is identified, unscoped output cannot join it.
             item = ev.get("item_id")
             # A late transcript or end cannot finish the current utterance.
             same_input = not utterance or item == utterance
             if item and item == finished and kind.startswith("conversation.item.input_audio_transcription."):
                 continue
             if kind == "response.created":
-                current = (ev.get("response") or {}).get("id")
-            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
-                yield LiveEvent("transcript_out", text=ev.get("delta", ""))
+                new = (ev.get("response") or {}).get("id")
+                if not isinstance(new, str) or not new or new in closed or new == current:
+                    continue
+                if current and current not in closed:
+                    closed.append(current)
+                    yield LiveEvent("interrupted")
+                current, source = new, None
+                yield LiveEvent("reply_started")
+            elif kind.startswith(("response.output_text.", "response.output_audio_transcript.")):
+                channel, _, phase = kind.rpartition(".")
+                if phase not in ("delta", "done"):
+                    continue
+                i, j = ev.get("output_index"), ev.get("content_index")
+                part = (item, i, j)
+                valid = channel == caption and type(i) is int and type(j) is int
+                source = part if valid and source in (None, part) else ()  # mixed or incomplete identity
+                if phase == "delta" and isinstance(text := ev.get("delta"), str):
+                    yield LiveEvent("transcript_out", text=text)
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta" and same_input:
@@ -214,17 +252,19 @@ class OpenAIRealtimeBackend(LiveSocket):
                 resp = ev.get("response") or {}
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                active = current and current not in closed
                 if end := resp.get("id"):
                     stale = end != current and (current is not None or end in closed)
                     if end not in closed:
                         closed.append(end)
                     if stale:
                         continue  # Do not clear a newer reply.
+                final = _final_text(resp, source, self.speak) if end and end == current and active else ""
                 current = None
-                if resp.get("status") == "cancelled":
+                if resp.get("status") in ("cancelled", "incomplete", "failed"):
                     self._interruptions += 1
                     yield LiveEvent("interrupted")
-                yield LiveEvent("turn_complete")
+                yield LiveEvent("turn_complete", text=final)
             elif kind == "error":
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))

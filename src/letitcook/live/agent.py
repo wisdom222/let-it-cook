@@ -15,6 +15,7 @@ the screen; its function calls become Let it Cook line commands.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import re
@@ -304,6 +305,7 @@ class LiveAgent:
     def _reset_reply(self):
         self.agent_text = ""
         self.reply_bytes = 0
+        self._draft = None
 
     def _interrupt(self, keep=None):
         """Invalidate queued calls without cancelling the question currently on the Mac."""
@@ -549,11 +551,15 @@ class LiveAgent:
         if self.closed:
             return
         paused = self.share_after == math.inf
-        if ev.kind in ("transcript_out", "audio_out") and (
+        if ev.kind in ("reply_started", "transcript_out", "audio_out") and (
             paused or self.reviewing or self.user_speaking or s.stopping
         ):
+            self._draft = None
             return
-        if ev.kind == "tool_call":
+        if ev.kind == "reply_started":
+            if self.deltas and "live.final" in s.capabilities and not self.reply_bytes:
+                self._draft = hashlib.sha256()
+        elif ev.kind == "tool_call":
             reply = self._answered.get(ev.call_id)
             if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
                 # The same call again (a reconnect that resends it): never a
@@ -629,8 +635,11 @@ class LiveAgent:
                 # One past the limit tells the Mac not to offer a partial reply for reading.
                 offset = self.reply_bytes
                 limit = LIVE_REPLY_BYTES + 1
-                self.reply_bytes = min(limit, offset + len(ev.text[: limit - offset].encode()))
+                fragment = ev.text[: limit - offset].encode()
+                self.reply_bytes = min(limit, offset + len(fragment))
                 if self.reply_bytes <= LIVE_REPLY_BYTES:
+                    if self._draft is not None:
+                        self._draft.update(fragment)
                     await s.emit("live.transcript", role="agent", text=ev.text, offset=offset, final=False)
         elif ev.kind == "audio_out":
             if self.speak:
@@ -658,7 +667,15 @@ class LiveAgent:
             if self.trace is not None and self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
             if self.deltas:
-                await s.emit("live.transcript", role="agent", text="", offset=self.reply_bytes, final=True)
+                # Most replies need only an empty final marker. Never keep a second copy of the draft.
+                correction = ""
+                if self._draft is not None and ev.text and self.reply_bytes <= LIVE_REPLY_BYTES:
+                    final = ev.text[: LIVE_REPLY_BYTES + 1].encode()
+                    if len(final) > LIVE_REPLY_BYTES:
+                        self.reply_bytes = LIVE_REPLY_BYTES + 1
+                    elif self._draft.digest() != hashlib.sha256(final).digest():
+                        correction = ev.text
+                await s.emit("live.transcript", role="agent", text=correction, offset=self.reply_bytes, final=True)
             elif self.agent_text.strip():
                 await s.emit("live.transcript", role="agent", text=self.agent_text, final=True)
             self._reset_reply()

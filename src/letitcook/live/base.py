@@ -58,7 +58,7 @@ class Usage:
 class LiveEvent:
     """One thing that happened in the live session.
 
-    kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
+    kind: reply_started | transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
           interrupted | activity | turn_complete | usage | error | closed
     """
 

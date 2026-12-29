@@ -239,6 +239,36 @@ import LetItCookCore
         #expect(finals == ["new"])
     }
 
+    @Test(arguments: [false, true])
+    func aVerifiedFinalRepairsTheReplyWithoutAppendingOrReplayingIt(_ spoken: Bool) {
+        let s = liveSession(speak: spoken)
+        defer { s.close() }
+        #expect(s.capabilities.contains("live.final"))
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true && $0.offset == 0 { finals.append($0.text) } }
+        for (draft, answer) in [
+            ("要点这里", "不要点这里"),
+            ("👩🏾‍💻 Click", "👩🏾‍💻 Check"),
+            ("", "Only the final arrived"),
+            (String(repeating: "a", count: 65536), String(repeating: "界", count: 21845))
+        ] {
+            if !draft.isEmpty { fragment(s, draft, 0) }
+            fragment(s, answer, draft.utf8.count, final: true)
+            #expect(finals == [answer])
+            finals.removeAll()
+        }
+        fragment(s, "你", 0)
+        fragment(s, "wrong offset", 1, final: true)
+        fragment(s, "turn", 0)
+        s.escapePressed()
+        fragment(s, "late", 4, final: true)
+        fragment(s, String(repeating: "a", count: 65537), 0, final: true)
+        #expect(finals.isEmpty)
+        fragment(s, "ok", 0)
+        fragment(s, "", 2, final: true)
+        #expect(finals == ["ok"])
+    }
+
     @Test func missingRepeatedOrOversizedFragmentsCannotCompleteALiveReply() {
         let s = liveSession(speak: false)
         var finals = [String]()
