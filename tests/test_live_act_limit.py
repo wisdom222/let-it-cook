@@ -181,6 +181,18 @@ def test_unknown_input_is_reported_without_echo_or_automatic_retry(reply):
     asyncio.run(run())
 
 
+def test_extra_action_on_one_line_stops_a_direct_batch_before_its_first_key():
+    async def run():
+        async with session() as s:
+            s.request = AsyncMock(return_value={"ok": True})
+            for line in ["wait 10 press tab", "double 2 3 click 4 5", "hold shift press a", "scroll 1 1 0 5 press tab"]:
+                with pytest.raises(ValueError, match="invalid command batch"):
+                    await s.brain().raw(["press tab", line])
+            s.request.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_live_lost_receipt_stops_queued_and_new_calls_until_a_new_request():
     async def run():
         async with session() as s:

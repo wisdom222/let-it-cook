@@ -190,17 +190,28 @@ public enum CommandParser {
         return escaped ? nil : String(out)
     }
 
+    private static func verbLetter(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c == "_") }
+
     static func clean(_ line: String) -> String {
-        var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip one prefix (a bullet, number or backticks) and trailing backticks.
-        if s.first?.isLetter != true, let r = s.range(of: #"^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)"#, options: .regularExpression) {
-            s.removeSubrange(r)
+        var s = line
+        if s.first?.isLetter != true || s.last?.isWhitespace == true || s.last == "`" {
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let r = s.range(of: #"^(?:[-*•>]+\s*|\p{Nd}+[.)]\s+|`+)"#, options: .regularExpression) {
+                s.removeSubrange(r)
+            }
+            while s.last == "`" { s.removeLast() }
+            s = s.trimmingCharacters(in: .whitespaces)
         }
-        while s.last == "`" { s.removeLast() }
-        s = s.trimmingCharacters(in: .whitespaces)
-        if let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")"),
-           s.range(of: #"^[A-Za-z_]+\(.*\)\s*;?$"#, options: .regularExpression) == s.startIndex..<s.endIndex {
-            s = String(s[..<open]) + " " + String(s[s.index(after: open)..<close])
+        if let first = s.utf8.first, "dDrR".utf8.contains(first),
+           s.utf8.contains(UInt8(ascii: "c")) || s.utf8.contains(UInt8(ascii: "C")),
+           let match = s.range(of: #"^(?i:double|right)(?:[ \t]+|-)(?i:click)\b"#, options: .regularExpression),
+           s[match].utf8.allSatisfy({ $0 < 128 }) {
+            s = String(s.prefix(while: { $0.isLetter })) + "click" + s[match.upperBound...]
+        }
+        if let open = s.utf8.firstIndex(of: UInt8(ascii: "(")), open > s.startIndex,
+           let close = s.lastIndex(of: ")"), open < close, s[..<open].allSatisfy(verbLetter),
+           ["", ";"].contains(s[s.index(after: close)...].trimmingCharacters(in: .whitespaces)) {
+            s = String(s[..<open]) + " " + String(s.unicodeScalars[open..<close].dropFirst())
         }
         return s
     }
@@ -215,24 +226,25 @@ public enum CommandParser {
     }
 
     static func nums(_ tokens: [String], _ n: Int) -> [Int]? {
-        guard tokens.count >= n else { return nil }
-        var out: [Int] = []
-        for t in tokens.prefix(n) {
-            guard let value = number(t) else { return nil }
-            out.append(value)
-        }
-        return out
+        guard tokens.count == n else { return nil }
+        let values = tokens.compactMap(number)
+        return values.count == n ? values : nil
+    }
+
+    /// Both verbs and ink shapes use the same ASCII words.
+    private static func splitVerb(_ s: String) -> (String, String)? {
+        let word = s.prefix(while: verbLetter)
+        guard !word.isEmpty else { return nil }
+        if let next = s[word.endIndex...].first, next.isNumber || next.isLetter { return nil }
+        let tail = s.unicodeScalars[word.endIndex...].drop { $0.properties.isWhitespace }
+        return (String(word), String(tail))
     }
 
     /// Parse one line. nil for blank lines, comments and prose.
     public static func parse(_ line: String, width: Int? = nil, height: Int? = nil, index: Int = 0) -> ParsedLine? {
         let s = clean(line)
-        if s.isEmpty || s.hasPrefix("#") || s.hasPrefix("//") || s.utf8.contains(10) { return nil }
-        guard let vr = s.range(of: #"^[A-Za-z_]+"#, options: .regularExpression) else { return nil }
-        let verbWord = String(s[vr])
-        var rest = String(s[vr.upperBound...]).trimmingCharacters(in: .whitespaces)
-        // \b after verb: next char must not be a word char
-        if let next = s[vr.upperBound...].first, next.isNumber || next.isLetter { return nil }
+        guard !s.utf8.contains(10), let (verbWord, tail) = splitVerb(s) else { return nil }
+        var rest = tail
         let verbRaw = verbWord.lowercased()
         var verb = verbAliases[verbRaw] ?? verbRaw
         guard verbs.contains(verb) else { return nil }
@@ -245,15 +257,12 @@ public enum CommandParser {
         }
 
         if verb == "ink" {
-            let sub = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression)
-            let subVerb = sub.map { DrawParser.aliases[rest[$0].lowercased()] ?? rest[$0].lowercased() } ?? ""
-            guard let sr = sub, inkVerbs.contains(subVerb),
-                  rest[sr.upperBound...].first.map({ !$0.isNumber && !$0.isLetter }) ?? true
-            else {
+            let (name, arguments) = splitVerb(rest) ?? ("", "")
+            verb = DrawParser.aliases[name.lowercased()] ?? name.lowercased()
+            guard inkVerbs.contains(verb) else {
                 return verbWord.first?.isUppercase == true ? nil : bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
             }
-            verb = subVerb
-            rest = String(rest[sr.upperBound...]).trimmingCharacters(in: .whitespaces)
+            rest = arguments
         }
 
         if verb == "focus" || (["press", "click", "type", "point"].contains(verb) && rest.hasPrefix("#")) {
@@ -266,7 +275,7 @@ public enum CommandParser {
             guard let m = rest.range(of: #"^-?\p{Nd}+(?:\.\p{Nd}+)?[\s,]+-?\p{Nd}+(?:\.\p{Nd}+)?"#, options: .regularExpression) else {
                 return verbWord.first?.isUppercase == true ? nil : bad("point needs X Y or #N")
             }
-            let parts = rest[m].split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
+            let parts = rest[m].split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
             guard let xy = nums(parts, 2) else { return bad("point needs X Y") }
             if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
             guard let label = label(String(rest[m.upperBound...])) else {
@@ -302,31 +311,30 @@ public enum CommandParser {
             }
         }
 
-        let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        func firstIsNum() -> Bool { tokens.first?.range(of: #"^-?\p{Nd}"#, options: .regularExpression) != nil }
-
+        let tokens = rest.split(maxSplits: 4, whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
         switch verb {
-        case "move", "double":
-            guard let xy = nums(tokens, 2) else { return firstIsNum() ? bad("\(verb) needs X Y") : nil }
+        case "move", "double", "click":
+            guard let xy = nums(verb == "click" ? Array(tokens.prefix(2)) : tokens, 2) else {
+                if verb == "double", rest.hasPrefix("#") { return bad("double needs X Y coordinates") }
+                return tokens.first?.range(of: #"^-?\p{Nd}"#, options: .regularExpression) != nil ? bad("\(verb) needs X Y") : nil
+            }
             if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
-            return ok(verb == "move" ? .move(x: xy[0], y: xy[1]) : .double(x: xy[0], y: xy[1]))
-        case "click":
-            guard let xy = nums(tokens, 2) else { return firstIsNum() ? bad("click needs X Y") : nil }
-            if !inBounds(xy[0], xy[1]) { return bad("point \(xy[0]),\(xy[1]) outside screenshot") }
-            var button: MouseButton = (verbRaw == "rightclick" || verbRaw == "right_click") ? .right : .left
-            var count = 1
+            if verb == "move" { return ok(.move(x: xy[0], y: xy[1])) }
+            if verb == "double" { return ok(.double(x: xy[0], y: xy[1])) }
+            var button: MouseButton? = (verbRaw == "rightclick" || verbRaw == "right_click") ? .right : nil
+            var count: Int?
             for t in tokens.dropFirst(2) {
                 let tl = t.lowercased()
-                if let b = MouseButton(rawValue: tl) {
+                if button == nil, let b = MouseButton(rawValue: tl) {
                     button = b
-                } else if tl.utf8.count == 2, tl.first == "x", let n = Int(tl.dropFirst()) {
+                } else if count == nil, tl.utf8.count == 2, tl.first == "x", let n = Int(tl.dropFirst()) {
+                    guard (1...3).contains(n) else { return bad("click count must be 1-3") }
                     count = n
                 } else {
                     return bad("unknown click option '\(t)'")
                 }
             }
-            if !(1...3).contains(count) { return bad("click count must be 1-3") }
-            return ok(.click(x: xy[0], y: xy[1], button: button, count: count))
+            return ok(.click(x: xy[0], y: xy[1], button: button ?? .left, count: count ?? 1))
         case "drag":
             guard let v = nums(tokens, 4) else { return bad("drag needs X1 Y1 X2 Y2") }
             if !(inBounds(v[0], v[1]) && inBounds(v[2], v[3])) { return bad("drag point outside screenshot") }
@@ -349,12 +357,13 @@ public enum CommandParser {
             guard let keys = Keys.parseCombo(rest) else { return bad("unknown key in '\(rest)'") }
             return ok(.press(keys: keys))
         case "hold", "release":
-            guard let first = tokens.first else { return bad("\(verb) needs KEY") }
+            guard let first = tokens.first, tokens.count <= (first.lowercased() == "mouse" ? 2 : 1) else {
+                return bad("\(verb) needs KEY")
+            }
             if first.lowercased() == "mouse" {
-                if verb == "release" { return ok(.releaseMouse) }
                 let b = tokens.count > 1 ? tokens[1].lowercased() : "left"
                 guard let button = MouseButton(rawValue: b) else { return bad("unknown mouse button '\(tokens[1])'") }
-                return ok(.holdMouse(button: button))
+                return ok(verb == "release" ? .releaseMouse : .holdMouse(button: button))
             }
             if verb == "release", first.lowercased() == "all" { return ok(.release(key: "all")) }
             guard let key = Keys.normalize(first) else { return bad("unknown key '\(first)'") }

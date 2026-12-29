@@ -46,28 +46,18 @@ from .open_links import link_error
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
 INK_VERBS = draw.DRAW_VERBS
-VERBS = {
-    "move",
-    "click",
-    "double",
-    "drag",
-    "scroll",
-    "type",
-    "press",
-    "hold",
-    "release",
-    "wait",
-    "inspect",
-    "say",
-    "done",
-    "task",
-    "note",
-    "point",
-    "focus",
-    "open",
-    "ink",
-    "copy",
-} | INK_VERBS
+# Parsing and grid conversion must agree on the order of every coordinate.
+_COORDS = {
+    "move": ("x", "y"),
+    "double": ("x", "y"),
+    "click": ("x", "y"),
+    "drag": ("x1", "y1", "x2", "y2"),
+    "scroll": ("x", "y", "dx", "dy"),
+    "inspect": ("x", "y", "w", "h"),
+    "copy": ("x", "y", "w", "h"),
+}
+STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+VERBS = set(_COORDS) | STRING_VERBS | INK_VERBS | {"press", "hold", "release", "wait", "task", "focus", "ink"}
 VERB_ALIASES = {
     "doubleclick": "double",
     "double_click": "double",
@@ -88,7 +78,7 @@ VERB_ALIASES = {
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
 MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
-POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
+POINTER = set(_COORDS) - {"copy"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
 # mouse` ... `release mouse` path), and at most this many `move` points while
@@ -103,12 +93,11 @@ SHOW_VERBS = {"point_at", "el_point"} | draw.ALL_DRAW_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"} | draw.ELEMENT_DRAW_VERBS
 # Lines with screenshot coordinates (grid conversion, stale checks).
-COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
+COORD_VERBS = set(_COORDS) | {"point_at", "circle", "arrow", "highlight"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
@@ -187,7 +176,7 @@ def describe_command(cmd: "Command") -> str:
     return f"{cmd.raw} ({what})" if what else cmd.raw
 
 
-@dataclass
+@dataclass(slots=True)
 class Command:
     verb: str
     args: dict[str, Any]
@@ -216,7 +205,7 @@ class Command:
         return self.source or self.raw
 
 
-@dataclass
+@dataclass(slots=True)
 class Rejected:
     raw: str
     reason: str
@@ -226,26 +215,33 @@ class Rejected:
 Parsed = Union[Command, Rejected]
 
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
+_CLICK = re.compile(r"^(double|right)(?:[ \t]+|-)click\b", re.I | re.ASCII)
+_VERB = re.compile(r"([A-Za-z_]+)\b(.*)$")
 
 
-def _clean(line: str) -> str:
+def command_line(line: str) -> tuple[str, str, str] | None:
+    """Read one verb and its arguments before resolving Live targets or parsing actions."""
     s = line.strip()
     if s and not s[0].isalpha():
         s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
-    # click(10, 20) / click 10,20 -> click 10 20
-    return re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s) if "(" in s else s
+    if s and s[0] in "dDrR" and ("c" in s or "C" in s) and (m := _CLICK.match(s)):
+        s = m[1] + "click" + s[m.end() :]
+    if "(" in s:
+        s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
+    word, _, rest = s.partition(" ")
+    if word.isascii() and word.isalpha() and "\n" not in rest:
+        return s, word, rest.strip()
+    if m := _VERB.match(s):
+        return s, m[1], m[2].strip()
+    return None
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:
-    if len(tokens) < n:
+    if len(tokens) != n:
         return None
-    out = []
-    for t in tokens[:n]:
-        if (value := number(t)) is None:
-            return None
-        out.append(value)
-    return out
+    values = [number(t) for t in tokens]
+    return values if None not in values else None
 
 
 def _label(tail: str) -> str | None:
@@ -321,9 +317,6 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
-_VERB = re.compile(r"([A-Za-z_]+)\b(.*)$")
-
-
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -333,11 +326,9 @@ def parse_line(
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
     """
-    raw = _clean(line)
-    m = _VERB.match(raw)
-    if not m:
+    if not (m := command_line(line)):
         return None
-    verb_word, rest = m[1], m[2].strip()
+    raw, verb_word, rest = m
     verb_raw = verb_word.lower()
     verb = VERB_ALIASES.get(verb_raw, verb_raw)
     if verb not in VERBS:
@@ -403,67 +394,52 @@ def parse_line(
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
 
-    tokens = rest.replace(",", " ").split()
-
-    if verb in {"move", "double", "click"}:
-        xy = _nums(tokens, 2)
-        if xy is None:
-            return bad(f"{verb} needs X Y") if tokens and re.match(NUMBER, tokens[0]) else None
-        if not in_bounds(*xy):
-            return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        if verb != "click":
-            return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
-        button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
-        count = 1
-        for t in tokens[2:]:
-            tl = t.lower()
-            if tl in {"left", "right", "middle"}:
-                button = tl
-            elif re.fullmatch(r"x[1-3]", tl):
-                count = int(tl[1:])
-            else:
-                return bad(f"unknown click option {t!r}")
-        return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
-
-    if verb == "drag":
-        v = _nums(tokens, 4)
-        if v is None:
-            return bad("drag needs X1 Y1 X2 Y2")
-        if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
-            return bad("drag point outside screenshot")
-        return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
-
-    if verb == "scroll":
-        v = _nums(tokens, 4)
-        if v is None:
-            return bad("scroll needs X Y DX DY")
-        if not in_bounds(v[0], v[1]):
-            return bad("scroll point outside screenshot")
-        return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
-
-    if verb in ("inspect", "copy"):
-        v = _nums(tokens, 4)
-        if v is None:
-            return bad(f"{verb} needs X Y W H")
-        if verb == "copy":
-            if min(v[2], v[3]) < MIN_COPY_PX:
-                return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
-            if not in_bounds(v[0], v[1]):
-                return bad("copy region starts outside screenshot")
-        elif min(v[2], v[3]) <= 0:
-            return bad("inspect needs positive W H")
-        return Command(verb, {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
-
     if verb == "press":
         if not rest:
             return bad("press needs KEY[+KEY]")
         combo = parse_combo(rest)
-        if combo is None:
-            return bad(f"unknown key in {rest!r}")
-        return Command("press", {"keys": combo}, raw, index)
+        return Command(verb, {"keys": combo}, raw, index) if combo else bad(f"unknown key in {rest!r}")
+
+    tokens = rest.replace(",", " ").split(None, 4)
+    if fields := _COORDS.get(verb):
+        v = _nums(tokens[:2] if verb == "click" and len(tokens) > 2 else tokens, len(fields))
+        if v is None:
+            if verb == "double" and rest.startswith("#"):
+                return bad("double needs X Y coordinates")
+            if len(fields) == 2 and not (tokens and re.match(NUMBER, tokens[0])):
+                return None
+            return bad(f"{verb} needs {' '.join(fields).upper()}")
+        x, y = v[0], v[1]
+        if len(fields) == 2 and not in_bounds(x, y):
+            return bad(f"point {x},{y} outside screenshot")
+        if verb == "drag" and not (in_bounds(x, y) and in_bounds(v[2], v[3])):
+            return bad("drag point outside screenshot")
+        if verb == "scroll" and not in_bounds(x, y):
+            return bad("scroll point outside screenshot")
+        if verb == "copy":
+            if min(v[2], v[3]) < MIN_COPY_PX:
+                return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
+            if not in_bounds(x, y):
+                return bad("copy region starts outside screenshot")
+        if verb == "inspect" and min(v[2], v[3]) <= 0:
+            return bad("inspect needs positive W H")
+        args = {"x": x, "y": y} if len(v) == 2 else dict(zip(fields, v))
+        if verb == "click":
+            button = "right" if verb_raw in {"rightclick", "right_click"} else None
+            count = None
+            for t in tokens[2:]:
+                option = t.lower()
+                if button is None and option in {"left", "right", "middle"}:
+                    button = option
+                elif count is None and option in {"x1", "x2", "x3"}:
+                    count = int(option[1])
+                else:
+                    return bad("invalid or repeated click option")
+            args["button"], args["count"] = button or "left", count or 1
+        return Command(verb, args, raw, index)
 
     if verb in {"hold", "release"}:
-        if not tokens:
+        if not tokens or len(tokens) > (2 if tokens[0].lower() == "mouse" else 1):
             return bad(f"{verb} needs KEY")
         if tokens[0].lower() == "mouse":
             # hold mouse [left|right|middle] / release mouse: press or release a
@@ -480,12 +456,11 @@ def parse_line(
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":
-        v = _nums(tokens, 1)
-        if v is None:
+        if len(tokens) != 1 or (ms := number(tokens[0])) is None:
             return bad("wait needs MS")
-        if not 0 <= v[0] <= MAX_WAIT_MS:
+        if not 0 <= ms <= MAX_WAIT_MS:
             return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
-        return Command("wait", {"ms": v[0]}, raw, index)
+        return Command(verb, {"ms": ms}, raw, index)
 
     if verb == "task":
         sub, _, tail = rest.partition(" ")
@@ -539,17 +514,11 @@ def format_command(cmd: Command) -> str:
     if cmd.verb in draw.ALL_DRAW_VERBS:
         return draw.format_line(cmd)
     a = cmd.args
-    if cmd.verb in {"move", "double"}:
-        return f"{cmd.verb} {a['x']} {a['y']}"
-    if cmd.verb == "click":
-        tail = f" {a['button']}" + (f" x{a['count']}" if a["count"] > 1 else "")
-        return f"click {a['x']} {a['y']}{tail}"
-    if cmd.verb == "drag":
-        return f"drag {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
-    if cmd.verb == "scroll":
-        return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
-    if cmd.verb in ("inspect", "copy"):
-        return f"{cmd.verb} {a['x']} {a['y']} {a['w']} {a['h']}"
+    if fields := _COORDS.get(cmd.verb):
+        line = cmd.verb + " " + " ".join(str(a[key]) for key in fields)
+        if cmd.verb == "click":
+            line += f" {a['button']}" + (f" x{a['count']}" if a["count"] > 1 else "")
+        return line
     if cmd.verb == "point_at":
         return f"point {a['x']} {a['y']}" + (f" {quote(a['label'])}" if a.get("label") else "")
     return cmd.raw

@@ -65,6 +65,7 @@ def test_a_closing_quote_cannot_be_an_escape_or_an_internal_apostrophe():
             line = f"{verb} {tail}"
             assert isinstance(parse_line(line, elements={7: {}}), Rejected), line
     assert cmd(r'type "a\\b\"c\\"').args["text"] == 'a\\b"c\\'
+    assert cmd("type(\u0301字)").args["text"] == "\u0301字"
     assert cmd('type #7 "a\\n\u0301b"', elements={7: {}}).args["text"] == "a\n\u0301b"
 
 
@@ -123,6 +124,43 @@ def test_lenient_forms():
     assert cmd("press cmd + l").args["keys"] == ["cmd", "l"]
     assert cmd("hotkey cmd+t").verb == "press"
     assert cmd("doubleclick 3 4").verb == "double"
+
+
+def test_every_argument_must_belong_to_one_command():
+    for line in [
+        "move 2 3",
+        "double 4 5",
+        "drag 1 2 3 4",
+        "scroll 4 5 0 42",
+        "copy 1 2 8 8",
+        "inspect 3 4 1 1",
+        "wait 150",
+        "hold shift",
+        "release all",
+        "hold mouse right",
+        "release mouse",
+    ]:
+        assert cmd(line)
+        for suffix in (" press return", ",5", "\tclick 1 2"):
+            assert isinstance(parse_line(line + suffix), Rejected), line + suffix
+    for line in ["click 2 3 x2 x1", "click 2 3 left right", "rightclick 2 3 left", "release mouse sideways"]:
+        assert isinstance(parse_line(line), Rejected), line
+    assert cmd("click 2 3 x2 middle").args == cmd("click 2 3 middle x2").args
+    assert cmd('type "move 2 3 press return"').args["text"] == "move 2 3 press return"
+
+
+def test_compound_mouse_verbs_require_coordinates():
+    assert parse_line("right clicK 1 2") is None
+    assert cmd("click 1\u00a02").args == cmd("click 1 2").args
+    assert cmd("scroll 1\u30002 0 -３").args == cmd("scroll 1 2 0 -3").args
+    assert cmd("point 3\u00a04").args == cmd("point 3 4").args
+    for prefix in ["double click", "Double-click", "DOUBLE   CLICK", "right click", "Right-click"]:
+        canonical = "double" if prefix.lower().startswith("double") else "rightclick"
+        parsed, expected = cmd(prefix + " 13, 27"), cmd(canonical + " 13 27")
+        assert (parsed.verb, parsed.args) == (expected.verb, expected.args)
+        assert isinstance(parse_line(prefix + " #1", elements={1: {}}), Rejected)
+        assert parse_line(prefix + " the menu") is None
+        assert isinstance(parse_line(prefix + " 13 27 press tab"), Rejected)
 
 
 def test_press_requires_the_entire_chord():

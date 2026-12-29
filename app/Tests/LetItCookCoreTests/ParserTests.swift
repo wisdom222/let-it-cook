@@ -8,6 +8,34 @@ import Testing
         return nil
     }
 
+    @Test func everyArgumentMustBelongToOneCommand() {
+        for line in ["move 2 3", "double 4 5", "drag 1 2 3 4", "scroll 4 5 0 42", "copy 1 2 8 8", "inspect 3 4 1 1",
+                     "wait 150", "hold shift", "release all", "hold mouse right", "release mouse"] {
+            #expect(cmd(line) != nil)
+            for suffix in [" press return", ",5", "\tclick 1 2"] {
+                #expect(rejected(line + suffix) != nil, "\(line)\(suffix)")
+            }
+        }
+        for line in ["click 2 3 x2 x1", "click 2 3 left right", "rightclick 2 3 left", "release mouse sideways"] {
+            #expect(rejected(line) != nil, "\(line)")
+        }
+        #expect(cmd("click 2 3 x2 middle") == .click(x: 2, y: 3, button: .middle, count: 2))
+    }
+
+    @Test func compoundMouseVerbsRequireCoordinates() {
+        #expect(cmd("right clicK 1 2") == nil)
+        #expect(cmd("click 1\u{a0}2") == .click(x: 1, y: 2, button: .left, count: 1))
+        #expect(cmd("scroll 1\u{3000}2 0 -３") == .scroll(x: 1, y: 2, dx: 0, dy: -3))
+        #expect(cmd("point 3\u{a0}4") == .pointAt(x: 3, y: 4, label: ""))
+        for prefix in ["double click", "Double-click", "DOUBLE   CLICK", "right click", "Right-click"] {
+            let canonical = prefix.lowercased().hasPrefix("double") ? "double" : "rightclick"
+            #expect(cmd(prefix + " 13, 27") == cmd(canonical + " 13 27"))
+            #expect(rejected(prefix + " #1") != nil)
+            #expect(CommandParser.parse(prefix + " the menu") == nil)
+            #expect(rejected(prefix + " 13 27 press tab") != nil)
+        }
+    }
+
     @Test func pressRequiresTheEntireChord() {
         for line in ["press a b", "press cmd t", "press cmd+e nd", "press cmd +", "press q, return"] {
             #expect(rejected(line) != nil, "\(line)")
@@ -47,6 +75,7 @@ import Testing
     }
 
     @Test func syntaxAndLimitsFollowUnicodeScalars() {
+        #expect(cmd("type(\u{301}字)") == .type(text: "\u{301}字"))
         #expect(cmd("type “O’Reilly”") == .type(text: "O’Reilly"))
         #expect(cmd("type ‘I’m here’") == .type(text: "I’m here"))
         #expect(cmd("type #7 \"他说“好”\"") == .typeElement(n: 7, text: "他说“好”"))

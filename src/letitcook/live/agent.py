@@ -31,7 +31,7 @@ from ..audio.utterance import clean_transcript, is_stop
 from ..audio.vad import rms
 from ..capture.gate import change_box, encode_jpeg
 from ..capture.ring import META_GRACE_S
-from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, parse_line
+from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, command_line, parse_line
 from ..decide.base import Question
 from ..decide.structured import screen_answer
 from ..instant import needs_restatement
@@ -107,7 +107,6 @@ TOOLS = [
 ]
 
 _TOOL_NAMES = frozenset(t.name for t in TOOLS)
-_VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
 # Guide's `point` (it shows a place, never acts), whose target is only the
@@ -720,18 +719,21 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str, *, drawing=False, points=None) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m_verb = _VERB.match(line)
-        verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
-        resolved = line
+        match = command_line(line)
+        if not match:
+            return None, f"not a command: {line!r}"
+        resolved, word, rest = match
+        word = word.lower()
+        verb = VERB_ALIASES.get(word, word)
         if drawing and verb not in draw.DRAW_VERBS:
             return None, f"{line!r}: not a draw line"
         if (drawing or verb in REF_VERBS) and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             scope = None
-            target_at = len(line) - len(line[m_verb.end() :].lstrip())
+            target_at = len(resolved) - len(rest)
             for m in REF.finditer(resolved):
-                if (verb == "point" and m.start() != target_at) or '"' in line[pos : m.start()]:
+                if (verb == "point" and m.start() != target_at) or '"' in resolved[pos : m.start()]:
                     break  # a quoted caption can mention @t1 literally
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)

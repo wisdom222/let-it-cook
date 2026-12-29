@@ -177,15 +177,32 @@ def test_lines_after_a_lost_chunk_never_run():
 
 
 @pytest.mark.parametrize("chunk", [1, 512])
-def test_invalid_field_cannot_submit_existing_text_or_claim_success(chunk):
-    plan = 'click 10 20\ntype #7 "private draft"\npress return\ndone "sent"\n'
+@pytest.mark.parametrize(
+    "line,reason",
+    [
+        ('type #7 "private draft"', "no element table"),
+        ('double click 1 2 type "private draft"', "double needs"),
+        ('scroll 1 2 0 40 type "private draft"', "scroll needs"),
+    ],
+)
+def test_invalid_line_cannot_submit_existing_text_or_claim_success(chunk, line, reason):
+    plan = f'click 10 20\n{line}\npress return\ndone "sent"\n'
     brain, provider, backend, _ = _live([plan, 'done "checked"'], max_turns=2)
     provider.chunk = chunk
     result = asyncio.run(brain.run("compose"))
     assert result.turns == 2 and result.summary == "checked"
     assert _clicks(backend) == 1 and not any(e.kind == "key_down" for e in backend.posted)
     feedback = provider.calls[1]["messages"][1].content
-    assert "no element table" in feedback and "private draft" not in feedback
+    assert reason in feedback and "private draft" not in feedback
+
+
+def test_invalid_release_clears_held_keys_before_the_next_plan():
+    plan = 'hold shift\nrelease shift press return\ntype "never"\ndone "sent"\n'
+    brain, provider, backend, _ = _live([plan, 'done "checked"'], max_turns=2)
+    result = asyncio.run(brain.run("Review the document"))
+    assert result.turns == 2 and result.summary == "checked"
+    assert [event.kind for event in backend.posted] == ["key_down", "key_up"]
+    assert not brain.gate.held and len(provider.calls) == 2
 
 
 def test_rejection_closes_stream_and_does_not_wait_for_another_token():

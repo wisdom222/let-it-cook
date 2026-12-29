@@ -1474,6 +1474,26 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
     assert by_ref["ok"] and near["ok"]
 
 
+def test_live_mouse_aliases_still_need_the_visible_target():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            agent = s.live
+            for verb in ["right click", "Double-click"]:
+                raw = await agent.tool_act([verb + " 100 100"])
+                assert not raw["ok"] and "raw coordinates" in raw["error"]
+            found = await agent.tool_find("Search button")
+            for verb in ["right click", "Double-click", "1. Right-click", "double click"]:
+                by_ref = await agent.tool_act([f"{verb} @{found['ref']}"])
+                assert by_ref["ok"], by_ref
+            assert not (await agent.tool_draw(['right click @"Search button"']))["ok"]
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
 def test_draw_tool_draws_at_found_targets_and_never_acts():
     async def run():
         s, _ = local_session()
