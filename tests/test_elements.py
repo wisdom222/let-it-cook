@@ -910,3 +910,6 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+    for invalid in (False, "1", -1, 10**400, float("inf"), float("nan")):
+        assert client_to_session(invalid, f) is None
+        assert client_to_session(4.5, Frame(b"", 1, 1, 10.0, meta={"client_ts": invalid})) is None

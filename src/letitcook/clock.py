@@ -19,6 +19,7 @@ shows how long the model took to write the command itself.
 from __future__ import annotations
 
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -33,6 +34,11 @@ COLUMNS = dict(
     total="total",
 )
 CLOCKS = tuple(v for k, v in COLUMNS.items() if k not in ("line", "total"))
+
+
+def client_seconds(value) -> float | None:
+    """Mac uptime relative to session start. Check bounds before converting large JSON integers."""
+    return float(value) if type(value) in (int, float) and 0 <= value <= sys.float_info.max else None
 
 
 class SessionClock:

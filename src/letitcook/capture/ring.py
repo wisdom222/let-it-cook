@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from itertools import islice
 
+from ..clock import client_seconds
 from ..types import Frame
 
 
@@ -62,9 +63,10 @@ class FrameRing:
     def __init__(self, size: int = 8):
         self._frames: deque[Frame] = deque(maxlen=size)
         self._lock = threading.Lock()
-        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._waiters: dict[asyncio.AbstractEventLoop, set[asyncio.Future]] = defaultdict(set)
         self._seq = 0
         self.generation = 0
+        self.split = False  # the Mac sends a separate event after the JPEG
         self.timed = False  # a Mac capture clock stays required even after ring eviction
         self.held = False
         self.last_changed_t: float | None = None
@@ -77,6 +79,8 @@ class FrameRing:
             self._seq = self._seq + 1 if seq is None else seq
             if not self.timed and _stamp(frame, "captured") is not None:
                 self.timed = True
+            if frame.meta.get("meta_received"):
+                self.split = True
             frame.seq = self._seq
             frame.generation = -1 if self.held else self.generation
             if self._frames and self._frames[-1].generation != frame.generation:
@@ -85,8 +89,9 @@ class FrameRing:
             if frame.changed:
                 self.last_changed_t = frame.t
                 self.changes += 1
-            waiters = self._take_waiters()
-        self._wake(waiters)
+            if not self._waiters:
+                return frame
+        self.notify()
         return frame
 
     def set_held(self, held: bool) -> None:
@@ -96,12 +101,14 @@ class FrameRing:
             self.held = held
             if held:
                 self.generation += 1
-            waiters = self._take_waiters()
-        self._wake(waiters)
+        self.notify()
 
     def current(self, frame: Frame) -> bool:
         """Safe inside wait_for predicates, which already hold the ring lock."""
         return not self.held and frame.generation == self.generation
+
+    def described(self, frame: Frame) -> bool:
+        return not self.split or frame.meta.get("meta_received") is True
 
     def visible(self) -> Frame | None:
         frame = self.newest()
@@ -114,23 +121,22 @@ class FrameRing:
         """Wake readers after a kept frame changed in place (its metadata arrived
         after the pixels): a predicate may match it now without a new push."""
         with self._lock:
-            waiters = self._take_waiters()
-        self._wake(waiters)
-
-    def _take_waiters(self) -> set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]:
-        # Under the lock. Coalesce a burst until each reader has rescanned the ring.
-        waiters, self._waiters = self._waiters, set()
-        return waiters
-
-    @staticmethod
-    def _wake(waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]) -> None:
-        # Capture can run on a worker thread. Wake each reader on its own loop.
-        for loop, ready in waiters:
-            try:
-                loop.call_soon_threadsafe(ready.set)
-            except RuntimeError:
-                if not loop.is_closed():
-                    raise
+            if not self._waiters:
+                return
+            groups, self._waiters = self._waiters, defaultdict(set)
+        try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None  # CLI capture thread
+        for loop, readers in groups.items():
+            if loop is here:
+                _resume(readers)
+            else:
+                try:
+                    loop.call_soon_threadsafe(_resume, readers)
+                except RuntimeError:
+                    if not loop.is_closed():
+                        raise
 
     def latest(self, n: int = 1) -> list[Frame]:
         with self._lock:
@@ -242,16 +248,17 @@ class FrameRing:
         A second, fully described frame can still win while the first is pending."""
         loop = asyncio.get_running_loop()
         deadline = math.inf if timeout is None else loop.time() + timeout
-        pending: dict[tuple[int, int], float] = {}
+        pending = {} if metadata else None
         while True:
             with self._lock:
                 now = loop.time()
                 wake = deadline if poll is None else min(deadline, now + poll)
-                previous, pending = pending, {}  # forget evicted or completed frames
+                if pending is not None:
+                    previous, pending = pending, {}  # forget evicted or completed frames
                 for f in reversed(self._frames) if newest else self._frames:
                     if not predicate(f):
                         continue
-                    if metadata and "captured" not in f.meta and not f.meta.get("meta_received"):
+                    if pending is not None and "captured" not in f.meta and not f.meta.get("meta_received"):
                         key = (f.generation, f.seq)
                         until = previous.get(key, now + META_GRACE_S)
                         if until > now:
@@ -261,18 +268,25 @@ class FrameRing:
                     return f
                 if now >= deadline:
                     return None
-                ready = asyncio.Event()
-                self._waiters.add((loop, ready))
+                ready = loop.create_future()
+                self._waiters[loop].add(ready)
             try:
-                async with asyncio.timeout_at(None if wake == math.inf else wake):
-                    await ready.wait()
+                if wake == math.inf:
+                    await ready
+                    continue
+                async with asyncio.timeout_at(wake):
+                    await ready
             except TimeoutError:
                 # A push may have won the lock just before the timeout callback.
                 # Scan once more against the same deadline.
                 continue
             finally:
-                with self._lock:
-                    self._waiters.discard((loop, ready))
+                if ready.cancelled():
+                    with self._lock:
+                        if group := self._waiters.get(loop):
+                            group.discard(ready)
+                            if not group:
+                                del self._waiters[loop]
 
     async def wait_first(self, timeout: float = 5.0) -> Frame | None:
         return await self.wait_for(lambda f: True, timeout)
@@ -280,28 +294,20 @@ class FrameRing:
     async def wait_metadata(self) -> bool:
         """A Mac sends the JPEG before its crop and time. Only the newest frame can satisfy this wait."""
         f = self.newest()
-        if not f or f.meta.get("meta_received") or "captured" in f.meta:
+        if not f or f.meta.get("meta_received") or (not self.split and "captured" in f.meta):
             return True
-        return (
-            await self.wait_for(lambda f: f.seq == self.seq and f.meta.get("meta_received"), META_GRACE_S, newest=True)
-            is not None
+        hit = await self.wait_for(
+            lambda g: not self.current(f) or (g.seq == self.seq and g.meta.get("meta_received")),
+            META_GRACE_S,
+            newest=True,
         )
+        return hit is not None and self.current(f)
 
     async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None:
-        """First frame marked changed that shows the screen after an action.
-
-        `t` is session time (for a client, when its acknowledgement arrived).
-        With `client_t`, when the client posted the input on its own clock, a
-        frame whose meta carries `captured` (when its pixels were captured, same
-        clock) is judged by that instead: such a frame can reach the brain
-        before the acknowledgement does, and one captured before the input
-        never counts, however late it arrives.
-
-        Clients send a frame's JPEG before its `media.frame.meta`. With
-        `client_t`, a frame whose meta has not arrived yet is not judged by its
-        arrival time at once: it waits up to META_GRACE_S for `captured`, so a
-        late frame captured before the input is not taken in that gap. A client
-        that sends no metadata at all only costs that wait."""
+        """Compare capture with input on the Mac clock, even if pixels beat the ack.
+        For older clients compare arrival with ack time t. Give each JPEG a short
+        grace period for its own metadata before using that fallback.
+        """
         return await self.wait_for(
             lambda f: f.changed and shows_after(f, t, client_t, require_capture=self.timed and client_t is not None),
             timeout,
@@ -309,9 +315,14 @@ class FrameRing:
         )
 
 
+def _resume(readers):
+    for ready in readers:
+        if not ready.done():
+            ready.set_result(None)
+
+
 def _stamp(frame: Frame, key: str) -> float | None:
-    value = frame.meta.get(key)
-    return value if (type(value) is float and math.isfinite(value)) or type(value) is int else None
+    return client_seconds(frame.meta.get(key))
 
 
 def shows_after(f: Frame, t: float, client_t: float | None, *, require_capture=False) -> bool:

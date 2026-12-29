@@ -51,6 +51,39 @@ def test_capture_thread_wakes_readers_and_each_rechecks_its_predicate():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("worker", [False, True])
+def test_one_wakeup_per_foreign_loop_even_when_readers_cancel(monkeypatch, worker):
+    async def run():
+        ring = FrameRing()
+        loop = asyncio.get_running_loop()
+        schedule = loop.call_soon_threadsafe
+        calls = []
+
+        def record(*args, **kwargs):
+            calls.append(1)
+            return schedule(*args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", record)
+        readers = [asyncio.create_task(ring.wait_first(60)) for _ in range(12)]
+        await asyncio.sleep(0)
+        readers[0].cancel()
+        frame = Frame(b"", 1, 1, 1)
+        if worker:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(ring.push, frame).result(2)
+        else:
+            ring.push(frame)
+        readers[1].cancel()  # the notification has already left the ring
+        ring.notify()
+        async with asyncio.timeout(2):
+            results = await asyncio.gather(*readers, return_exceptions=True)
+        assert all(isinstance(r, asyncio.CancelledError) for r in results[:2])
+        assert all(r is frame for r in results[2:]) and not ring._waiters
+        assert len(calls) == int(worker)
+
+    asyncio.run(run())
+
+
 def test_cancel_and_timeout_detach_waiters(monkeypatch):
     async def run():
         ring = FrameRing()

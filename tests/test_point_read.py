@@ -49,7 +49,7 @@ async def fixture(tmp_path, monkeypatch, *, mode="guide", button=ICON):
         s.owner = True
         s.capabilities.update(("point.window", "point.read"))
         s.memory = "private preference"
-        s._has_frame_meta = True
+        s.ring.split = True
         c.frame(PRIVATE, *([button] if button else []))
         s.ring.newest().meta.update(META)
         c.proof = lambda q: PROOF

@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from letitcook.capture import encode_jpeg
+from letitcook.capture.ring import InputMark, META_GRACE_S
 from letitcook.config import Config
 from letitcook.privacy import FrameGuard
 from letitcook.server.session import HEADER, Session
@@ -24,6 +25,97 @@ def session():
 
 def packet(seq, jpeg):
     return HEADER.pack(1, seq / 4, seq) + jpeg
+
+
+@pytest.mark.parametrize("controls", [True, False])
+def test_a_continuous_jpeg_only_stream_has_one_grace_period_per_action(session, controls):
+    async def run():
+        jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
+        session.media(packet(1, jpeg))
+        session.cfg.app_response_timeout_s = 4 * META_GRACE_S
+        mark = InputMark(*session.ring.mark(), session.clock.now(), 0.3)
+        reads = []
+
+        async def controls_arrive(frame):
+            reads.append(frame)
+            if len(reads) == 1:  # a newer JPEG while checking the controls
+                session.media(packet(frame.seq + 1, jpeg))
+
+        session.elements.wait_for = controls_arrive
+        task = asyncio.create_task(session.next_view(mark, controls=controls))
+        try:
+            while not task.done():
+                session.media(packet(session.ring.seq + 1, jpeg))
+                await asyncio.wait({task}, timeout=META_GRACE_S / 8)
+            view = await task
+            assert view is session.ring.newest() and not view.changed
+            assert view.seq > 2 and not session.ring._waiters
+            assert len(reads) == (2 if controls else 0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["evicted", "missing time", "no ack time", "late before", "late after"])
+def test_a_mac_that_sends_metadata_cannot_fall_back_to_jpeg_arrival(session, case):
+    async def run():
+        async def meta(seq, **values):
+            data = dict(seq=seq, **values)
+            await session.receive(json.dumps(dict(type="media.frame.meta", data=data)))
+
+        jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
+        session.cfg.app_response_timeout_s = 2 * META_GRACE_S
+        session.media(packet(1, jpeg))
+        if case in ("missing time", "no ack time"):
+            await meta(1, captured=0.1)
+        mark = InputMark(*session.ring.mark(), session.clock.now(), None if case == "no ack time" else 0.3)
+        for seq in range(2, 11):
+            session.media(packet(seq, jpeg))
+        task = asyncio.create_task(session.next_view(mark, controls=False))
+        await asyncio.sleep(0)
+        if case == "no ack time":
+            assert task.done()  # no future frame can supply the missing acknowledgement time
+        if case == "evicted":
+            await meta(1, captured=0.1)  # our first split event arrived after its JPEG was evicted
+        elif case == "missing time":
+            await meta(10)
+        else:
+            await meta(10, captured=0.2 if case == "late before" else 0.4)
+        assert await task is (session.ring.newest() if case == "late after" else None)
+        assert not session.ring._waiters
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("end", ["hold", "stop", "cancel"])
+def test_a_view_wait_does_not_cross_a_stop_or_restarted_sequence(session, end):
+    async def run():
+        jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
+        session.media(packet(1, jpeg))
+        mark = InputMark(*session.ring.mark(), session.clock.now(), 0.3)
+        session.media(packet(2, jpeg))
+        task = asyncio.create_task(session.next_view(mark, controls=False))
+        await asyncio.sleep(0)
+        assert session.ring._waiters
+        if end == "hold":
+            session.ring.set_held(True)
+            session.ring.set_held(False)
+            session.media(packet(2, jpeg))
+        elif end == "stop":
+            session.fresh_after = session.clock.now()
+        else:
+            task.cancel()
+        await session.receive(json.dumps(dict(type="media.frame.meta", data=dict(seq=2, captured=0.4))))
+        if end == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task is None
+        assert not session.ring._waiters
+
+    asyncio.run(run())
 
 
 def test_heartbeat_reuses_only_the_pixels(session):
@@ -70,9 +162,23 @@ def test_heartbeat_compares_the_whole_packet_without_copying_the_image(session):
 
 @pytest.mark.parametrize("bad", [True, -2, 2.0, 2**32, "2", None])
 def test_private_frame_revision_must_be_a_counter(session, bad):
-    data = dict(seq=1, window_revision=bad)
-    with pytest.raises(ValueError, match="invalid frame metadata"):
-        asyncio.run(session.receive(json.dumps(dict(type="media.frame.meta", data=data))))
+    for key in ("seq", "window_revision", "display"):
+        data = {"seq": 1, key: bad}
+        with pytest.raises(ValueError, match="invalid frame metadata"):
+            asyncio.run(session.receive(json.dumps(dict(type="media.frame.meta", data=data))))
+
+
+@pytest.mark.parametrize("bad", [True, -0.1, 10**400, "0.1", 0.3, float("nan"), float("inf")])
+def test_invalid_capture_never_proves_a_response_by_arrival(session, bad):
+    async def run():
+        session.cfg.app_response_timeout_s = 0.01
+        mark = InputMark(0, 0, 0, 0.1)
+        session.media(packet(1, encode_jpeg(Image.new("RGB", (32, 32)))))
+        await session.receive(json.dumps(dict(type="media.frame.meta", data=dict(seq=1, captured=bad))))
+        assert "captured" not in session.ring.newest().meta
+        assert await session.next_view(mark, controls=False) is None
+
+    asyncio.run(run())
 
 
 def test_planner_drops_heartbeats_and_frames_from_previous_views(session):

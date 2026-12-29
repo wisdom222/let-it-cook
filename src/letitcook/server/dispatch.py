@@ -2,7 +2,6 @@
 
 import base64
 import json
-import math
 import re
 from contextlib import suppress
 from io import BytesIO
@@ -12,7 +11,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, sends_keys
-from ..clock import ActionTiming
+from ..clock import ActionTiming, client_seconds
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command
 from ..commands import command_batch, describe_command, parse_line
 from ..elements import _clean_text
@@ -432,10 +431,7 @@ class WireSink(Executor):
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
             await s.emit("say", text=CLIPBOARD_NOTICE)
-        at = reply.get("at")
-        client_t = (
-            float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
-        )
+        client_t = client_seconds(reply.get("at"))
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, before_send=before)
         if button and s.mode != "dry-run" and observed.get("via") != "ax-press":
             result.error = "action_unverified"
@@ -488,10 +484,8 @@ def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
     upload time, a few ms, is the error). None without both."""
-    client_ts = frame.meta.get("client_ts") if frame is not None else None
-    if not isinstance(at, (int, float)) or not isinstance(client_ts, (int, float)):
-        return None
-    return at + (frame.t - client_ts)
+    if frame and client_seconds(at) is not None and (sent := client_seconds(frame.meta.get("client_ts"))) is not None:
+        return at + (frame.t - sent)
 
 
 class SessionBrain(Brain):

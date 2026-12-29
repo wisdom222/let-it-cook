@@ -198,7 +198,7 @@ def test_cancel_during_settle_releases_keys_and_all_frame_waiters():
     async def go():
         run = asyncio.create_task(brain.run("hold for selection"))
         async with asyncio.timeout(2):
-            while not brain.executor.held.keys or len(brain.ring._waiters) < 2:
+            while not brain.executor.held.keys or sum(map(len, brain.ring._waiters.values())) < 2:
                 await asyncio.sleep(0)
         run.cancel()
         await asyncio.gather(run, return_exceptions=True)

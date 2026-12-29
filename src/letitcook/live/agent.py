@@ -30,7 +30,6 @@ from .. import draw
 from ..audio.utterance import clean_transcript, is_stop
 from ..audio.vad import rms
 from ..capture.gate import change_box, encode_jpeg
-from ..capture.ring import META_GRACE_S
 from ..commands import ACT_LINE_LIMIT, POINTER, VERB_ALIASES, Rejected, command_batch, command_line, parse_line
 from ..decide.base import Question
 from ..decide.structured import screen_answer
@@ -396,12 +395,15 @@ class LiveAgent:
         ring = self.s.ring
         if frame.seq != ring.seq or not ring.current(frame) or frame.t <= self.share_after:
             return False
-        if self.share_after == -math.inf or "client_ts" not in frame.meta:
+        if "client_ts" not in frame.meta:
             return True
+        if self.share_after == -math.inf:
+            return ring.described(frame)
         # A Mac JPEG can arrive after resume even if its pixels predate it.
         # Wait for the accompanying metadata rather than guessing during that gap.
         ts = frame.meta["client_ts"]
-        return frame.meta.get("meta_received") is True and frame.meta.get("captured", ts) > max(
+        captured = frame.meta.get("captured", -math.inf if ring.timed else ts)
+        return frame.meta.get("meta_received") is True and captured > max(
             self.client_after, ts - (frame.t - self.share_after)
         )
 
@@ -414,6 +416,7 @@ class LiveAgent:
             f = await ring.wait_for(
                 lambda f, g=generation, seq=last_seq: (f.generation != g or f.seq > seq) and self._ready(f),
                 5,
+                newest=True,
             )
             if f is None:
                 f = ring.visible()
@@ -435,11 +438,9 @@ class LiveAgent:
             # The Mac sends crop coordinates just after the JPEG. A crop is
             # relative to the last accepted image in the same viewport.
             if "client_ts" in f.meta and not f.meta.get("meta_received"):
-                await ring.wait_for(
-                    lambda g, target=f: not ring.current(target) or (g is target and g.meta.get("meta_received")),
-                    META_GRACE_S,
-                )
-            if not self._ready(f):
+                await ring.wait_metadata()
+                f = ring.visible()
+            if not f or not self._ready(f):
                 continue
             generation, last_seq = f.generation, f.seq
             try:
@@ -633,7 +634,7 @@ class LiveAgent:
                 ev.name == "task" and ev.args.get("op") == "delegate"
             )
             if screen and self.share_after != -math.inf:
-                if not await self.s.ring.wait_for(self._ready, 1.5):
+                if not await self.s.ring.wait_for(self._ready, 1.5, newest=True):
                     await self._reply(ev, {"ok": False, "error": "waiting for a new screen"})
                     return
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}

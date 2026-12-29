@@ -37,7 +37,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..config import key_vendor, split_spec
 from ..capture.gate import jpeg_sample, scroll_changed
 from ..capture.ring import FrameRing
-from ..clock import SessionClock
+from ..clock import SessionClock, client_seconds
 from ..commands import MAX_TYPE_CHARS, PIXELS, command_batch, quote, visible_reply
 from ..decide import Question, get_decider
 from ..providers import get_provider
@@ -274,7 +274,6 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
-        self._has_frame_meta = False
         self.tasks = SessionTasks(next_id=_task_ids.__next__)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
@@ -842,33 +841,22 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or any(
+                if "seq" not in d or any(
                     k in d and (type(d[k]) is not int or not 0 <= d[k] <= 0xFFFFFFFF)
-                    for k in ("display", "window_revision")
+                    for k in ("seq", "display", "window_revision")
                 ):
                     raise ValueError("invalid frame metadata")
+                self.ring.split = True  # even a late event for evicted pixels identifies a split stream
+                if "captured" in d:
+                    self.ring.timed = True
                 if f := self.ring.get(d["seq"]):
                     fields = ("display", "scale", "changed_rect", "region", "windows", "window_revision")
                     f.meta.update({k: d[k] for k in fields if k in d})
-                    # When the pixels were captured (client clock). Only a
-                    # real time at or before the frame's own `ts` counts:
-                    # _settle trusts it to place the frame after an input.
-                    cap = d.get("captured")
-                    ts = f.meta.get("client_ts")
-                    if (
-                        isinstance(cap, (int, float))
-                        and not isinstance(cap, bool)
-                        and math.isfinite(cap)
-                        and isinstance(ts, (int, float))
-                        and cap <= ts
-                    ):
-                        f.meta["captured"] = float(cap)
-                        self.ring.timed = True
-                    # The JPEG comes first: until this arrives, _settle
-                    # cannot tell whether the frame says when it was captured.
-                    f.meta["meta_received"] = self._has_frame_meta = True
-                # Readers wake on a push; this frame may only match now that
-                # its capture time is known (_settle, ring.shows_after).
+                    # Pixels cannot be captured after the JPEG was sent.
+                    cap = client_seconds(d.get("captured"))
+                    if cap is not None and cap <= f.meta.get("client_ts", -1):
+                        f.meta["captured"] = cap
+                    f.meta["meta_received"] = True
                 self.ring.notify()
             case "speech.result":
                 key, text = d.get("request_id"), d.get("text")
@@ -1892,21 +1880,35 @@ class Session:
 
     async def next_view(self, mark, *, controls=True, previous=None):
         """One deadline for the newest post-input frame, its metadata and Mac controls."""
+        ring = self.ring
+        if ring.timed and mark.posted is None:
+            return None  # a new frame cannot recover a missing input timestamp
 
         def ready(f):
-            return f.seq == self.ring.seq and (
-                not self.ring.current(f)
-                or (mark.precedes(f) and (not self._has_frame_meta or f.meta.get("meta_received")))
+            return f.seq == ring.seq and (
+                not ring.current(f)
+                or mark.generation != ring.generation
+                or (ring.described(f) and mark.precedes(f, require_capture=ring.timed))
             )
 
         with suppress(TimeoutError):
             async with asyncio.timeout(self.cfg.app_response_timeout_s):
                 if previous is not None:
                     await self.elements.next_table(previous)
+                grace = True
                 while True:
-                    view = await self.ring.wait_for(ready, newest=True, metadata=True)
-                    if controls and self.frame_ready(view):
+                    view = await ring.wait_for(ready, newest=True)
+                    if mark.generation != ring.generation or not self.frame_ready(view):
+                        return None
+                    if grace and not ring.split and not ring.timed:
+                        # JPEG-only Macs get one grace interval even as newer pixels replace this view.
+                        grace = False
+                        await ring.wait_metadata()
+                        continue
+                    if controls:
                         await self.elements.wait_for(view)
+                    else:
+                        return view
                     if ready(view):  # the screen or its capture time may have changed during AX
                         return view if self.frame_ready(view) else None
 
@@ -1930,7 +1932,7 @@ class Session:
         return self.input_scope(), frame.layout if frame and self.frame_ready(frame) else None
 
     async def wait_layout(self):
-        if self._has_frame_meta and not await self.ring.wait_metadata():
+        if self.ring.split and not await self.ring.wait_metadata():
             raise instant.TargetChanged()
 
     def check_target(self, target):

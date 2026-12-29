@@ -880,8 +880,8 @@ def test_live_retries_a_declined_crop_against_the_last_accepted_screen():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("hold", [False, True])
-def test_live_waits_for_mac_crop_coordinates_and_drops_frames_across_a_hold(hold):
+@pytest.mark.parametrize("arrival", ["metadata", "hold", "newer", "late old", "split"])
+def test_live_waits_only_for_the_current_mac_crop(arrival):
     async def run():
         s = Session(Config())
         backend = FakeLiveBackend()
@@ -898,19 +898,47 @@ def test_live_waits_for_mac_crop_coordinates_and_drops_frames_across_a_hold(hold
         try:
             await asyncio.sleep(0)
             assert not sent and s.ring._waiters
-            if hold:
+            view = [-80, 0, 160, 80]
+            if arrival == "hold":
                 s.ring.set_held(True)
                 s.ring.set_held(False)
                 s.ring.push(Frame(frame.jpeg, 160, 80, 2))
             else:
-                frame.meta.update(region=[-80, 0, 160, 80], meta_received=True)
+                latest = frame
+                if arrival != "metadata":
+                    latest = s.ring.push(Frame(frame.jpeg, 160, 80, 2, meta={"client_ts": 2}))
+                if arrival in ("late old", "split"):
+                    await s.receive(json.dumps(dict(type="media.frame.meta", data=dict(seq=1, region=[0, 0, 160, 80]))))
+                    await asyncio.sleep(0.08 if arrival == "split" else 0)
+                    assert not sent
+                latest.meta.update(region=view, meta_received=True)
                 s.ring.notify()
-            async with asyncio.timeout(1):
-                with pytest.raises(StopAsyncIteration):
-                    await task
-            assert sent == ([(2, None)] if hold else [(1, [-80, 0, 160, 80])])
+            # Dispatch the ready screen without waiting out a superseded frame's grace period.
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert sent == [(s.ring.seq, None if arrival == "hold" else view)]
+            with pytest.raises(StopAsyncIteration):
+                await task
         finally:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_resume_does_not_substitute_send_time_for_a_missing_capture_clock():
+    async def run():
+        s = Session(Config())
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            s.ring.push(Frame(b"old", 1, 1, 1, meta={"client_ts": 10, "captured": 9}))
+            agent.client_after, agent.share_after = 10, 1
+            frame = s.ring.push(Frame(b"new", 1, 1, 2, meta={"client_ts": 11, "meta_received": True}))
+            assert not agent._ready(frame)
+            frame.meta["captured"] = 10.5
+            assert agent._ready(frame)
+        finally:
             await s.close()
 
     asyncio.run(run())
@@ -938,7 +966,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, resume, expected):
         source = iter(frames)
         wait = session.ring.wait_for
 
-        async def feed(predicate, timeout):
+        async def feed(predicate, timeout, **options):
             frame = next(source, None)
             if frame is None:
                 raise StopAsyncIteration
@@ -948,7 +976,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, resume, expected):
                 session.note_frames_held(None)
                 assert not predicate(session.ring.newest())
             session.ring.push(frame, seq=1 if frame.seq == resume else None)
-            return await wait(predicate, timeout)
+            return await wait(predicate, timeout, **options)
 
         session.ring.wait_for = feed
         backend = OpenAIRealtimeBackend(api_key="k")
