@@ -274,7 +274,7 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     ]
     path: list[str] = []
     for f in folders:
-        if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
+        if os.pathsep not in f and f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
             path.append(f)
     out["PATH"] = os.pathsep.join(path)
     return out

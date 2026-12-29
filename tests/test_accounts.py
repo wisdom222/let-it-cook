@@ -49,6 +49,17 @@ def test_signed_in_signed_out_and_missing(home):
     assert found == {"codex": accounts.SIGNED_IN, "claude": accounts.SIGNED_OUT}
 
 
+def test_duplicate_requests_and_incomplete_status(home):
+    fake(
+        home,
+        "codex",
+        "echo x >> calls; echo 'Logged in with ChatGPT'; /usr/bin/head -c 70000 /dev/zero; echo 'Not logged in'",
+    )
+    result = detect(home, only("codex", "codex"))
+    assert (home / "calls").read_text() == "x\n"
+    assert result == {"codex": accounts.UNKNOWN}
+
+
 def test_missing_cli(home):
     assert detect(home) == {c.id: accounts.MISSING for c in accounts.CLIS}
 

@@ -104,8 +104,31 @@ import Testing
                              directory: root, timeout: 5)
         #expect(r?.exitCode == 0)
         #expect(r?.output.contains("Logged in using ChatGPT") == true)
+        #expect(r?.complete == false)
         #expect(Date().timeIntervalSince(start) < 3)
         #expect(gone(pidFile))
+    }
+
+    @Test func eachRequestedCLIIsCheckedOnceAndTruncatedStatusCannotSignIn() throws {
+        try fake("codex", """
+            echo x >> calls
+            echo 'Logged in with ChatGPT'
+            /usr/bin/head -c 70000 /dev/zero
+            echo 'Not logged in'
+            """)
+        let found = AgentAccounts.detect([.codex, .codex], env: ["HOME": root], home: root, isTrusted: onlyFakes)
+        #expect(found == [.codex: .unknown])
+        #expect(try String(contentsOfFile: root + "/calls", encoding: .utf8) == "x\n")
+    }
+
+    @Test func outputCanFinishBeforeTheProcessAndViceVersa() throws {
+        try fake("agy", "echo abc; exec 1>&- 2>&-; /bin/sleep 0.05; exit 31")
+        let r = CLIProbe.run(bin + "/agy", [], environment: [:], directory: root, timeout: 2, limit: 3)
+        #expect(r?.output == "abc")
+        #expect(r?.exitCode == 31)
+        let fast = CLIProbe.run("/usr/bin/true", [], environment: [:], directory: root, timeout: 2,
+                                onStart: { _ in Thread.sleep(forTimeInterval: 0.05) })
+        #expect(fast?.exitCode == 0)
     }
 
     @Test func exitCodesAndOutputComeBack() throws {

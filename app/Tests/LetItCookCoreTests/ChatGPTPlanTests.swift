@@ -74,6 +74,17 @@ import Testing
         #expect(!ChatGPTPlan.trustedExecutable(dir.path))  // a folder is not an executable
     }
 
+    @Test func searchPathCannotSplitOneFolderIntoSeveralOrAliasTheWorkingFolder() throws {
+        let env = ChatGPTPlan.childEnvironment([:], codex: "/custom/bin:tools/codex", home: "/h",
+                                               isSafeFolder: { _ in true })
+        #expect(!env["PATH"]!.contains("/custom"))
+        let dir = FileManager.default.temporaryDirectory
+        let alias = dir.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: dir)
+        defer { try? FileManager.default.removeItem(at: alias) }
+        #expect(ChatGPTPlan.pathDirectories(alias.path, cwd: dir.path).isEmpty)
+    }
+
     @Test func loginStatusGetsATrimmedEnvironment() {
         let env = ["HOME": "/h", "USER": "u", "PATH": ".:/evil", "OPENAI_API_KEY": "sk-x", "LET_IT_COOK_APP_KEYS": "OPENAI_API_KEY",
                    "LC_ALL": "C", "HTTPS_PROXY": "http://p"]
@@ -90,6 +101,8 @@ import Testing
         #expect(ChatGPTPlan.classify(exitCode: 0, output: "Logged in using an API key - sk-***1") == .apiKey)
         #expect(ChatGPTPlan.classify(exitCode: 1, output: "Not logged in") == .signedOut)
         #expect(ChatGPTPlan.classify(exitCode: 0, output: "") == .unknown)
+        #expect(ChatGPTPlan.classify(exitCode: 0, output: "If logged in with ChatGPT, run again") == .unknown)
+        #expect(ChatGPTPlan.classify(exitCode: 0, output: "warning\r\n Logged in with ChatGPT \r\n") == .chatgpt)
         #expect(ChatGPTPlan.SignIn.chatgpt.usable && !ChatGPTPlan.SignIn.apiKey.usable && !ChatGPTPlan.SignIn.missing.usable)
         for s in [ChatGPTPlan.SignIn.unchecked, .missing, .chatgpt, .apiKey, .signedOut, .unknown] {
             #expect(!s.summary.isEmpty && !s.summary.contains("sk-"))

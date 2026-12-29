@@ -20,37 +20,20 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
 
     public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
-    /// The short name of the page.
-    public var name: String {
+    /// Keep the saved keys stable independently of page order and visible titles.
+    private var page: (key: String, name: String, tab: OnboardingTab?) {
         switch self {
-        case .agent: return "Agent"
-        case .share: return "What is sent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
-        case .practice: return "Practice"
+        case .agent: return ("agent", "Agent", .agent)
+        case .share: return ("share", "What is sent", .agent)
+        case .permissions: return ("permissions", "Permissions", .permissions)
+        case .voice: return ("voice", "Voice", .voice)
+        case .practice: return ("practice", "Practice", nil)
         }
     }
 
-    /// The tab this page belongs to; the practice page has none.
-    public var tab: OnboardingTab? {
-        switch self {
-        case .agent, .share: return .agent
-        case .permissions: return .permissions
-        case .voice: return .voice
-        case .practice: return nil
-        }
-    }
-
-    /// Saved between launches (`OnboardingFlow.resume`). Stable words, not raw values.
-    public var key: String {
-        switch self {
-        case .agent: return "agent"
-        case .share: return "share"
-        case .permissions: return "permissions"
-        case .voice: return "voice"
-        case .practice: return "practice"
-        }
-    }
+    public var key: String { page.key }
+    public var name: String { page.name }
+    public var tab: OnboardingTab? { page.tab }
 
     public init?(key: String) {
         guard let s = Self.allCases.first(where: { $0.key == key }) else { return nil }

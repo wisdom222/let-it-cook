@@ -14,66 +14,36 @@ import Foundation
 public enum AgentCLI: String, CaseIterable, Sendable {
     case codex, claude, antigravity
 
-    /// The executable's file name.
-    public var binary: String {
+    /// Each card stays paired with its noninteractive status check and allowed route.
+    private var details: (binary: String, status: [String], account: String, route: AgentRoute, line: String) {
         switch self {
-        case .codex: return "codex"
-        case .claude: return "claude"
-        case .antigravity: return "agy"
+        case .codex:
+            return ("codex", ["login", "status"], "ChatGPT", .provider(ChatGPTPlan.providerName),
+                    "Your ChatGPT plan through the Codex CLI. No API key.")
+        case .claude:
+            // Anthropic restricts Claude plans to its own apps (docs/onboarding.md).
+            return ("claude", ["auth", "status"], "Claude", .manual("Anthropic"),
+                    "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead.")
+        case .antigravity:
+            return ("agy", ["login", "--status"], "Antigravity", .manual("Gemini"),
+                    "Let it Cook cannot use Antigravity yet. A Gemini API key works today.")
         }
     }
 
-    /// The CLI's own sign-in check. Never a login, never an interactive prompt.
-    public var statusArguments: [String] {
-        switch self {
-        case .codex: return ["login", "status"]
-        case .claude: return ["auth", "status"]
-        case .antigravity: return ["login", "--status"]
-        }
-    }
-
-    /// What the account is called on the card.
-    public var accountName: String {
-        switch self {
-        case .codex: return "ChatGPT"
-        case .claude: return "Claude"
-        case .antigravity: return "Antigravity"
+    public var binary: String { details.binary }
+    public var statusArguments: [String] { details.status }
+    public var accountName: String { details.account }
+    public var route: AgentRoute { details.route }
+    public var cardLine: String { details.line }
+    public var buttonTitle: String {
+        switch route {
+        case .provider: return "Use \(accountName)"
+        case .manual(let name): return "Add \(name) key"
         }
     }
 
     /// An explicit path for this CLI (absolute; nothing else is tried).
     public var explicitVariable: String? { self == .codex ? "LET_IT_COOK_CODEX_BIN" : nil }
-
-    /// What the card's button does.
-    public var route: AgentRoute {
-        switch self {
-        case .codex: return .provider(ChatGPTPlan.providerName)
-        // Anthropic's terms do not let other apps route requests through a
-        // Claude Free, Pro, Max or Ultra plan, so a signed-in Claude Code
-        // leads to the Anthropic API key instead (docs/onboarding.md).
-        case .claude: return .manual("Anthropic")
-        // No Antigravity route yet; Gemini with a key is the nearest one.
-        case .antigravity: return .manual("Gemini")
-        }
-    }
-
-    /// The card's one line under "Signed in on this Mac".
-    public var cardLine: String {
-        switch self {
-        case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
-        case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
-        case .antigravity: return "Let it Cook cannot use Antigravity yet. A Gemini API key works today."
-        }
-    }
-
-    /// The card's button.
-    public var buttonTitle: String {
-        switch self {
-        case .codex: return "Use ChatGPT"
-        case .claude: return "Add Anthropic key"
-        case .antigravity: return "Add Gemini key"
-        }
-    }
 
     /// Status output -> a category. The text itself is never kept.
     public func classify(exitCode: Int32, output: String) -> AgentAccount {
@@ -120,16 +90,23 @@ public enum AgentAccount: Equatable, Sendable {
 /// left behind is stopped too, as `run_status` does in src/letitcook/accounts.py.
 /// No other descriptor of this app reaches it (POSIX_SPAWN_CLOEXEC_DEFAULT).
 public enum CLIProbe {
+    public static let outputLimit = 64 * 1024
+
     public struct Result: Equatable, Sendable {
         public var exitCode: Int32
         public var output: String
+        var complete = true
     }
 
     /// nil when it could not start or ran past `timeout` (its whole process
     /// group is then stopped). `onStart` gets the process id (tests).
     public static func run(_ executable: String, _ arguments: [String], environment: [String: String],
-                           directory: String, timeout: TimeInterval, limit: Int = 64 * 1024,
+                           directory: String, timeout: TimeInterval, limit: Int = outputLimit,
                            onStart: (pid_t) -> Void = { _ in }) -> Result? {
+        guard timeout > 0 && timeout.isFinite else { return nil }
+        let queue = kqueue()
+        guard queue >= 0 else { return nil }
+        defer { close(queue) }
         var fds: [Int32] = [-1, -1]
         guard pipe(&fds) == 0 else { return nil }
         let (readEnd, writeEnd) = (fds[0], fds[1])
@@ -166,60 +143,54 @@ public enum CLIProbe {
         }
         onStart(pid)
 
-        // Read until EOF (every holder of the pipe gone), and wait for the exit, on their own threads.
-        let lock = NSLock()
-        var buffer = Data()
-        let eof = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0)
-        var status: Int32 = 0
-        Thread.detachNewThread {
-            var chunk = [UInt8](repeating: 0, count: 4096)
-            while true {
+        // Watch both ends on this probe's thread. Reap last so no other group
+        // can reuse the pid while we close a pipe held by a lingering child.
+        var changes = [
+            kevent(ident: UInt(readEnd), filter: Int16(EVFILT_READ), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil),
+            kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
+                   fflags: UInt32(NOTE_EXIT), data: 0, udata: nil)
+        ]
+        var pending = Int32(changes.count), event = kevent()
+        var exited = false, eof = false
+        var buffer = Data(), chunk = [UInt8](repeating: 0, count: 8192)
+        var deadline = DispatchTime.now() + timeout
+        while !exited || !eof {
+            let now = DispatchTime.now()
+            guard now < deadline else { break }
+            let ns = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+            var wait = timespec(tv_sec: Int(ns / 1_000_000_000), tv_nsec: Int(ns % 1_000_000_000))
+            let count = kevent(queue, &changes, pending, &event, 1, &wait)
+            pending = 0
+            if count < 0 && errno == EINTR { continue }
+            guard count == 1 else { break }
+            if event.filter == EVFILT_PROC {
+                // An immediate exit before registration reports ESRCH.
+                guard event.flags & UInt16(EV_ERROR) == 0 || event.data == ESRCH else { break }
+                exited = true
+                deadline = min(deadline, .now() + 0.3)
+            } else {
+                guard event.flags & UInt16(EV_ERROR) == 0 else { break }
                 let n = read(readEnd, &chunk, chunk.count)
-                if n > 0 {
-                    lock.lock()
-                    if buffer.count < limit { buffer.append(contentsOf: chunk[0..<min(n, limit - buffer.count)]) }
-                    lock.unlock()
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
+                if n < 0 && errno == EINTR { continue }
+                guard n >= 0 else { break }
+                if n == 0 {
+                    eof = true
+                    close(readEnd)
+                } else if buffer.count < limit {
+                    buffer.append(contentsOf: chunk.prefix(min(n, limit - buffer.count)))
                 }
             }
-            close(readEnd)
-            eof.signal()
         }
-        Thread.detachNewThread {
-            var s: Int32 = 0
-            while waitpid(pid, &s, 0) == -1 && errno == EINTR {}
-            lock.lock()
-            status = s
-            lock.unlock()
-            ended.signal()
+        if (!exited || !eof) && killpg(pid, SIGKILL) != 0 { kill(pid, SIGKILL) }
+        if !eof { close(readEnd) }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 {
+            if errno != EINTR { return nil }
         }
-
-        if ended.wait(timeout: .now() + timeout) == .timedOut {
-            stopGroup(pid, waitingFor: ended)
-            _ = eof.wait(timeout: .now() + 1)
-            return nil
-        }
-        // Exited. A child it left behind may still hold the pipe: give it a
-        // moment, then stop the group so nothing stays running.
-        if eof.wait(timeout: .now() + 0.3) == .timedOut {
-            killpg(pid, SIGKILL)
-            _ = eof.wait(timeout: .now() + 1)
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        let exited = status & 0x7f == 0
-        return Result(exitCode: exited ? (status >> 8) & 0xff : 128 + (status & 0x7f),
-                      output: String(decoding: buffer, as: UTF8.self))
-    }
-
-    /// SIGKILL to the whole group while its leader is not reaped yet (so the
-    /// group id cannot belong to anything else), then wait for the leader.
-    static func stopGroup(_ pid: pid_t, waitingFor ended: DispatchSemaphore) {
-        if killpg(pid, SIGKILL) != 0 { kill(pid, SIGKILL) }
-        _ = ended.wait(timeout: .now() + 1)
+        guard exited else { return nil }
+        let signal = status & 0x7f
+        return Result(exitCode: signal == 0 ? (status >> 8) & 0xff : 128 + signal,
+                      output: String(decoding: buffer, as: UTF8.self), complete: eof)
     }
 }
 
@@ -232,15 +203,16 @@ public enum AgentAccounts {
     public static func find(_ cli: AgentCLI, path: String?, home: String, explicit: String? = nil,
                             nvmBins: [String] = [], cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
-        if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
+        if let explicit = explicit?.trimmingCharacters(in: .whitespaces), !explicit.isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
             return p.hasPrefix("/") && isTrusted(p) ? p : nil
         }
+        let binary = cli.binary
         var seen = Set<String>()
         for dir in ChatGPTPlan.candidateDirectories(home: home, nvmBins: nvmBins)
             + ChatGPTPlan.pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent(cli.binary)
+            let candidate = (dir as NSString).appendingPathComponent(binary)
             if isTrusted(candidate) { return candidate }
         }
         return nil
@@ -258,6 +230,8 @@ public enum AgentAccounts {
         if cli == .claude { child["CLAUDE_CONFIG_DIR"] = env["CLAUDE_CONFIG_DIR"] }
         guard let r = CLIProbe.run(exe, cli.statusArguments, environment: child, directory: home, timeout: timeout)
         else { return .timedOut }
+        // A full buffer may have cut off a later sign-out or API-key status.
+        guard r.complete, r.output.utf8.count < CLIProbe.outputLimit else { return .unknown }
         return cli.classify(exitCode: r.exitCode, output: r.output)
     }
 
@@ -270,7 +244,7 @@ public enum AgentAccounts {
         let group = DispatchGroup()
         var out: [AgentCLI: AgentAccount] = [:]
         // One thread each, so a busy queue never runs them one after another.
-        for cli in clis {
+        for cli in Set(clis) {
             group.enter()
             Thread.detachNewThread {
                 let r = check(cli, env: env, home: home, nvmBins: nvmBins, timeout: timeout, isTrusted: isTrusted)

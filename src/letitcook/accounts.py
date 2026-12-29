@@ -53,7 +53,7 @@ def _classify_codex(code: int, text: str) -> str:
         return SIGNED_OUT
     if "api key" in t:
         return API_KEY_ONLY
-    if "logged in using chatgpt" in t or "logged in with chatgpt" in t:
+    if any(line.strip() in ("logged in using chatgpt", "logged in with chatgpt") for line in t.splitlines()):
         return SIGNED_IN
     return UNKNOWN
 
@@ -162,7 +162,11 @@ def check(cli: AgentCLI, env: dict[str, str], home: Path, timeout: float) -> Sta
     if cli.id == "claude" and "CLAUDE_CONFIG_DIR" in env:
         child["CLAUDE_CONFIG_DIR"] = env["CLAUDE_CONFIG_DIR"]
     r = run_status([exe, *cli.args], child, str(home), timeout)
-    return Status(cli.classify(*r) if r else TIMED_OUT, exe)
+    if r is None:
+        return Status(TIMED_OUT, exe)
+    # A full buffer may be missing a later sign-out or API-key status.
+    state = UNKNOWN if len(r[1].encode()) >= LIMIT else cli.classify(*r)
+    return Status(state, exe)
 
 
 def detect(
@@ -177,6 +181,7 @@ def detect(
     if codex_bin:
         env["LET_IT_COOK_CODEX_BIN"] = codex_bin
     home = home or Path.home()
+    clis = tuple(dict.fromkeys(clis))
     out: dict[str, Status] = {}
     threads = [
         threading.Thread(target=lambda c=c: out.__setitem__(c.id, check(c, env, home, timeout)), daemon=True)

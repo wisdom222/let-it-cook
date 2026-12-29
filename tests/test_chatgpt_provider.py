@@ -229,6 +229,8 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
         (0, "Logged in using ChatGPT", accounts.SIGNED_IN),
         (0, "Logged in with ChatGPT", accounts.SIGNED_IN),
         (0, "Try ChatGPT", accounts.UNKNOWN),
+        (0, "If logged in with ChatGPT, run again", accounts.UNKNOWN),
+        (0, "warning\r\n Logged in with ChatGPT \r\n", accounts.SIGNED_IN),
         (0, "Try ChatGPT\nLogged in using an API key", accounts.API_KEY_ONLY),
         (0, "Logged in using an API key - sk-proj-***ABCDE", accounts.API_KEY_ONLY),
         (1, "Not logged in", "signed-out"),
@@ -237,6 +239,13 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
 )
 def test_login_status_is_a_category_never_the_output(rc, out, expected):
     assert accounts.CLIS[0].classify(rc, out) == expected
+
+
+def test_child_path_cannot_split_one_folder_into_several(tmp_path):
+    folder = tmp_path / "bin:tools"
+    folder.mkdir()
+    env = chatgpt.child_env(str(folder / "codex"), {}, tmp_path)
+    assert str(folder) not in env["PATH"]
 
 
 def test_doctor_probes_the_configured_codex_once(codex, monkeypatch):

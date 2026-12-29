@@ -45,9 +45,9 @@ public enum ChatGPTPlan {
     /// PATH folders that may be searched: absolute only. Empty, relative and
     /// current-folder entries are skipped, so PATH=. never runs ./codex.
     public static func pathDirectories(_ path: String?, cwd: String?) -> [String] {
-        let here = cwd.map { ($0 as NSString).standardizingPath }
+        let here = cwd.map { ($0 as NSString).resolvingSymlinksInPath }
         return (path ?? "").split(separator: ":", omittingEmptySubsequences: true).map(String.init).filter {
-            $0.hasPrefix("/") && ($0 as NSString).standardizingPath != here
+            $0.hasPrefix("/") && ($0 as NSString).resolvingSymlinksInPath != here
         }
     }
 
@@ -101,7 +101,9 @@ public enum ChatGPTPlan {
         let dirs = [(codex as NSString).deletingLastPathComponent,
                     ((codex as NSString).resolvingSymlinksInPath as NSString).deletingLastPathComponent]
             + candidateDirectories(home: home, nvmBins: nvmBins) + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        for d in dirs where d.hasPrefix("/") && !path.contains(d) && isSafeFolder(d) { path.append(d) }
+        for d in dirs where d.hasPrefix("/") && !d.contains(":") && !path.contains(d) && isSafeFolder(d) {
+            path.append(d)
+        }
         out["PATH"] = path.joined(separator: ":")
         return out
     }
@@ -111,7 +113,10 @@ public enum ChatGPTPlan {
         let t = output.lowercased()
         if exitCode != 0 || t.contains("not logged in") { return .signedOut }
         if t.contains("api key") { return .apiKey }
-        if t.contains("logged in using chatgpt") || t.contains("logged in with chatgpt") { return .chatgpt }
-        return .unknown
+        let signedIn = t.split(whereSeparator: \.isNewline).contains {
+            let line = $0.trimmingCharacters(in: .whitespaces)
+            return line == "logged in using chatgpt" || line == "logged in with chatgpt"
+        }
+        return signedIn ? .chatgpt : .unknown
     }
 }
