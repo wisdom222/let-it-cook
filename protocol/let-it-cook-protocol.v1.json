@@ -341,7 +341,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window. A successful launch of a known app requires via=workspace and open=app on this command. A simulated launch uses via=dry-run."}
+        "observed": {"type": "object", "description": "For a direct Find request, find=focused and the expected via confirm a new native Find field in the original window. With save_menu, save=clean and via=ax-press mean the same named document cleared its modified mark. A successful launch of a known app requires via=workspace and open=app on this command. A simulated launch uses via=dry-run."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0003", "ok": true, "at": 3.0, "observed": {"via": "workspace", "open": "app"}}]
     },
@@ -380,6 +380,7 @@
         "held": {"type": "array", "items": {"type": "string"}},
         "frontmost_app": {"type": ["string", "null"]},
         "keys_front": {"type": "boolean", "description": "In Background without an app binding, whether keyboard input goes to the foreground process. False includes an unresolved recipient. It discloses no other app name."},
+        "save_menu": {"type": "boolean", "description": "The Mac retains a named document for a native Save request. Its file URL stays local."},
         "find_menu": {"type": "boolean", "description": "The Mac retains a supported front document window for a native Find request. No window name or menu text is sent."},
         "controls_hidden": {"type": "boolean", "description": "Discard old controls and pending queries. Only a password role with empty title may be reported while true. Masked frames may continue."},
         "front_revision": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Session-local revision of the foreground process and keyboard routing. Echoed for direct actions and keyboard input to that process. No process ID is sent."},
@@ -534,6 +535,7 @@
         "browser_only": {"type": "boolean", "description": "For a browser phrase translated to a press, require the actual key recipient to be registered for HTTP and HTTPS on this Mac."},
         "password_field": {"type": "boolean", "description": "Require the same secure field and a matching local approval. This flag cannot grant approval."},
         "edit_only": {"type": "boolean", "description": "Before posting Delete or Forward Delete, require keyboard focus in a non-secure Mac text field."},
+        "save_menu": {"type": "boolean", "description": "For press cmd+s, require a modified named document and the enabled Save menu command. Never synthesize the chord."},
         "find_menu": {"type": "boolean", "description": "For press cmd+f, require the reported window and its enabled Find menu item. Use AXPress once and never synthesize the chord."},
         "tab_action": {"enum": ["next", "previous", "new"], "description": "For a direct tab request, check the native selection in the same window. Return observed.tab only when the transition matches."},
         "point_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Echo input.audio.end id once on a direct spoken click, double-click or scroll for clients advertising point.window. The Mac rechecks the original window."},
@@ -551,9 +553,16 @@
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
       },
-      "if": {"required": ["find_menu"], "properties": {"find_menu": {"const": true}}},
+      "if": {"anyOf": [
+        {"required": ["find_menu"], "properties": {"find_menu": {"const": true}}},
+        {"required": ["save_menu"], "properties": {"save_menu": {"const": true}}}
+      ]},
       "then": {"required": ["front_revision", "frame_seq", "mode"], "properties": {
-        "browser_only": {"const": false}, "line": {"const": "press cmd+f"}, "mode": {"enum": ["background", "drive"]}}},
+        "browser_only": {"const": false}, "mode": {"enum": ["background", "drive"]}},
+        "oneOf": [
+          {"required": ["find_menu"], "properties": {"find_menu": {"const": true}, "save_menu": {"const": false}, "line": {"const": "press cmd+f"}}},
+          {"required": ["save_menu"], "properties": {"save_menu": {"const": true}, "find_menu": {"const": false}, "line": {"const": "press cmd+s"}}}
+        ]},
       "dependentSchemas": {
         "tab_action": {"oneOf": [
           {"properties": {"tab_action": {"const": "next"}, "line": {"const": "press control+tab"}, "browser_only": {"const": false}}},
@@ -565,6 +574,7 @@
         {"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2, "search": {"table": "t0", "field": 4, "button": 5, "current_field": 1}}},
         {"cmd_id": "0004", "line": "press cmd+r", "mode": "drive", "front_revision": 2, "browser_only": true},
         {"cmd_id": "0005", "line": "press cmd+f", "frame_seq": 19, "mode": "background", "front_revision": 3, "find_menu": true},
+        {"cmd_id": "0008", "line": "press cmd+s", "frame_seq": 20, "mode": "drive", "front_revision": 4, "save_menu": true},
         {"cmd_id": "0006", "line": "press control+tab", "frame_seq": 20, "mode": "drive", "front_revision": 4, "tab_action": "next"},
         {"cmd_id": "0007", "line": "press cmd+t", "mode": "background", "browser_only": true, "tab_action": "new"}
       ]

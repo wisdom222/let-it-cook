@@ -306,8 +306,6 @@ class WireSink(Executor):
         if self.instant and cmd.verb == "press":
             if self.instant.browser:
                 item["browser_only"] = True
-            if self.instant.find_menu:
-                item["find_menu"] = True
             if self.instant.tab_action:
                 if s.mode != "dry-run" and not s.keys_on_target(s.mode):
                     return ExecResult(cmd, error="stale_target")
@@ -395,8 +393,11 @@ class WireSink(Executor):
             foreground = cmd.verb in ("press", "type") if direct else s.state.get("keys_front") is True
             if revision is not None and (s.mode == "drive" or (not s.target_app and foreground)):
                 item["front_revision"] = revision
-        if item.get("find_menu") and (s.state.get("find_menu") is not True or "front_revision" not in item):
-            return ExecResult(cmd, error="stale_target")
+        menu = f"{self.instant.menu}_menu" if self.instant and self.instant.menu else None
+        if menu:
+            if s.state.get(menu) is not True or "front_revision" not in item:
+                return ExecResult(cmd, error="stale_target")
+            item[menu] = True
         opening = s.input_scope() if self.input_scope and cmd.verb == "open" else None
         s.sent_cmd_id = s.cmd_id
         before = s.ring.mark() if cmd.verb in MUTATING else None
@@ -413,8 +414,10 @@ class WireSink(Executor):
             return ExecResult(cmd, error=error)
         if self.instant and (effect := self.instant.shortcut_effect):
             via = "hid-events" if s.mode == "drive" and not s.private_capture else "pid-events"
-            self.shortcut_verified = observed.get(effect[0]) == effect[1] and observed.get("via") == (
-                "ax-press" if self.instant.find_menu else via
+            self.shortcut_verified = (
+                (not menu or s.state.get(menu) is True)
+                and observed.get(effect[0]) == effect[1]
+                and observed.get("via") == ("ax-press" if menu else via)
             )
         if cmd.verb in MUTATING:
             acked = s.clock.now()

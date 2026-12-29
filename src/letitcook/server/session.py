@@ -959,7 +959,10 @@ class Session:
                 revision = d.get("front_revision")
                 if revision is not None and (type(revision) is not int or not 0 <= revision <= 0xFFFFFFFF):
                     raise ValueError("invalid foreground revision")
-                if any(k in d and not isinstance(d[k], bool) for k in ("keys_front", "find_menu", "controls_hidden")):
+                if any(
+                    k in d and not isinstance(d[k], bool)
+                    for k in ("keys_front", "find_menu", "save_menu", "controls_hidden")
+                ):
                     raise ValueError("invalid key recipient")
                 # A preview reserves an ID before input. A later send cannot validate an earlier focus read.
                 focus = d.get("ax_focus")
@@ -975,6 +978,7 @@ class Session:
                     self._clear_controls()
                 if hidden:
                     d.pop("find_menu", None)
+                    d.pop("save_menu", None)
                     focus = d.pop("ax_focus", None)
                     if isinstance(focus, dict) and focus.get("role") == "AXSecureTextField":
                         d["ax_focus"] = dict(role="AXSecureTextField", title="")
@@ -1593,7 +1597,6 @@ class Session:
                 and not self.local
                 and self.live is None
                 and isinstance(front, str)
-                and self.state.get("find_menu") is True
                 and self.state.get("front_revision") is not None
                 and self.keys_on_target(mode)
                 and (mode == "drive" or mode == "background" and self.state.get("keys_front") is True)
@@ -1603,7 +1606,8 @@ class Session:
                 last_scroll=scroll,
                 now=self.clock.now(),
                 app=app,
-                find_menu=menu,
+                find_menu=menu and self.state.get("find_menu") is True,
+                save_menu=menu and self.state.get("save_menu") is True,
                 activate=screen and (mode == "background" or mode == "drive" and "open.active" in self.capabilities),
             )
             if intent and intent.also and (not screen or mode == "guide"):
@@ -1887,6 +1891,7 @@ class Session:
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "not_browser": "switch to a browser and try again",
+        "no_save_menu": "check for unsaved edits and an enabled Save command in a named document",
         "no_find_menu": "check that Find is enabled in the front document",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
@@ -2048,7 +2053,7 @@ class Session:
         b = None
         status = "stopped"
         candidate = None
-        control = "requested tab" if intent.tab_action else "Find bar"
+        control = "requested tab" if intent.tab_action else "save" if intent.menu == "save" else "Find bar"
         try:
             if intent.kind == "switch" and self.mode != "drive":
                 raise instant.InstantError("Use Drive to bring an app to the front.")
@@ -2126,6 +2131,8 @@ class Session:
                 self.tasks.note(summary or ("Search simulated" if b.cfg.dry_run else "Search interrupted"), t.id)
             elif typing:
                 self.tasks.note("instant: type", t.id)
+            elif intent.menu == "save" and b.executor.shortcut_verified:
+                self.tasks.note("The editor cleared the document’s modified mark.", t.id)
             else:
                 self.tasks.note("Read a label" if reading else "instant: " + "; ".join(b.confirmed), t.id)
             if count < len(lines) or count < len(b.timings) or b._stopping():

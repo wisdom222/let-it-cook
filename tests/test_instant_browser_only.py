@@ -1,5 +1,5 @@
 """Browser shortcuts require a browser. A Mac document can offer its own
-Find menu and must acknowledge an AX press. No TCP, model or real input."""
+Find or Save menu and must acknowledge an AX press. No TCP, model or real input."""
 
 import asyncio
 import json
@@ -14,6 +14,13 @@ from letitcook.server.session import HEADER
 
 BROWSER_PHRASES = ["Open the find bar.", "find", "go back", "go forward", "reload", "refresh", "new tab", "atrás"]
 DOCUMENT_FIND = ["Open the find bar.", "Please show Find", "打开查找栏", "請打開尋找列。", "Abre la barra de búsqueda."]
+DOCUMENT_SAVE = [
+    "Save this document.",
+    "Please save the current file",
+    "请帮我保存当前文档",
+    "儲存這份文件。",
+    "Guarda este documento.",
+]
 NOT_BROWSERS = [
     "Xcode",
     "Mail",
@@ -99,7 +106,7 @@ def test_open_the_find_bar_is_not_opened_as_an_app(app):
 def test_document_find_only_for_an_explicit_control(text):
     assert instant.match(text, app="TextEdit") is None
     request = instant.match(text, app="TextEdit", find_menu=True)
-    assert request == instant.Intent("press", keys=("cmd", "f"), find_menu=True)
+    assert request == instant.Intent("press", keys=("cmd", "f"), menu="find")
     assert instant.match(text, app="Safari", find_menu=True).browser
 
 
@@ -156,18 +163,72 @@ def test_document_find_preserves_an_explicit_application_and_key_chord():
 
 
 @pytest.mark.parametrize(
+    "text",
+    DOCUMENT_SAVE
+    + ["保存这份文档", "保存当前文件！", "請儲存當前文檔", "請儲存目前文件", "Save the current document, please."],
+)
+def test_document_save_needs_a_native_menu_and_a_specific_request(text):
+    assert instant.match(text, app="TextEdit") is None
+    assert instant.match(text, app="Preview", find_menu=True) is None
+    save = instant.match(text, app="TextEdit", save_menu=True)
+    assert save and save.keys == ("cmd", "s") and save.shortcut_effect == ("save", "clean")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "save",
+        "save as",
+        "Save this document as Final",
+        "save this document and close it",
+        "don't save this file",
+        "save all",
+        "Save this page",
+        "Save this file?",
+        "save this document\nthen quit",
+        "ſave this file",
+        "保存",
+        "点击保存",
+        "请不要保存当前文档",
+        "保存到文件",
+        "另存为",
+        "保存当前文件并关闭",
+        "保存当前文档吗？",
+        "保存当前草稿",
+        "Guardar como",
+        "No guardes este documento",
+        "press cmd+s",
+        "press Save",
+        'type "save this file"',
+    ],
+)
+def test_save_menu_does_not_guess(text):
+    intent = instant.match(text, app="TextEdit", save_menu=True, find_menu=True)
+    assert not intent or not intent.shortcut_effect
+    if text == "press cmd+s":
+        assert intent == instant.Intent("press", keys=("cmd", "s"))
+
+
+@pytest.mark.parametrize("text", ["don't save this document", "不要保存当前文档", "save this file, no, close it"])
+def test_restate_a_negated_or_changed_save_request(text):
+    assert instant.needs_restatement(text)
+
+
+@pytest.mark.parametrize("save", [False, True])
+@pytest.mark.parametrize(
     "case",
     ["unverified", "replay", "target", "private", "local", "old", "missing", "unknown", "elsewhere", "dry-run"],
 )
-def test_document_find_requires_user_in_verified_screen_session(monkeypatch, case):
+def test_document_menu_requires_user_in_verified_screen_session(monkeypatch, case, save):
     net = NoNetwork(monkeypatch)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     async def run():
         async with client("dry-run" if case == "dry-run" else "background") as (_, s):
-            s.state = dict(frontmost_app="TextEdit", front_revision=3, keys_front=True, find_menu=True)
+            menu = "save_menu" if save else "find_menu"
+            s.state = dict(frontmost_app="TextEdit", front_revision=3, keys_front=True) | {menu: True}
             if case in ("old", "missing", "unknown"):
-                s.state.pop({"old": "find_menu", "missing": "front_revision", "unknown": "keys_front"}[case])
+                s.state.pop({"old": menu, "missing": "front_revision", "unknown": "keys_front"}[case])
             elif case == "unverified":
                 s.owner = False
             elif case == "target":
@@ -179,7 +240,7 @@ def test_document_find_requires_user_in_verified_screen_session(monkeypatch, cas
             elif case == "elsewhere":
                 s.state["keys_front"] = False
             with pytest.raises(MissingKey):
-                await s.start("Open the find bar", user=case != "replay")
+                await s.start("Save this file" if save else "Open the find bar", user=case != "replay")
             assert not s.pending and not s.acted
 
     asyncio.run(run())
@@ -187,7 +248,8 @@ def test_document_find_requires_user_in_verified_screen_session(monkeypatch, cas
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_document_find_withdrawn_during_gate_is_never_dispatched(monkeypatch, mode):
+@pytest.mark.parametrize("menu, text", [("find_menu", "Open the find bar"), ("save_menu", "保存当前文档")])
+def test_document_menu_withdrawn_during_gate_is_never_dispatched(monkeypatch, mode, menu, text):
     net = NoNetwork(monkeypatch)
 
     async def run():
@@ -196,12 +258,12 @@ def test_document_find_withdrawn_during_gate_is_never_dispatched(monkeypatch, mo
 
             async def withdraw(value):
                 if value == "Working":
-                    s.state.pop("find_menu", None)
+                    s.state.pop(menu, None)
                 await label(value)
 
             monkeypatch.setattr(s, "label", withdraw)
-            await send(ws, "client.state", frontmost_app="TextEdit", front_revision=4, keys_front=True, find_menu=True)
-            await send(ws, "input.text.append", text="Open the find bar")
+            await send(ws, "client.state", frontmost_app="TextEdit", front_revision=4, keys_front=True, **{menu: True})
+            await send(ws, "input.text.append", text=text)
             async with asyncio.timeout(2):
                 while True:
                     event = json.loads(await ws.recv())
@@ -216,14 +278,61 @@ def test_document_find_withdrawn_during_gate_is_never_dispatched(monkeypatch, mo
     assert not net.calls
 
 
-@pytest.mark.parametrize("text", DOCUMENT_FIND)
+@pytest.mark.parametrize("scenario", ["declined", "moved", "held", "private"])
+def test_direct_save_keeps_confirmation_and_rechecks_the_window(monkeypatch, scenario):
+    from letitcook.safety.gate import SafetyGate, Verdict
+
+    net = NoNetwork(monkeypatch)
+
+    async def review(self, cmd, *args, **kwargs):
+        assert cmd.raw == "press cmd+s"
+        return Verdict("confirm", "Review Save")
+
+    monkeypatch.setattr(SafetyGate, "assess", review)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            state = dict(frontmost_app="TextEdit", front_revision=7, save_menu=True)
+            await send(ws, "client.state", **state)
+            await send(ws, "input.text.append", text="保存当前文档")
+            review = await until(ws, "confirm.request")
+            if scenario == "moved":
+                state["front_revision"] += 1
+            if scenario == "held":
+                state["held"] = ["shift"]
+            if scenario == "private":
+                state["controls_hidden"] = True
+            await send(ws, "client.state", **state)
+            await send(ws, "confirm.reply", confirm_id=review["confirm_id"], approved=scenario != "declined")
+            result = await until(ws, "task.updated", state="stopped")
+            assert result["outcome"] == "stopped" and not s.acted and not s.pending
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize("text", DOCUMENT_FIND + DOCUMENT_SAVE)
 @pytest.mark.parametrize("mode", ["background", "drive"])
 @pytest.mark.parametrize(
     "result",
-    ["ok", "stale_target", "no_find_menu", "action_unverified", "timeout", "hid-events", "missing", "unconfirmed"],
+    [
+        "ok",
+        "stale_target",
+        "no_menu",
+        "action_unverified",
+        "timeout",
+        "hid-events",
+        "missing",
+        "unconfirmed",
+        "withdrawn",
+        "wrong",
+    ],
 )
-def test_document_find_stays_on_the_original_mac_window(monkeypatch, mode, text, result):
+def test_document_menu_stays_on_the_original_mac_window(monkeypatch, mode, text, result):
     net = NoNetwork(monkeypatch)
+    key, menu, effect = ("s", "save", "clean") if text in DOCUMENT_SAVE else ("f", "find", "focused")
+    if result == "no_menu":
+        result = f"no_{menu}_menu"
 
     async def run():
         async with client(mode, stt="fake:" + text) as (ws, s):
@@ -236,6 +345,7 @@ def test_document_find_stays_on_the_original_mac_window(monkeypatch, mode, text,
                 frontmost_bundle="com.apple.Preview",
                 keys_front=True,
                 find_menu=True,
+                save_menu=True,
             )
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 24000)
             await send(ws, "input.audio.end")
@@ -247,12 +357,22 @@ def test_document_find_stays_on_the_original_mac_window(monkeypatch, mode, text,
                     events.append(kind)
                     if kind == "computer.commands":
                         (c,) = data["cmds"]
-                        assert c["line"] == "press cmd+f" and c.get("find_menu") is True and "browser_only" not in c
+                        assert c["line"] == f"press cmd+{key}" and c.get(f"{menu}_menu") is True
+                        assert ("save_menu" if menu == "find" else "find_menu") not in c and "browser_only" not in c
                         assert c["front_revision"] == 19
-                        if result in ("ok", "hid-events", "unconfirmed"):
+                        if result in ("ok", "hid-events", "unconfirmed", "withdrawn", "wrong"):
+                            if result == "withdrawn":
+                                await send(
+                                    ws,
+                                    "client.state",
+                                    frontmost_app="Preview",
+                                    front_revision=19,
+                                    frontmost_bundle="com.apple.Preview",
+                                    keys_front=True,
+                                )
                             observed = {"via": "hid-events" if result == "hid-events" else "ax-press"}
                             if result != "unconfirmed":
-                                observed["find"] = "focused"
+                                observed[menu] = "sent" if result == "wrong" else effect
                             await ack(ws, c, observed=observed)
                         elif result == "missing":
                             await ack(ws, c)
@@ -264,14 +384,25 @@ def test_document_find_stays_on_the_original_mac_window(monkeypatch, mode, text,
                         assert result != "ok" and "computer.commands" in events, (data, events, s.owner)
                     if kind == "task.updated" and data["state"] in ("stopped", "done"):
                         assert data["state"] == ("done" if result == "ok" else "stopped")
-                        if result in ("action_unverified", "timeout", "hid-events", "missing", "unconfirmed"):
-                            assert data["outcome"] == "unverified" and "Find" in data["notes"][-1]
+                        if result in (
+                            "action_unverified",
+                            "timeout",
+                            "hid-events",
+                            "missing",
+                            "unconfirmed",
+                            "withdrawn",
+                            "wrong",
+                        ):
+                            assert data["outcome"] == "unverified" and menu in data["notes"][-1].lower()
                         elif result != "ok":
                             assert data["outcome"] == "stopped"
                         break
             await s.job
             assert events.count("computer.safety.started") == events.count("computer.commands") == 1
-            assert len(s.acted) == (result in ("ok", "hid-events", "missing", "unconfirmed")) and not s.pending
+            assert (
+                len(s.acted) == (result in ("ok", "hid-events", "missing", "unconfirmed", "withdrawn", "wrong"))
+                and not s.pending
+            )
 
     asyncio.run(run())
     assert not net.calls

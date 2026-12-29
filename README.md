@@ -56,6 +56,8 @@ Try “Scroll down half a page”, “Click the Search button”, “往下翻�
 
 In **Private** mode, try “Press Save”, “Click Preview”, “点击保存” or “點按儲存” when the shared app shows that exact button. Short requests need one unambiguous, enabled button. If a search field and a button both say Search, say “Click the Search button”. With confirmations on, push-to-talk asks you to check the direction when Next and Previous or 下一步 and 上一步 appear together. A successful press confirms delivery. Check the app for the result.
 
+For a named, edited document in TextEdit or Preview, try “Save this document” or “保存当前文档”. Use the built-in service in Background or Drive with the whole screen shared and no target app. When the Mac offers Save, Let it Cook checks the File menu and waits for the same document’s modified mark to clear. If the result is unverified, check the window before trying again.
+
 For a Chinese search, quote the term and match the visible controls. Try “在搜索框输入‘天气’，然后点击搜索按钮。” or “在搜尋框輸入「天氣」，然後點擊搜尋按鈕。”
 
 Right after a direct scroll, say “Again”, “A little more” or “再来一次”. The shortcut lasts 15 seconds and checks the app, display and input mode. A stop, another task or switching apps ends the shortcut.

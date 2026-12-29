@@ -441,10 +441,10 @@ public final class Executor {
     var injected = InjectedInput.shared
 
     public func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool = false) -> ExecOutcome {
-        execute(cmd, mapping: mapping, browserOnly: browserOnly, findWindow: nil)
+        execute(cmd, mapping: mapping, browserOnly: browserOnly, menu: nil)
     }
 
-    func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool, findWindow: AXNode?, input: InputFocus? = nil) -> ExecOutcome {
+    func execute(_ cmd: Command, mapping: Mapping?, browserOnly: Bool, menu: (DocumentMenu, DocumentWindow)?, input: InputFocus? = nil) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -459,10 +459,10 @@ public final class Executor {
             default: textTarget = nil
             }
         }
-        if let findWindow {
-            guard cmd == .press(keys: ["cmd", "f"]), !browserOnly, held.isEmpty,
+        if let (action, document) = menu {
+            guard cmd == action.command, !browserOnly, held.isEmpty,
                   mode == .drive || mode == .background, targetApp == nil, boundTarget == nil else { return .staleTarget }
-            return openFind(in: findWindow)
+            return pressMenu(action, in: document.window)
         }
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
@@ -1296,7 +1296,7 @@ public final class Executor {
         }
         // Keystrokes follow focus. Recheck after any click and activation.
         guard matchesFocus() == true else { return .staleTarget }
-        return execute(.type(text: text), mapping: mapping, browserOnly: false, findWindow: nil, input: input)
+        return execute(.type(text: text), mapping: mapping, browserOnly: false, menu: nil, input: input)
     }
 
     func waitFrontmost(_ pid: pid_t, timeout: Double? = nil) -> Bool {

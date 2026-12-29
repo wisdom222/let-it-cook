@@ -336,6 +336,22 @@ Across 2,608 local socket requests in Background and Drive, 152 valid transition
 
 With warm SenseVoice Small, 34 of 40 English and 66 of 152 Mandarin synthetic requests reached the menu. Tingting and Meijia accounted for 58 of 76, Flo and Eddy for 8 of 76. Release to completion on hits took 37 / 75 ms in English and 41 / 57 ms in Mandarin (median / p95). None of 312 distractors triggered direct input. Unmatched requests stopped at the missing planner key. This measures local recognition and routing. Live applications, human voices and planner fallback remain untested here.
 
+### Verifying Save in a Mac document
+
+An isolated Swift client passed [native menu requests](../app/Tests/LetItCookClientTests/FindMenuTests.swift) between a Python service and a hidden AppKit window. The fixture used the actual Accessibility close button and modified flag. It simulated the foreground process, AX transport, save handler and two 128 × 96 frames. Baseline key delivery called the handler directly for an enabled matching shortcut. Nothing reached a real app or wrote a document.
+
+In 27 cases across four menu languages or scripts and two input modes, all three services completed the 16 normal or delayed saves. The scripted planner always requested ⌘S and its checker always predicted completion. Freefall and the earlier Let it Cook accepted all 200 cases without sufficient evidence. The native route blocked 120 before dispatch and marked the other 80 unverified after one attempt. Cases included a replaced document, disabled or remapped Save, a dialog, a missing mark and an edit that reappeared. These cases deliberately test an overconfident checker. They do not estimate everyday error rates.
+
+Each timing cell covers 48 successful Background requests after two warm-ups. The first-token delay applied only to the scripted planner. The configured safety check still ran on the native route.
+
+| Service | No added delay, p50 / p95 ms | 100 ms first token, p50 / p95 ms | Planner / checker images per request |
+|---|---:|---:|---:|
+| [Freefall 07f9462](https://github.com/walidboulanouar/freefall/commit/07f946267b24154658c5506bef07ae13e83a074e) | 1006.6 / 1008.9 | 1107.7 / 1113.0 | 2 / 2 |
+| [Let it Cook 0075996](https://github.com/wisdom222/let-it-cook/commit/0075996) | 0.7 / 1.0 | 103.4 / 104.6 | 1 / 2 |
+| Native Save | 30.2 / 34.6 | 28.2 / 34.3 | 0 / 1 |
+
+Freefall waited one second for a second look after a shortcut. The native route polls the same document, starting at 20 ms and stopping after 1.2 s. This costs time against an immediate scripted answer. The timings exclude speech recognition, cloud latency and real disk I/O.
+
 ### Checking a tab change
 
 Each service received 2,304 synthetic Background requests for next, previous and new tabs or the corresponding explicit chords. The 16 cases per chord ran 48 times. No model ran. Each service received 9,280,368 JPEG bytes and issued one chord per request. All kept the 288 matching immediate or delayed receipts and 144 explicit key requests. The other receipts included a wrong direction, old command ID, changed recipient, unrelated focus and wrong input route.

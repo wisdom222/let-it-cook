@@ -178,7 +178,7 @@ public enum AXSearch {
 
     typealias Focus = (role: String, title: String, context: String)
 
-    static func focus(of a: NSRunningApplication?, document: Bool, passwordOnly: Bool = false) -> (info: Focus, window: AXNode?, password: InputFocus?)? {
+    static func focus(of a: NSRunningApplication?, document: Bool, passwordOnly: Bool = false) -> (info: Focus, window: DocumentWindow?, password: InputFocus?)? {
         guard let a, !CredentialWindows.hidden(a) else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
@@ -194,18 +194,20 @@ public enum AXSearch {
                                         placeholder: text("AXPlaceholderValue"), help: text(kAXHelpAttribute))
         var context = ""
         var inspect = document && FindBar.permits(fields)
-        var window: AXNode?
+        var window: DocumentWindow?
         var p = try? f.link(fields[kAXParentAttribute])
         for _ in 0..<12 {
             guard let n = p else { break }
-            guard let fields = n.read(inspect ? labels + FindBar.windowKeys : labels),
+            guard let fields = n.read(inspect ? labels + FindBar.windowKeys + [kAXDocumentAttribute] : labels),
                   let (parentRole, subrole) = AXNode.readableKind(fields) else { return nil }
             if parentRole == "AXApplication" { break }
             let own = AXNode.text(fields[kAXTitleAttribute])?.nilIfEmpty ?? AXNode.text(fields[kAXDescriptionAttribute]) ?? ""
             // Reuse this walk. The menu action rechecks both the window and focus before acting.
             if inspect {
                 inspect = FindBar.permits(fields)
-                if inspect, FindBar.standardWindow(fields) { window = n }
+                if inspect, FindBar.standardWindow(fields) {
+                    window = DocumentWindow(window: n, file: DocumentWindow.file(fields[kAXDocumentAttribute]))
+                }
                 if parentRole == kAXWindowRole { inspect = false }
             }
             if title.isEmpty, parentRole != "AXWindow" { title = String(own.prefix(ElementContext.nameLimit)) }

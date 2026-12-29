@@ -196,7 +196,7 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     private var lastFront: ProcessIdentity?
-    private var findWindow: AXNode?
+    private var frontDocument: DocumentWindow?
     private var frontRevision: UInt32 = 0
     private var privateDrive: Bool { config.isPrivate && config.mode == .drive && config.driveConsent && config.ownerToken?.isEmpty == false }
     // Main owns the request and views. Input reads only front and revision, under generationLock.
@@ -1117,7 +1117,7 @@ public final class ClientSession {
         tables.removeAll()
         pendingElements = nil
         submittedSearch = nil
-        noteFindWindow(nil)
+        noteDocument(nil)
         lastFocus = nil
         lastPassword = nil
         lastFocusAfter = nil
@@ -1371,7 +1371,7 @@ public final class ClientSession {
         config.mode == .background && config.captureMode == .screen && config.targetApp == nil
     }
 
-    private var offersFind: Bool {
+    private var offersMenus: Bool {
         config.ownerToken?.isEmpty == false && live == nil && liveRequest == nil && config.targetApp == nil && config.captureMode == .screen
             && (config.mode == .background || config.mode == .drive && config.driveConsent)
     }
@@ -1403,16 +1403,16 @@ public final class ClientSession {
             overlay?.model.showError("Front app changed. Try again.")
         }
         generationLock.withLock { frontRevision &+= 1 }
-        findWindow = nil
+        frontDocument = nil
         if config.targetApp == nil {
             lastFocus = nil
             lastFocusAfter = nil
         }
     }
 
-    func noteFindWindow(_ window: AXNode?) {
-        if let old = findWindow, window != old { invalidateFront() }
-        findWindow = window
+    func noteDocument(_ document: DocumentWindow?) {
+        if let old = frontDocument, document != old { invalidateFront() }
+        frontDocument = document
     }
 
     func publishState(force: Bool = false) {
@@ -1446,9 +1446,9 @@ public final class ClientSession {
             let app = config.targetApp == nil ? (front?.processIdentifier == executor.ownPID ? nil : front)
                 : AXSearch.app(target: config.targetApp, bound: bound)
             let after = lastRanCmd, seq = lastFrameSeq, revision = frontRevision
-            let checkMenu = offersFind
+            let checkMenu = offersMenus
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let document = checkMenu && FindMenu.apps.contains(app?.bundleURL?.path ?? "")
+                let document = checkMenu && DocumentMenu.apps.contains(app?.bundleURL?.path ?? "")
                 let f = AXSearch.focus(of: app, document: document, passwordOnly: !share)
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -1456,7 +1456,7 @@ public final class ClientSession {
                     guard self.sharesControls() == share, self.viewRevision == controls else { return }
                     guard self.acceptsFrame(seq), self.history.contains(seq), self.executor.capturedApp == bound,
                           self.config.targetApp != nil || revision == self.frontRevision else { return }
-                    self.noteFindWindow(f?.window)
+                    self.noteDocument(f?.window)
                     self.lastFocus = f?.info
                     self.lastPassword = f?.password
                     self.lastFocusAfter = after
@@ -1477,7 +1477,10 @@ public final class ClientSession {
         s.keys_front = keysFront
         if !share { s.controls_hidden = true }
         s.drive_consent = config.driveConsent
-        if findWindow != nil && offersFind && canRead && lastFront != nil { s.find_menu = true }
+        if let frontDocument, offersMenus, share, canRead, lastFront != nil {
+            s.find_menu = true
+            if frontDocument.file != nil { s.save_menu = true }
+        }
         s.frames_held = framesHeld?.why.rawValue
         if config.mode == .drive || trackBackgroundKeys, lastFront != nil { s.front_revision = frontRevision }
         s.frames_held_since = framesHeld?.since
@@ -1890,10 +1893,16 @@ public final class ClientSession {
             || (cmd.mode != "dry-run" && (config.mode == .drive || trackBackgroundKeys) && cmd.front_revision == nil) {
             return finish(cmd, .staleTarget)
         }
-        if cmd.find_menu == true, command != .press(keys: ["cmd", "f"]) || cmd.browser_only == true
-            || !offersFind || lastState?.find_menu != true || cmd.front_revision == nil || findWindow == nil
-            || cmd.frame_seq == nil || mapping == nil || cmd.mode == "dry-run" {
-            return finish(cmd, .staleTarget)
+        var menu: (DocumentMenu, DocumentWindow)?
+        if cmd.find_menu == true || cmd.save_menu == true {
+            let save = cmd.save_menu == true
+            let action: DocumentMenu = save ? .save : .find
+            guard share, offersMenus, cmd.browser_only != true, cmd.find_menu != cmd.save_menu,
+                  command == action.command,
+                  (save ? lastState?.save_menu : lastState?.find_menu) == true,
+                  let frontDocument, cmd.front_revision != nil, cmd.frame_seq != nil, mapping != nil,
+                  cmd.mode == config.mode.rawValue else { return finish(cmd, .staleTarget) }
+            menu = (action, frontDocument)
         }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type = command {
@@ -1957,18 +1966,19 @@ public final class ClientSession {
             if out.ok { show(command, mapping: mapping, outcome: out) }
             return finish(cmd, out)
         }
-        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound, password: password)
+        execute(cmd, command, backend: backend, mapping: mapping, ticket: ticket, bound: bound, password: password, menu: menu)
     }
 
     /// Run pixel and accessibility actions on one serial queue. A move while
     /// waiting invalidates the target even if the window has since moved back.
     private func execute(_ cmd: WireCommand, _ command: Command, backend: Executor, mapping: Mapping?,
                          ticket: UUID, bound: ProcessIdentity?, entry: ElementEntry<AXNode>? = nil, field: ElementEntry<AXNode>? = nil,
-                         password: (field: InputFocus, until: Double)? = nil) {
+                         password: (field: InputFocus, until: Double)? = nil, menu: (DocumentMenu, DocumentWindow)? = nil) {
         let target = entry?.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
             ?? command.point.flatMap { mapping?.globalPoint($0.x, $0.y) }
         let tab = cmd.tab_action.flatMap(TabAction.init)
-        let checking = tab != nil || cmd.find_menu == true || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
+        let save = menu?.0 == .save
+        let checking = tab != nil || menu != nil || cmd.browser_only == true && command == .press(keys: ["cmd", "f"])
         let revision = viewRevision, hidden = controlsHidden
         let keys = ["type", "press", "hold"].contains(command.verb)
         if keys, hidden, password == nil { return finish(cmd, .refused("input_focus_changed")) }
@@ -1978,7 +1988,6 @@ public final class ClientSession {
         let pointID = command.isMutating ? cmd.point_id : nil
         let pointPID = pointID == nil ? nil : submitted?.pin?.owner.pid
         let recipient = lastFront, desktop = desktop, source = capturer
-        let document = cmd.find_menu == true ? findWindow : nil
         let click = privateDrive && backend.mode == .drive && (command.verb == "click" || command.verb == "double")
         let focusRevision = click ? driveFocus.revision : nil
         let activation = click && expected == nil ? bound.flatMap { app in
@@ -2033,7 +2042,11 @@ public final class ClientSession {
             if checking {
                 backend.beforeShortcut = { pid in
                     do {
-                        proof = try self.readShortcut(pid, document, tab) { backend.interrupted }
+                        if save {
+                            proof = menu?.1.saveCheck()
+                            return proof != nil
+                        }
+                        proof = try self.readShortcut(pid, menu?.1.window, tab) { backend.interrupted }
                         return true
                     } catch { return false }
                 }
@@ -2056,7 +2069,7 @@ public final class ClientSession {
                                              axOnly: cmd.ax_only == true, searchField: field, window: entry.window)
             } else {
                 out = backend.execute(command, mapping: mapping, browserOnly: cmd.browser_only == true && command.verb == "press",
-                                      findWindow: document)
+                                      menu: menu)
             }
             let web = out.via == "workspace" && out.observed["open"] == "url"
             if web, case .open(let link) = command {
@@ -2066,7 +2079,7 @@ public final class ClientSession {
             if out.ok, let proof {
                 // Stop synchronizes with the input queue. Never wait for the UI on it.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let verified = proof.wait(milliseconds: web ? 1200 : 360) {
+                    let verified = proof.wait(milliseconds: web || save ? 1200 : 360) {
                         self.generation == ticket && desktop?.available() != false && backend.targetAlive(proof.app)
                             && self.generationLock.withLock { self.viewRevision == revision }
                     }
@@ -2081,6 +2094,7 @@ public final class ClientSession {
                                 result = out
                                 result.observed["destination"] = "matched"
                             } else if let tab { result.observed["tab"] = tab.rawValue }
+                            else if save { result.observed["save"] = "clean" }
                             else { result.observed["find"] = "focused" }
                         }
                         self.finish(cmd, result)

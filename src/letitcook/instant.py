@@ -171,7 +171,7 @@ class Intent:
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     browser: bool = False  # a browser phrase, as distinct from an explicit key chord
-    find_menu: bool = False  # use only the Mac's verified Find menu item
+    menu: str | None = None  # require a native Mac menu item, never type the chord
     tab_action: str | None = None  # next, previous or new, never an explicit key chord
     point_id: str | None = None  # the Mac retains the window for this push-to-talk request
     also: tuple[str, ...] = ()  # further named apps in the same request
@@ -191,7 +191,9 @@ class Intent:
 
     @property
     def shortcut_effect(self) -> tuple[str, str] | None:
-        if self.find_menu or self.browser and self.keys == ("cmd", "f"):
+        if self.menu == "save":
+            return "save", "clean"
+        if self.menu == "find" or self.browser and self.keys == ("cmd", "f"):
             return "find", "focused"
         return ("tab", self.tab_action) if self.tab_action else None
 
@@ -268,6 +270,12 @@ _ZH_FOLDER = re.compile(r"(?:音[乐樂]|下[载載])\s*(?:文件|[资資]料)[�
 _ZH_TASK = re.compile("然[后後]|[并並]且|再[点點按]|[，、；。！？]")
 _ZH_FIND = re.compile(
     r"(?:帮我|幫我)?(?:打开|打開|开启|開啟|显示|顯示)(?:查找|寻找|尋找)(?:栏|欄|列|框|窗口|视窗|視窗|对话框|對話框|功能)"
+)
+
+
+_SAVE = re.compile(
+    r"save (?:this|the current) (?:document|file)|guarda (?:este documento|este archivo)|"
+    r"(?:帮我|幫我)?(?:保存|存储|儲存)(?:当前|當前|目前|这份|這份|这个|這個)(?:文档|文檔|文件)"
 )
 
 
@@ -521,7 +529,7 @@ def _action_phrase(s: str) -> bool:
         or re.fullmatch(r"type \w+", s, re.I)
         or (re.fullmatch(r"open(?:\s+\w+){1,4}", s, re.I) and not _TASKY.search(s))
         or re.fullmatch(r"open \w+ (?:and|in) \w+", s, re.I)
-        or match(s, activate=True, find_menu=True)
+        or match(s, activate=True, find_menu=True, save_menu=True)
     )
 
 
@@ -737,6 +745,7 @@ def match(
     app: str | None = None,
     activate: bool = False,
     find_menu: bool = False,
+    save_menu: bool = False,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -744,7 +753,7 @@ def match(
     session; "again" and "a little more" match only within 15 s of it.
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Page navigation requires a browser.
-    A Mac document window can separately offer its native Find command.
+    A Mac document window can separately offer native Find and Save commands.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -754,6 +763,8 @@ def match(
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     phrase = request.rstrip("。！.!")
+    if save_menu and not is_browser(app) and _SAVE.fullmatch(phrase.lower()):
+        return Intent("press", keys=("cmd", "s"), menu="save")
     if activate and (name := _switch(phrase)):
         return Intent("switch", text=name)
     if (m := _DIGIT_KEY.fullmatch(phrase.lower())) and (digit := _DIGITS.get(m[m.lastindex])):
@@ -827,7 +838,7 @@ def match(
             action = "find" if m.lastgroup == "find_bar" else m.lastgroup
             if action in BROWSER_ONLY and not is_browser(app):
                 if find_menu and m.lastgroup == "find_bar":
-                    return Intent("press", keys=("cmd", "f"), find_menu=True)
+                    return Intent("press", keys=("cmd", "f"), menu="find")
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None

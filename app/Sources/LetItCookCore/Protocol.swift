@@ -512,6 +512,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var keys_front: Bool? = nil
     /// A supported document window is available for a native Find action.
     public var find_menu: Bool? = nil
+    /// Native document save can be requested. No file identity crosses the wire.
+    public var save_menu: Bool? = nil
     /// Session-local foreground revision, never a process identifier.
     public var front_revision: UInt32? = nil
     public var pointer: Point
@@ -671,6 +673,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var edit_only: Bool?
     /// Require a verified Find menu item. Never synthesize the shortcut.
     public var find_menu: Bool?
+    /// Use only the reported document and its enabled Save item.
+    public var save_menu: Bool?
     /// Only semantic tab requests ask for a selection check.
     public var tab_action: String?
     /// The push-to-talk event whose window the Mac must still see at this point.
