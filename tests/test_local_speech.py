@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -55,6 +56,67 @@ def test_install_downloads_a_pinned_revision_and_reports_progress(files):
     assert not local_speech.installed(SPEC)
 
 
+def test_speech_worker_loads_only_the_local_path_and_public_imports_still_work():
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            """
+import sys
+sys.path.insert(0, sys.argv[1])
+from letitcook.audio import worker
+assert 'httpx' not in sys.modules
+assert all('letitcook.audio.' + name not in sys.modules for name in ('voice', 'early', 'stt'))
+from letitcook import audio
+from letitcook.audio import *
+assert all(globals()[name] is getattr(audio, name) for name in audio.__all__)
+assert not hasattr(audio, 'absent')
+from letitcook import cli, server
+from letitcook.audio.stt import can_retry_locally, LocalSpeechError
+from letitcook.server.session import _transcription_error
+from letitcook.providers import provider_lifetime
+import asyncio
+async def offline():
+    async with provider_lifetime():
+        cfg = cli._config_from_args(cli.build_parser().parse_args(["serve", "--stt", "off", "--provider", "fake"]))
+        cli.serve_notes(cfg)
+        cfg.stt = "sensevoice:small"
+        assert can_retry_locally(cfg, LocalSpeechError("missing"))
+        assert not can_retry_locally(cfg, RuntimeError("malformed reply"))
+        assert "On-device" in _transcription_error(cfg.stt, RuntimeError())
+        assert "httpx" not in sys.modules
+asyncio.run(offline())
+assert "httpx" not in sys.modules and "letitcook.providers.chatgpt" not in sys.modules
+""",
+            str(Path(local_speech.__file__).resolve().parents[2]),
+        ],
+        check=True,
+    )
+
+
+def test_install_keeps_verified_files_and_repairs_only_corrupt_ones(files, monkeypatch):
+    with web(files) as client:
+        folder = local_speech.install(SPEC, http=client)
+    stats = {name: (folder / name).stat() for name in files}
+    with monkeypatch.context() as m:
+        m.setattr(httpx, "Client", lambda **kw: pytest.fail("started HTTP for a verified model"))
+        m.setattr(local_speech.tempfile, "mkstemp", lambda **kw: pytest.fail("rewrote a verified file"))
+        steps = []
+        assert local_speech.install(SPEC, steps.append) == folder
+        assert steps == sorted(steps) and steps[-1] == 1
+    assert all((folder / name).stat().st_mtime_ns == stat.st_mtime_ns for name, stat in stats.items())
+    (folder / "vocab.txt").write_bytes(b"q" * len(files["vocab.txt"]))
+    seen = []
+    with web(files, seen) as client:
+        local_speech.install(SPEC, http=client)
+        assert not client.is_closed
+    assert len(seen) == 1 and seen[0].endswith("/vocab.txt")
+    assert (folder / "a.onnx").stat().st_ino == stats["a.onnx"].st_ino
+    assert (folder / "vocab.txt").read_bytes() == files["vocab.txt"]
+
+
 def test_overlapping_speech_installs_keep_each_download_intact(files):
     second_folder = None
 
@@ -71,6 +133,30 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
     assert folder == second_folder
     assert all((folder / name).read_bytes() == data for name, data in files.items())
     assert not list(folder.glob("*.part"))
+
+
+def test_reinstall_detaches_links_without_downloading(files, tmp_path):
+    with web(files) as client:
+        folder = local_speech.install(SPEC, http=client)
+    for name in files:
+        target = folder / name
+        source = target.rename(tmp_path / name)
+        (target.hardlink_to if name == "a.onnx" else target.symlink_to)(source)
+    with web({}) as client:
+        local_speech.install(SPEC, http=client)
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(b"replaced")
+        assert (folder / name).read_bytes() == data
+
+
+def test_install_can_reuse_all_files_from_a_single_pass_iterator(files, tmp_path):
+    other = tmp_path / "other"
+    (other / "tiny/onnx").mkdir(parents=True)
+    for name, (remote, _, _) in local_speech.MODELS[SPEC].files.items():
+        (other / "tiny" / remote).write_bytes(files[name])
+    with web({}) as client:
+        local_speech.install(SPEC, copies=iter([other]), http=client)
+    assert local_speech.installed(SPEC)
 
 
 def test_a_wrong_or_failed_download_never_looks_installed(files):

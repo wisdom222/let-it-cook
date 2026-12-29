@@ -8,6 +8,7 @@ whole hint in at most 40 characters, and the longer reason goes to brain.log.
 
 import asyncio
 import socket
+from pathlib import Path
 
 import httpx
 import pytest
@@ -25,13 +26,15 @@ LIMIT = 40  # app/Sources/LetItCookCore/CompanionNotice.swift: limit
 
 
 def test_overlay_limit_matches_the_app():
-    swift = open("app/Sources/LetItCookCore/CompanionNotice.swift").read()
+    swift = Path("app/Sources/LetItCookCore/CompanionNotice.swift").read_text()
     assert f"public static let limit = {LIMIT}" in swift
     assert OVERLAY_CHARS == LIMIT
 
 
 def _listen(cfg, monkeypatch, stt=None, start=None, capsys=None):
     """Run Session.listen once; return the single error event and brain.log."""
+    # Test the original error even on a Mac with a fallback recognizer installed.
+    monkeypatch.setattr(stt_mod.local_speech, "installed", lambda _: False)
 
     async def run():
         s = Session(cfg)
@@ -84,7 +87,6 @@ def test_no_local_whisper_server_fits_and_logs_the_detail(offline, monkeypatch, 
     assert len(err["message"]) <= LIMIT
     # The detail is in brain.log (stderr) and last_error, not in the overlay.
     log = capsys.readouterr().err
-    # Windows times out on a closed loopback port; macOS and Linux refuse the connection.
     assert any(f"No local Whisper server answers at 127.0.0.1:{port} ({e})" in log for e in CONNECT_FAILS)
     assert f"127.0.0.1:{port}" in last_error and "Settings > Voice" in last_error
 
@@ -193,7 +195,7 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
             # Past the 120 s cap.
             s.cfg.stt = "deepseek:asr"
             monkeypatch.setattr(Config, "api_key", lambda self, vendor: "test-key")
-            monkeypatch.setattr(stt_mod, "client", lambda *_a, **_k: pytest.fail("audio was sent"))
+            monkeypatch.setattr("letitcook.providers._http.client", lambda *_a, **_k: pytest.fail("audio was sent"))
             chunk = b"\x00\x10\x00\xf0" * 12000  # 1 s at 24 kHz
             for i in range(121):
                 await ws.send(HEADER.pack(2, i * 1000, i + 2) + chunk)

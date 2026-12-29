@@ -38,6 +38,12 @@ make bench-speech SPEECH_MODEL=whisper:small
 
 For the original recognizer, put the reviewed Freefall revision's `src` directory on `PYTHONPATH` and point `FREEFALL_MODELS_DIR` to the directory containing the same Whisper model folder. Run `.venv/bin/python scripts/bench_speech.py whisper:small --reference --auto`. The script flags wrong direct actions, actions triggered by negative or stop examples, and failures on three extra audio fixtures. Transcription misses are reported separately.
 
+### Service startup and model installation
+
+With the bundled CPython 3.13.18, 20 alternating pairs of fresh processes compared [f250276](https://github.com/wisdom222/let-it-cook/commit/f250276) with deferred speech and HTTP imports. Median worker import and exit took 59.1 and 34.0 ms before loading weights. The service reported ready at 96.3 and 86.5 ms, then completed a synthetic “打开 Safari” request at 101.7 and 91.8 ms from launch. Each run used a fresh owner proof, a generated frame, a local checker and a dry-run receipt. Median service RSS after the receipt was 43.0 and 39.7 MiB. This excludes GUI launch, cloud connections and real app input.
+
+Seven paired offline reinstalls of SenseVoice Small verified both SHA-256 digests. Keeping validated files in place reduced replaced file sizes from 239,549,735 bytes to zero and median install time from 102.4 to 80.1 ms. The byte counts describe changes of inode. Physical disk traffic depends on the filesystem.
+
 ### Stopping during speech model startup
 
 A separate client opened an authenticated dry-run WebSocket and requested Stop over the Mac control socket for 1.3 seconds during each launch. It waited 6 ms after each acknowledgement. The first request also checked for the Paused label. Five alternating pairs per model used the same bundled CPython 3.13.18 and installed weights. Counts vary because the client waits for a reply.

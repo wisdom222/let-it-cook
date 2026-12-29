@@ -895,10 +895,8 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     used to answer every extra chunk with "Invalid event or busy session".
     Now the rest is dropped quietly, the end says so plainly, and no audio
     leaves the Mac."""
-    from letitcook.audio import stt as stt_mod
-
     sent = []
-    monkeypatch.setattr(stt_mod, "client", lambda *_a, **_k: sent.append(1))  # any request would land here
+    monkeypatch.setattr("letitcook.providers._http.client", lambda *_a, **_k: sent.append(1))
 
     async def run():
         async with client() as (ws, s):

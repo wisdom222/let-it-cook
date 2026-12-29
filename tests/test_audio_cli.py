@@ -302,7 +302,7 @@ def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
-            monkeypatch.setattr(stt_mod, "client", lambda _: mock_client)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: mock_client)
             rec = stt_mod.make_stt(cfg.stt, cfg)
             assert await rec.transcribe(pcm, RATE) == "test transcript"
 
@@ -343,7 +343,7 @@ def test_gemini_stt_mocked(monkeypatch):
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
-        with patch.object(stt_mod, "client", return_value=mock_client):
+        with patch("letitcook.providers._http.client", return_value=mock_client):
             rec = stt_mod.make_stt("gemini:gemini-3.5-flash-lite", Config())
             text = asyncio.run(rec.transcribe(tone(0.1), RATE))
     finally:
@@ -372,7 +372,7 @@ def test_gemini_stt_never_submits_a_partial_transcript(monkeypatch, candidate):
     async def run():
         transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"candidates": [candidate]}))
         async with httpx.AsyncClient(transport=transport) as c:
-            monkeypatch.setattr(stt, "client", lambda _: c)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: c)
             rec = stt.GeminiTranscription("demo", "stub", "https://example.invalid")
             with pytest.raises(RuntimeError):
                 await rec.transcribe(tone(0.1), RATE)
@@ -402,7 +402,7 @@ def _stt_capture(monkeypatch, spec, env=None):
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
-        with patch.object(stt_mod, "client", return_value=mock_client):
+        with patch("letitcook.providers._http.client", return_value=mock_client):
             rec = stt_mod.make_stt(spec, Config())
             text = asyncio.run(rec.transcribe(tone(0.1), RATE))
     finally:
@@ -449,7 +449,7 @@ def test_deepseek_stt_mocked(monkeypatch):
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-            with patch.object(stt_mod, "client", return_value=c):
+            with patch("letitcook.providers._http.client", return_value=c):
                 rec = stt_mod.make_stt("deepseek:asr", Config())
                 text = await rec.transcribe(tone(0.1), RATE)
                 with pytest.raises(RuntimeError, match="429: slow down"):
@@ -480,7 +480,7 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-            with patch.object(stt_mod, "client", return_value=c):
+            with patch("letitcook.providers._http.client", return_value=c):
                 rec = stt_mod.make_stt("deepseek:asr", Config())
                 assert await rec.transcribe(silence(120), RATE) == "ok"  # exactly the cap is fine
                 with pytest.raises(

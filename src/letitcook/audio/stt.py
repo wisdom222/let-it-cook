@@ -27,10 +27,7 @@ import re
 import time
 from typing import Protocol
 
-import httpx
-
 from ..config import Config, split_spec
-from ..providers._http import _safe_error_text, client
 from . import local_speech
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 from .sources import resample, write_wav
@@ -136,6 +133,8 @@ class _RemoteTranscription:
         return not self._key
 
     async def _post(self, path, **kwargs):
+        from ..providers._http import _safe_error_text, client
+
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(f"{self.base_url}/{path}", timeout=30.0, **kwargs)
         self.last_ms = (time.perf_counter() - t0) * 1000
@@ -240,6 +239,8 @@ def loopback_url(url: str) -> str:
     Only literal 127.0.0.0/8 or ::1 pass: a name such as "localhost" could be
     pointed elsewhere in /etc/hosts, and anything else would send the audio
     off the Mac."""
+    import httpx
+
     try:
         u = httpx.URL(url)
     except Exception as exc:
@@ -268,16 +269,18 @@ class LocalWhisper(OpenAITranscription):
         super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
         self.timeout_s = timeout_s
 
-    @property
-    def key_missing(self) -> bool:
-        return False  # a Whisper server on this Mac takes no key
+    key_missing = False
 
-    def _client(self) -> httpx.AsyncClient:
+    def _client(self):
+        import httpx
+
         return httpx.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=httpx.Timeout(self.timeout_s, connect=2.0)
         )
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
+        import httpx
+
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
@@ -298,7 +301,7 @@ class LocalWhisper(OpenAITranscription):
                 "in Settings > Voice.",
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.is_redirect or 300 <= resp.status_code < 400:
+        if resp.is_redirect:
             # The audio reached the loopback server; only the redirect is not followed.
             raise LocalSpeechError(
                 f"Local Whisper redirected (HTTP {resp.status_code}).",
@@ -324,6 +327,8 @@ async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
 
     Asks for a tiny GET (the model list when the server has one, else its
     front page); sends no audio. Same loopback, no-redirect, no-proxy rules."""
+    import httpx
+
     try:
         base = loopback_url(base_url)
     except LocalURLError as exc:
@@ -416,11 +421,13 @@ def voice_stays_local(config: Config) -> bool:
 
 def can_retry_locally(config: Config, error: Exception) -> bool:
     """Never reinterpret a refusal, silence or an unreadable answer."""
-    return not config.ptt_disabled and (
-        isinstance(error, (SpeechUnavailable, httpx.TransportError))
-        or isinstance(error, LocalSpeechError)
-        and is_local(config.stt)
-    )
+    if config.ptt_disabled:
+        return False
+    if is_local(config.stt):
+        return isinstance(error, LocalSpeechError)
+    import httpx
+
+    return isinstance(error, (SpeechUnavailable, httpx.TransportError))
 
 
 def local_backup(config: Config, error: Exception) -> LocalTranscription | None:

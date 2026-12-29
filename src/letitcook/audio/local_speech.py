@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib.metadata
 import itertools
 import os
 import shutil
@@ -26,10 +25,12 @@ import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 RATE = 16_000
 SHORT_AUDIO_S = 25  # one unbroken SenseVoice request
@@ -217,11 +218,11 @@ def python_supported() -> bool:
 def runtime_available() -> bool:
     """Whether the `local-stt` extra is installed. pip and uv write INSTALLER
     after a package's files, so an interrupted install does not count."""
+    from importlib import metadata
+
     try:
-        return all(
-            importlib.metadata.distribution(d).read_text("INSTALLER") for d in ("onnx-asr", "onnxruntime", "numpy")
-        )
-    except importlib.metadata.PackageNotFoundError:
+        return all(metadata.distribution(d).read_text("INSTALLER") for d in ("onnx-asr", "onnxruntime", "numpy"))
+    except metadata.PackageNotFoundError:
         return False
 
 
@@ -262,8 +263,9 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http
     try:
+        sources = tuple(other_copies() if copies is None else copies)
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
 
@@ -280,39 +282,48 @@ def install(
                                 return False
                             f.write(chunk)
                             digest.update(chunk)
-                            progress(min(1.0, (done + got) / total))
-                    if digest.hexdigest() != sha:
+                            if got < size:
+                                progress((done + got) / total)
+                    if got != size or digest.hexdigest() != sha:
                         return False
                     part.replace(target)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
 
-            def read(path: Path) -> Iterable[bytes]:
+            for path in (target, *(d / model.folder / remote for d in sources)):
+                if not path.is_file() or path.stat().st_size != size:
+                    continue
                 with path.open("rb") as f:
-                    while chunk := f.read(CHUNK):
-                        yield chunk
+                    # Keep a verified private copy. Detach links via the atomic writer.
+                    if path == target and not path.is_symlink() and os.fstat(f.fileno()).st_nlink == 1:
+                        if hashlib.file_digest(f, "sha256").hexdigest() == sha and os.path.samestat(
+                            path.lstat(), os.fstat(f.fileno())
+                        ):
+                            break
+                    elif save(iter(partial(f.read, CHUNK), b"")):
+                        break
+            else:
+                import httpx
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
-            try:
-                ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
-                if not ok:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
-                    ) as resp:
+                try:
+                    if client is None:
+                        client = httpx.Client(follow_redirects=True, timeout=30.0)
+                    url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
+                    with client.stream("GET", url) as resp:
                         resp.raise_for_status()
-                        ok = save(resp.iter_bytes(CHUNK))
-            except httpx.HTTPError as exc:
-                raise LocalSpeechError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
-                ) from exc
-            if not ok:
-                raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                        if not save(resp.iter_bytes(CHUNK)):
+                            raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                except httpx.HTTPError as exc:
+                    raise LocalSpeechError(
+                        f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                    ) from exc
             done += size
+            progress(done / total)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
-        if http is None:
+        if http is None and client is not None:
             client.close()
     return folder
 

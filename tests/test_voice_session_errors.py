@@ -116,7 +116,7 @@ def test_transcription_failure_and_retry(session, monkeypatch, failure, reason):
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: client)
             await session.listen(SPEECH)
             session.start.assert_not_awaited()
             session.emit.assert_awaited_once()
@@ -188,7 +188,7 @@ def test_service_outage_uses_one_installed_model_and_keeps_the_point(session, mo
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
-            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: client)
             monkeypatch.setattr(local_speech, "installed", lambda name: name != "parakeet:v3")
             with patch.object(local_speech, "_run", return_value="click here") as local:
                 await session.listen(RECOVERY_AUDIO, point=point)
@@ -226,7 +226,7 @@ def test_rejected_or_empty_transcripts_are_not_reinterpreted(session, monkeypatc
     async def run():
         client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(status, json=data)))
         async with client:
-            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: client)
             monkeypatch.setattr(local_speech, "installed", lambda _: True)
             with patch.object(local_speech, "_run", return_value="click here") as local:
                 await session.listen(SPEECH, request_id="ptt")
@@ -249,7 +249,7 @@ def test_failed_or_empty_complete_early_recording_is_not_uploaded_again(session,
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            monkeypatch.setattr(stt, "client", lambda _: client)
+            monkeypatch.setattr("letitcook.providers._http.client", lambda _: client)
             monkeypatch.setattr(local_speech, "installed", lambda _: True)
             early = EarlyTranscriber(stt.make_stt(session.cfg.stt, session.cfg), RATE)
             pcm = feed_all(early, voiced(600), quiet(400))

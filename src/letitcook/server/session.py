@@ -137,12 +137,12 @@ def _fit(*lines: str) -> str:
 
 def _transcription_error(spec: str, exc: Exception) -> str:
     """Keep the reason visible in the app's 40-character overlay."""
+    if is_local(spec):
+        return "On-device speech failed. Try typing."
     import httpx
 
     from ..audio.voice import stt_failure_reason
 
-    if is_local(spec):
-        return "On-device speech failed. Try typing."
     # Local Whisper wraps transport errors with the server address.
     if isinstance(exc.__cause__, httpx.TransportError):
         exc = exc.__cause__

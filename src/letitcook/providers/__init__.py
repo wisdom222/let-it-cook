@@ -48,9 +48,13 @@ async def provider_lifetime():
     try:
         yield
     finally:
-        from . import _http, chatgpt
-
-        await asyncio.gather(_http.aclose_all(), chatgpt.close_all())
+        # Only imported adapters can own connections. Offline commands need neither.
+        closing = []
+        if http := globals().get("_http"):
+            closing.append(http.aclose_all())
+        if codex := globals().get("chatgpt"):
+            closing.append(codex.close_all())
+        await asyncio.gather(*closing)
 
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
