@@ -151,7 +151,7 @@ class OpenAIRealtimeBackend(LiveSocket):
         )
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        current = utterance = None
+        current = utterance = finished = None
         closed = deque(maxlen=8)
         ws = self._ws
         while ws is not None and self._ws is ws:
@@ -171,7 +171,9 @@ class OpenAIRealtimeBackend(LiveSocket):
             kind = ev.get("type", "")
             item = ev.get("item_id")
             # A late transcript or end cannot finish the current utterance.
-            same_input = not item or not utterance or item == utterance
+            same_input = not utterance or item == utterance
+            if item and item == finished and kind.startswith("conversation.item.input_audio_transcription."):
+                continue
             if kind == "response.created":
                 current = (ev.get("response") or {}).get("id")
             elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
@@ -180,9 +182,16 @@ class OpenAIRealtimeBackend(LiveSocket):
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta" and same_input:
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
-            elif kind == "conversation.item.input_audio_transcription.completed" and same_input:
-                yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
+            elif same_input and kind in (
+                "conversation.item.input_audio_transcription.completed",
+                "conversation.item.input_audio_transcription.failed",
+            ):
+                finished = item
+                words = ev.get("transcript") if kind.endswith(".completed") else ""
+                yield LiveEvent("transcript_in", text=words if isinstance(words, str) else "", final=True)
             elif kind == "input_audio_buffer.speech_started":
+                if item and item == utterance:
+                    continue
                 utterance = item
                 self._interruptions += 1
                 if current and current not in closed:

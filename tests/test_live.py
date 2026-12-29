@@ -17,7 +17,7 @@ from letitcook.decide.base import Answer
 from letitcook.decide.local import LocalDecider
 from letitcook.elements import ElementStore
 from letitcook.live import Resolver, make_backend, match_ax
-from letitcook.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
+from letitcook.live.agent import INTERRUPTED, LiveAgent, act_failed, voiced
 from letitcook.live.base import LiveEvent, Usage, resample_pcm16
 from letitcook.live.fake import FakeLiveBackend
 from letitcook.live.gemini import GeminiLiveBackend, usage_from
@@ -2153,11 +2153,7 @@ def test_a_repeat_guard_skip_counts_as_not_run():
 def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
     async def run(name):
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -2179,11 +2175,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
 def test_tool_act_does_not_stop_after_typing_those_words():
     async def run():
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -2432,13 +2424,14 @@ def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_i
                         await s.start(text, user=True)
                 assert not (await s.live.tool_task("delegate", "send the invoice"))["ok"]
                 assert (await asyncio.create_task(s.live_act(["press return"])))[0].startswith("busy")
-                # A valid Live draw waits behind the pending act: nothing is drawn or asked.
+                # A valid Live draw is refused immediately. Nothing is drawn or asked.
                 await s.live._on_event(
                     LiveEvent("tool_call", call_id="d1", name="draw", args={"lines": ["box 1 1 20 20"]})
                 )
                 (drawing,) = s.live.tasks - {act}
-                await asyncio.sleep(0.05)
-                assert not drawing.done() and s.acting_owner is act
+                await drawing
+                assert s.live._answered["d1"] == INTERRUPTED and s.acting_owner is act
+                assert not act.done() and ask["confirm_id"] in s.pending
                 with pytest.raises(ValueError, match="busy"):
                     await s.insert_answer("hello")
                 with pytest.raises(ValueError, match="busy"):
@@ -2529,6 +2522,128 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup(spoken):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("end", ["approve", "refuse", "spoken", "close"])
+def test_live_confirmation_stops_uploads_until_a_new_full_frame(monkeypatch, end):
+    async def run():
+        s, sent = live_confirm_session(monkeypatch)
+        s.emit_media = AsyncMock()
+        await s.live_start(speak=True)
+        a = s.live
+        a.backend.max_fps, a.idle_gap_s, a.backend.idle_s = 1000, 0, 100
+        a.backend.send_audio = AsyncMock()
+        frames = asyncio.Queue()
+        a.refs["t1"] = object()
+
+        async def upload(frame, note=""):
+            frames.put_nowait((frame.seq, note))
+            return True
+
+        def push(ts, captured):
+            metadata = dict(client_ts=ts, captured=captured, meta_received=True)
+            return s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now(), meta=metadata))
+
+        a.backend.send_frame = upload
+        a.tool_find = AsyncMock()
+        try:
+            assert await frames.get() == (s.ring.seq, "")
+            await a._on_event(LiveEvent("tool_call", name="act", call_id="a", args={"lines": ["press tab"]}))
+            prompt = await next_of(sent, "confirm.request")
+            waiting = push(10, 10)
+            assert not a.refs and not a._ready(waiting)
+            assert a.feed_audio(silence(0.02))
+            await asyncio.sleep(0)
+            a.backend.send_audio.assert_awaited_once()
+            await a._on_event(LiveEvent("audio_out", audio=tone(0.02)))
+            await a._on_event(LiveEvent("tool_call", name="find", call_id="f"))
+            await a._tool_tasks["f"]
+            assert not a._answered["f"]["ok"]
+            a.tool_find.assert_not_awaited()
+            s.emit_media.assert_not_awaited()
+            if end == "spoken":
+                await a._on_event(LiveEvent("transcript_in", text="停止", final=True))
+            elif end == "close":
+                await s.live_stop()
+            else:
+                s.resolve(prompt["confirm_id"], end == "approve")
+                if end == "approve":
+                    cmd = (await next_of(sent, "computer.commands"))["cmds"][0]
+                    s.resolve(cmd["cmd_id"], {"ok": True, "at": 10, "observed": {"via": "pid-events"}})
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert not a._ready(push(11, 9)) and frames.empty()
+            fresh = push(12, 12)
+            if end in ("spoken", "close"):
+                assert not a._ready(fresh) and a.frame_task.done()
+            else:
+                assert await frames.get() == (fresh.seq, "")
+                assert len(a.loops) == 3 and not a._turn_tools
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("when", ["queued", "during", "in_reply", "same_batch"])
+@pytest.mark.parametrize("approve", [True, False])
+def test_a_live_answer_applies_only_to_the_displayed_command(monkeypatch, when, approve):
+    from letitcook.safety.gate import SafetyGate, Verdict
+
+    async def run():
+        s, sent = live_confirm_session(monkeypatch)
+        posted = []
+        emit = s.emit
+
+        async def assess(self, cmd, *args, **kwargs):
+            return Verdict("confirm" if cmd.verb == "type" else "allow")
+
+        async def record(kind, **data):
+            if kind == "computer.commands":
+                cmd = data["cmds"][0]
+                posted.append(cmd["line"])
+                s.resolve(cmd["cmd_id"], {"ok": True, "at": 1, "observed": {"via": "pid-events"}})
+            else:
+                await emit(kind, **data)
+
+        monkeypatch.setattr(SafetyGate, "assess", assess)
+        s.emit = record
+        await s.live_start()
+        a = s.live
+        first, other = 'type "sample"', "press tab"
+
+        async def act(cid, lines):
+            await a._on_event(LiveEvent("tool_call", call_id=cid, name="act", args={"lines": lines}))
+
+        try:
+            await act("first", [first, other] if when == "same_batch" else [first])
+            if when == "queued":
+                await act("other", [other])
+            ask = await next_of(sent, "confirm.request")
+            if when == "during":
+                await act("other", [other])
+                await asyncio.sleep(0)
+            s.resolve(ask["confirm_id"], approve)
+            if when == "in_reply":
+                await act("other", [other])
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            expected = [first] if approve else []
+            assert posted == expected
+            assert len(a.backend.results) == (1 if when == "same_batch" else 2)
+            if when != "same_batch":
+                assert a._answered["first"]["ok"] is approve and not a._answered["other"]["ok"]
+                await act("other", [other])
+                await asyncio.gather(*a.tasks)
+                assert posted == expected
+            else:
+                assert not a._answered["first"]["ok"] and len(a._answered["first"]["done"]) == 1
+            s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+            await act("new", ["press right"])
+            await asyncio.gather(*a.tasks)
+            assert posted == [*expected, "press right"]
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
 def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch):
     async def run():
         s, sent = live_confirm_session(monkeypatch)
@@ -2547,10 +2662,10 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
                     json.dumps(dict(type="confirm.reply", data=dict(confirm_id=ask["confirm_id"], approved=False)))
                 )
                 await asyncio.gather(*s.live.tasks, return_exceptions=True)
-                (denied, queued_act, queued_draw) = s.live.backend.results
-                assert denied[0] == "act" and not denied[1]["ok"] and "denied" in denied[1]["error"], denied
-                assert queued_act == ("act", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
-                assert queued_draw == ("draw", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
+                assert len(s.live.backend.results) == 3
+                denied = s.live._answered["a1"]
+                assert not denied["ok"] and "denied" in denied["error"]
+                assert s.live._answered["a2"] == s.live._answered["d1"] == INTERRUPTED
                 # Only the denied line was asked about, and nothing reached the app.
                 assert all(k != "confirm.request" for k, _ in list(sent._queue))
                 assert all(k != "computer.commands" for k, _ in list(sent._queue))
@@ -2560,6 +2675,10 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
                 await s.live._on_event(
                     LiveEvent("tool_call", call_id="a3", name="act", args={"lines": ["press return"]})
                 )
+                await asyncio.sleep(0)
+                assert not any(k == "confirm.request" for k, _ in list(sent._queue))
+                assert not s.live._ready(s.ring.newest())  # pre-review frames cannot authorize new calls
+                s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
                 again = await next_of(sent, "confirm.request")
                 assert again["confirm_id"] != ask["confirm_id"]
                 await s.stop()
@@ -2826,11 +2945,138 @@ def test_realtime_interrupted_tool_answers_once_without_requesting_old_speech(pr
         await asyncio.gather(*a.tasks)
         a.tool_act.assert_not_awaited()
         await a._on_event(LiveEvent("tool_call", name="act", call_id="new"))
+        await asyncio.sleep(0)
+        a.tool_act.assert_not_awaited()
+        await a._on_event(LiveEvent("transcript_in", text="press tab", final=True))
         await asyncio.gather(*a.tasks)
+        a.tool_act.assert_awaited_once()
         ack, new, response = [json.loads(c.args[0]) for c in backend._ws.send.await_args_list]
         assert ack["item"]["call_id"] == "old" and json.loads(ack["item"]["output"])["interrupted"]
         assert new["item"]["call_id"] == "new" and response == {"type": "response.create"}
         await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["stop", "请停止", "不要打开日历", "[BLANK_AUDIO]", "", None, "press tab"])
+@pytest.mark.parametrize("after", ["end", "waiting"])
+def test_realtime_waits_for_the_matching_transcript_before_input(outcome, after):
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        backend = OpenAIRealtimeBackend(api_key="fixture")
+        kind = "conversation.item.input_audio_transcription."
+        call = dict(
+            type="function_call", status="completed", name="act", arguments='{"lines":["press tab"]}', call_id="a"
+        )
+        packets = [
+            dict(type="input_audio_buffer.speech_started", item_id="u"),
+            dict(type="input_audio_buffer.speech_stopped", item_id="u"),
+            dict(type=kind + "completed", item_id="old", transcript="press tab"),
+            dict(type=kind + "completed", transcript="press tab"),
+            dict(type=backend.function_call_event, item=call),
+            dict(type=kind + ("failed" if outcome is None else "completed"), item_id="u", transcript=outcome),
+        ]
+        backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, packets)), send=AsyncMock())
+        s.live = a = LiveAgent(s, backend, None, None)
+        a.tool_act = AsyncMock(return_value={"ok": True})
+        events = backend.events()
+        try:
+            while True:
+                e = await anext(events)
+                await a._on_event(e)
+                if e.kind == "tool_call":
+                    break
+            if after == "waiting":
+                await asyncio.sleep(0)
+            a.tool_act.assert_not_awaited()
+            await a._on_event(await anext(events))
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert a.tool_act.await_count == int(outcome == "press tab")
+            if outcome == "press tab":
+                assert a._answered["a"]["ok"]
+            else:
+                assert not a._answered["a"]["ok"]
+                assert not any(
+                    json.loads(c.args[0])["type"] == "response.create" for c in backend._ws.send.await_args_list
+                )
+                await a._on_event(LiveEvent("tool_call", call_id="b", name="act"))
+                await asyncio.gather(*a.tasks)
+                a.tool_act.assert_not_awaited()
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("case", ["timeout", "speak", "status", "stop", "disabled", "first"])
+def test_realtime_never_reuses_a_delayed_action_for_a_different_request(monkeypatch, case):
+    from letitcook.live import agent
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        backend = OpenAIRealtimeBackend(api_key="fixture", transcribe=None if case == "disabled" else "fixture")
+        backend.send_tool_result = AsyncMock()
+        s.live = a = LiveAgent(s, backend, None, None)
+        a.tool_act = AsyncMock(return_value={"ok": True})
+        if case == "timeout":
+            monkeypatch.setattr(agent, "TRANSCRIPT_WAIT_S", 0.001)
+
+        async def speech():
+            for active in (True, False):
+                await a._on_event(LiveEvent("activity", active=active))
+
+        words = LiveEvent("transcript_in", text="Press Tab", final=True)
+        try:
+            await speech()
+            if case == "first":
+                await a._on_event(words)
+            await a._on_event(LiveEvent("tool_call", call_id="pending", name="act"))
+            await asyncio.sleep(0)
+            if case in ("disabled", "first"):
+                a.tool_act.assert_awaited_once()
+                return
+            a.tool_act.assert_not_awaited()
+            if case == "timeout":
+                await asyncio.gather(*a.tasks)
+                assert not a._answered["pending"]["ok"]
+            if case in ("status", "stop"):
+                await a._on_event(LiveEvent("tool_call", call_id="control", name="task", args={"op": case}))
+                await a._tool_tasks["control"]
+                assert a._answered["control"]["ok"]
+            if case == "speak":
+                await speech()
+            await a._on_event(words)
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert a.tool_act.await_count == int(case == "status")
+            await a._on_event(LiveEvent("tool_call", call_id="pending", name="act"))
+            await asyncio.gather(*a.tasks)
+            assert a.tool_act.await_count == int(case == "status")
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+@pytest.mark.parametrize("first", ["completed", "failed"])
+def test_realtime_ignores_a_second_final_for_the_same_speech(first):
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="fixture")
+        kind = "conversation.item.input_audio_transcription."
+        packets = [
+            dict(type="input_audio_buffer.speech_started", item_id="u"),
+            dict(type=kind + first, item_id="u", transcript="stop"),
+            dict(type=kind + "completed", item_id="u", transcript="press return"),
+            dict(type=kind + "delta", item_id="u", delta="late"),
+            dict(type="input_audio_buffer.speech_started", item_id="next"),
+            dict(type=kind + "completed", item_id="next", transcript="hello"),
+        ]
+        backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, packets)))
+        events = backend.events()
+        for expected in ("stop" if first == "completed" else "", "hello"):
+            assert await anext(events) == LiveEvent("activity", active=True)
+            assert await anext(events) == LiveEvent("transcript_in", final=True, text=expected)
 
     asyncio.run(run())
 

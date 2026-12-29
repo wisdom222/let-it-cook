@@ -11,7 +11,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from dataclasses import asdict, replace
 
 from websockets.exceptions import ConnectionClosed
@@ -423,11 +423,12 @@ class Session:
 
     async def _confirmation(self, summary, cmd_id=None, **options):
         key = uuid.uuid4().hex
-        await self.label("Waiting for you")
-        reply = await self.request(
-            key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60, **options
-        )
-        await self.label("Working" if cmd_id else "Listening")
+        with self.live.review() if self.live else nullcontext():
+            await self.label("Waiting for you")
+            reply = await self.request(
+                key, "confirm.request", 60, confirm_id=key, cmd_id=cmd_id, summary=summary, countdown_s=60, **options
+            )
+            await self.label("Working" if cmd_id else "Listening")
         return reply
 
     def resolve(self, key, value):

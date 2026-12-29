@@ -655,6 +655,9 @@ def test_token_limit_preserves_complete_actions_without_flushing_partial_coordin
 
 
 def test_a_live_tool_call_delivered_again_runs_once():
+    from types import SimpleNamespace
+
+    from letitcook.clock import SessionClock
     from letitcook.live.agent import LiveAgent
 
     ran, replies = [], []
@@ -663,13 +666,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
         async def send_tool_result(self, call_id, name, result):
             replies.append((call_id, result))
 
-    class S:
-        class clock:
-            @staticmethod
-            def now():
-                return 0.0
-
-    agent = LiveAgent(S(), Backend(), None, None)
+    agent = LiveAgent(SimpleNamespace(stopping=False, clock=SessionClock()), Backend(), None, None)
     agent.trace = []
 
     async def act(lines):

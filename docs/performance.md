@@ -649,6 +649,12 @@ In 450 further trials, a tone triggered Live over a local socket. A recording ev
 
 ### Interrupting Live input
 
+A separate Realtime simulation delivered final transcripts before and after a tool call, with stale and unidentified packets mixed in. Both builds dispatched all 320 ordinary requests. In 560 cases with a stop, correction, noise or recognition failure, the [earlier build](https://github.com/wisdom222/let-it-cook/commit/6fc88f554f2a818503111ef8da807b7c8f2bd3b0) dispatched 432 calls. Waiting for the matching transcript reduced this to zero. If the transcript arrived first, median local dispatch took 21 µs before and 24 µs afterward over 516 runs on the bundled Python 3.13.18. When a transcript arrived late, the wait added its delivery time. There was no network or actual keyboard input.
+
+We replayed 192 Live confirmations through the bundled Python 3.13.18 with a simulated Mac, a scripted provider and a gate that reviewed typing but allowed Tab. Half the prompts were approved and half declined. Extra Tab presses were in the same batch, already queued, received while the prompt was open or delivered as the answer arrived. Half the runs also replayed calls by ID.
+
+[6fc88f5](https://github.com/wisdom222/let-it-cook/commit/6fc88f554f2a818503111ef8da807b7c8f2bd3b0) sent 248 of the 384 extra keys, including 56 after a refusal. With each confirmation limited to the displayed command, none reached the simulated Mac. Both builds sent the 96 approved lines and accepted all 192 fresh requests. This measures local dispatch under controlled event ordering. It does not estimate how often real models send overlapping requests.
+
 Each configuration ran the same 26 [scenarios](../tests/test_live.py) 100 times on one Mac with a simulated Background client, scripted tool calls and a 240 × 168 JPEG per session. We counted extra commands after speech, explicit interruption or a correction. The first command in flight could still reach the client. All four configurations retained every expected command, including the new request after a correction and 700 ordinary control sequences.
 
 | Configuration | Sequences with extra input / 1,900 | Extra commands | Ordinary pair, median / p95 ms | Process CPU s / peak MB |

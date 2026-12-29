@@ -249,7 +249,9 @@ public final class ClientSession {
     private var captionTick: DispatchWorkItem? { didSet { oldValue?.cancel() } }
     private var voiceRequested: Bool
     // A stream started without voice has no audio clock. Unmuting mid-sentence waits for the next reply.
-    private var playVoice: Bool { speakLive && voiceRequested && (liveLine != nil || liveReply?.isEmpty == true) }
+    private var playVoice: Bool {
+        speakLive && voiceRequested && overlay?.model.confirm == nil && (liveLine != nil || liveReply?.isEmpty == true)
+    }
     private var captionGeneration = 0
 
     private func liveCaption() -> AudioCaption {
@@ -281,7 +283,7 @@ public final class ClientSession {
             events.liveTranscript(event)
             return
         }
-        guard event.role == "agent" else { return }
+        guard event.role == "agent", overlay?.model.confirm == nil else { return }
         var t = event
         let final = t.final == true, spoken = playVoice
         defer { if final { captionTick = nil; liveLine = nil; liveReply = "" } }
@@ -1643,6 +1645,7 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        if live != nil { resetLiveCaption() }
         passwordReview = nil
         if r.password_line != nil { sharesControls() }
         let prompt = r.password_line.flatMap(Self.passwordPrompt)

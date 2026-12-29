@@ -220,6 +220,25 @@ import LetItCookCore
         }
     }
 
+    @Test(arguments: [false, true])
+    func aLiveConfirmationClearsThePreviousReplyAndIgnoresLateCaptions(_ spoken: Bool) {
+        let s = liveSession(speak: spoken)
+        defer { s.close() }
+        var finals = [String]()
+        s.events.liveTranscript = { if $0.final == true { finals.append($0.text) } }
+        fragment(s, "old", 0)
+        s.confirm(ConfirmRequest(confirmID: "one", cmdID: "cmd", summary: "Press Tab", countdown: 10))
+        #expect(s.overlay?.model.confirm?.id == "one")
+        #expect(s.overlay?.model.bubble == nil)
+        fragment(s, "tail", 3)
+        fragment(s, "", 7, final: true)
+        #expect(s.overlay?.model.bubble == nil)
+        s.overlay?.model.answerConfirm(false)
+        fragment(s, "new", 0)
+        fragment(s, "", 3, final: true)
+        #expect(finals == ["new"])
+    }
+
     @Test func missingRepeatedOrOversizedFragmentsCannotCompleteALiveReply() {
         let s = liveSession(speak: false)
         var finals = [String]()

@@ -20,6 +20,7 @@ import math
 import re
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -61,6 +62,7 @@ If a tool fails, fix it or tell the user in a few words. If the user corrects yo
 
 LIVE_REPLY_BYTES = 64 * 1024
 LIVE_CLOSE_S = 2
+TRANSCRIPT_WAIT_S = 1.5
 
 
 def _spec(name, description, required, schema=None, **optional):
@@ -159,7 +161,6 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return rms(pcm[:4800], step=4) > threshold
 
 
-QUEUED_AFTER_DENY = "skipped: an earlier action was denied or unverified, so this one did not run"
 INTERRUPTED = {
     "ok": False,
     "interrupted": True,
@@ -276,6 +277,7 @@ class LiveAgent:
         self.ref_serial = 0
         self.tasks: set[asyncio.Task] = set()
         self._turn_tools: set[asyncio.Task] = set()
+        self._turn = 0  # Capture at arrival, before a call can wait for a screen or a lock.
         self.restate = False
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -289,14 +291,13 @@ class LiveAgent:
         self.audio_bytes = 0
         self.next_audio_seq = None
         self.act_lock = asyncio.Lock()
-        # Bumped when an act or draw line is denied. A call queued behind the
-        # denied one (waiting on act_lock) sees it change and does not run.
-        self.denials = 0
+        self.reviewing = False
         self.last_action = None
         self.deltas = getattr(session, "owner", False) and "live.delta" in session.capabilities
         self._reset_reply()
         self.user_text = ""
         self.user_speaking = False
+        self._words_due: asyncio.Event | None = None
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -304,13 +305,39 @@ class LiveAgent:
         self.agent_text = ""
         self.reply_bytes = 0
 
-    def _interrupt(self):
-        """Invalidate queued calls too, without cancelling an established planner job or its watcher."""
+    def _interrupt(self, keep=None):
+        """Invalidate queued calls without cancelling the question currently on the Mac."""
         self._reset_reply()
-        previous, self._turn_tools = self._turn_tools, set()
-        for tool in previous:
-            if not tool.cancelling():
+        self._turn += 1
+        for tool in self._turn_tools:
+            if tool is not keep and not tool.cancelling():
                 tool.cancel()
+
+    def _pause_screen(self):
+        self.refs.clear()
+        if self.loops:
+            self.frame_task.cancel()  # discard pending uploads and the crop baseline
+
+    def _resume_screen(self):
+        self.share_after = self.s.clock.now()
+        f = self.s.ring.newest()
+        self.client_after = f.meta.get("client_ts", -math.inf) + (self.share_after - f.t) if f else -math.inf
+        if self.loops:
+            self.loops.remove(self.frame_task)
+            self._start_frames()
+
+    @contextmanager
+    def review(self):
+        """Only the action on the Mac can proceed. Keep listening for a spoken stop."""
+        self.reviewing = True
+        self._interrupt(asyncio.current_task())
+        self._pause_screen()
+        try:
+            yield
+        finally:
+            self.reviewing = False
+            if not self.closed and self.share_after != math.inf:
+                self._resume_screen()
 
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
@@ -393,7 +420,13 @@ class LiveAgent:
 
     def _ready(self, frame: Frame) -> bool:
         ring = self.s.ring
-        if frame.seq != ring.seq or not ring.current(frame) or frame.t <= self.share_after:
+        if (
+            self.closed
+            or self.reviewing
+            or frame.seq != ring.seq
+            or not ring.current(frame)
+            or frame.t <= self.share_after
+        ):
             return False
         if "client_ts" not in frame.meta:
             return True
@@ -413,6 +446,7 @@ class LiveAgent:
         ring = self.s.ring
         generation, last_seq, prev = -1, 0, None
         while True:
+            _check_cancelled()
             f = await ring.wait_for(
                 lambda f, g=generation, seq=last_seq: (f.generation != g or f.seq > seq) and self._ready(f),
                 5,
@@ -503,10 +537,12 @@ class LiveAgent:
         if self.closed:
             return
         paused = self.share_after == math.inf
-        if ev.kind in ("transcript_out", "audio_out") and (paused or self.user_speaking or s.stopping):
+        if ev.kind in ("transcript_out", "audio_out") and (
+            paused or self.reviewing or self.user_speaking or s.stopping
+        ):
             return
         if ev.kind == "tool_call":
-            reply = {"ok": False, "error": "stopped by the user"} if paused else self._answered.get(ev.call_id)
+            reply = self._answered.get(ev.call_id)
             if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
@@ -518,11 +554,11 @@ class LiveAgent:
             control = (
                 ev.name == "task" and isinstance(ev.args, dict) and ev.args.get("op", "status") in ("stop", "status")
             )
-            if not control and (self.user_speaking or self.restate):
+            if paused or s.stopping or (not control and (self.reviewing or self.user_speaking or self.restate)):
                 if ev.call_id in self._answered:
                     return  # Keep any completed receipt for reconnect, without restarting speech.
                 reply = INTERRUPTED
-            turn = None if control else self._turn_tools
+            turn = None if control else self._turn
             t = asyncio.create_task(self._reply(ev, reply) if reply is not None else self._tool(ev, turn))
             self.tasks.add(t)
             if ev.call_id:
@@ -554,23 +590,19 @@ class LiveAgent:
             words = clean_transcript(ev.text) if ev.final else ""
             if ev.final:
                 self.user_speaking = False
-            if words:
-                self.restate = needs_restatement(words)
+                if words or self._words_due:
+                    self.restate = not words or needs_restatement(words)
+                if self._words_due:
+                    self._words_due.set()
+                    self._words_due = None
             if words and is_stop(words):
                 self.share_after = math.inf
-                self.refs.clear()
-                if not paused and self.loops:
-                    self.frame_task.cancel()  # also drop pending sends and the crop baseline
+                self._pause_screen()
                 await s.stop()
-            elif words and self.restate:
+            elif ev.final and self.restate:
                 self._interrupt()
-            elif words and paused:
-                self.share_after = s.clock.now()
-                f = s.ring.newest()
-                self.client_after = f.meta.get("client_ts", -math.inf) + (self.share_after - f.t) if f else -math.inf
-                if self.loops:
-                    self.loops.remove(self.frame_task)
-                    self._start_frames()
+            elif words and paused and not self.reviewing:
+                self._resume_screen()
                 if not s.turn_busy():
                     await s.label("Listening")
             if self.trace is not None:
@@ -598,6 +630,10 @@ class LiveAgent:
             if ev.active:
                 # The Mac flushes on speech start, before a provider confirms cancellation.
                 self._interrupt()
+                # Realtime may finish a tool call before transcribing "stop".
+                if getattr(self.backend, "transcribe", None):
+                    self._words_due = asyncio.Event()
+                    self.restate = False  # pending speech still requires a clear final
                 self.last_action = None  # a late transcript alone cannot clear the previous input
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
@@ -622,13 +658,21 @@ class LiveAgent:
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent, turn=None) -> None:
         if turn is not None:
-            if turn is not self._turn_tools or self.restate:
+            if turn != self._turn or self.restate:
                 return await self._reply(ev, INTERRUPTED)
-            turn.add(asyncio.current_task())
+            self._turn_tools.add(asyncio.current_task())
         t0 = self.s.clock.now()
         self.last_tool_t = t0
         self._activity.set()
         try:
+            if turn is not None and self._words_due:
+                try:
+                    async with asyncio.timeout(TRANSCRIPT_WAIT_S):
+                        await self._words_due.wait()
+                except TimeoutError:
+                    return await self._reply(ev, INTERRUPTED)
+                if turn != self._turn or self.restate or self.share_after == math.inf:
+                    return await self._reply(ev, INTERRUPTED)
             handler = getattr(self, f"tool_{ev.name}") if ev.name in _TOOL_NAMES else None
             screen = ev.name in {"find", "check", "act", "draw"} or (
                 ev.name == "task" and ev.args.get("op") == "delegate"
@@ -637,15 +681,15 @@ class LiveAgent:
                 if not await self.s.ring.wait_for(self._ready, 1.5, newest=True):
                     await self._reply(ev, {"ok": False, "error": "waiting for a new screen"})
                     return
+                if turn is not None and turn != self._turn:
+                    return await self._reply(ev, INTERRUPTED)
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
             _check_cancelled()
         except asyncio.CancelledError:
             if self.closed or ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
                 raise
-            interrupted = turn is not None and turn is not self._turn_tools
-            result = INTERRUPTED if interrupted else {"ok": False, "error": "stopped by the user"}
-            await self._reply(ev, result)
+            await self._reply(ev, INTERRUPTED)
             raise
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
@@ -653,7 +697,7 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         finally:
             if turn is not None:
-                turn.discard(asyncio.current_task())
+                self._turn_tools.discard(asyncio.current_task())
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls += 1
@@ -782,10 +826,8 @@ class LiveAgent:
             return {"ok": False, "done": [], "error": err}
         generation = self.s.ring.generation
         done: list[str] = []
-        denials = self.denials
+        turn = self._turn
         async with self.act_lock:
-            if self.denials != denials:
-                return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -797,6 +839,8 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
+                    if turn != self._turn or self.reviewing:
+                        return dict(INTERRUPTED, done=done)
                     points = []
                     resolved, err = await self._resolve_line(line, points=points)
                     if self.s.ring.blocked(generation):
@@ -814,9 +858,9 @@ class LiveAgent:
                         if status.startswith("unverified:"):
                             self.restate = True
                             self.refs.clear()
-                            self.denials += 1
+                            self._turn += 1
                         elif act_denied(status):
-                            self.denials += 1
+                            self._turn += 1
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
@@ -826,7 +870,7 @@ class LiveAgent:
         batch, err = _batch("draw", lines)
         if err:
             return {"ok": False, "done": [], "error": err}
-        denials = self.denials
+        turn = self._turn
         generation, scope = self.s.ring.generation, self.resolver.context()
         ready: list[str] = []
         for line in batch:
@@ -835,13 +879,13 @@ class LiveAgent:
                 return {"ok": False, "error": err}
             ready.append(resolved)
         async with self.act_lock:
-            if self.denials != denials:
-                return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
+            if turn != self._turn or self.reviewing:
+                return dict(INTERRUPTED, done=[])
             if self.s.ring.blocked(generation) or self.resolver.context() != scope:
                 return {"ok": False, "done": [], "error": "Screen changed. Find the target again."}
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
-                self.denials += 1
+                self._turn += 1
         failed = len(out) != len(ready) or any(map(act_failed, out))
         return {"ok": not failed, "done": out}
 

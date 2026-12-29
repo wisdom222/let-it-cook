@@ -26,7 +26,7 @@ def recording_agent():
         turns.append("taken")
         yield True
 
-    session = SimpleNamespace(ring=FrameRing(), clock=SessionClock(), live_act=act, live_turn=live_turn)
+    session = SimpleNamespace(ring=FrameRing(), clock=SessionClock(), live_act=act, live_turn=live_turn, stopping=False)
     agent = LiveAgent(session, FakeLiveBackend(), SimpleNamespace(context=lambda: None), None)
     resolve = AsyncMock(side_effect=lambda line, **_: (line, None))
     agent._resolve_line = resolve
@@ -86,6 +86,23 @@ def test_redelivered_oversized_call_never_runs_a_prefix():
         corrected = await agent.tool_act(["press tab"])
         assert corrected["ok"]
         act.assert_awaited_once_with(["press tab"])
+
+    asyncio.run(run())
+
+
+def test_a_call_received_while_stopping_cannot_run_after_stop_finishes():
+    async def run():
+        agent, act, turns, _ = recording_agent()
+        event = LiveEvent("tool_call", name="act", call_id="late", args={"lines": ["press tab"]})
+        agent.s.stopping = True
+        await agent._on_event(event)
+        agent.s.stopping = False
+        await asyncio.gather(*agent.tasks)
+        await agent._on_event(event)
+        await asyncio.gather(*agent.tasks)
+        assert not turns and len(agent.backend.results) == 2
+        assert all(reply["interrupted"] and not reply["ok"] for _, reply in agent.backend.results)
+        act.assert_not_awaited()
 
     asyncio.run(run())
 
