@@ -39,21 +39,21 @@ def test_a_second_holder_is_refused_and_the_lock_is_let_go():
 
 
 def test_another_process_holds_it_until_it_dies():
-    holder = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-c", HOLDER, str(acting.lock_path())],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
-    )
-    try:
-        assert holder.stdout.readline().strip() == "held"
-        with pytest.raises(AgentActing):
-            with acting.acting():
-                pass
-    finally:
-        holder.kill()  # no clean exit: the OS lets go of the lock
-        holder.wait(10)
+    ) as holder:
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            with pytest.raises(AgentActing):
+                with acting.acting():
+                    pass
+        finally:
+            holder.kill()  # no clean exit: the OS lets go of the lock
+            holder.wait(10)
     with acting.acting():
         pass
 

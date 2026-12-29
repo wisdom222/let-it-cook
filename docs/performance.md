@@ -686,6 +686,22 @@ In a local simulation the planner paused for 250 ms before sending more text. At
 
 Regular turns can run directly in the caller. Only overlapping verification needs a separate planner task. Across 12 alternating pairs of Python processes, each with 90 measured runs per case, the median of medians went from 154 to 129 µs for a completion alone, 271 to 247 µs for four commands arriving one character at a time, and 1,020 to 1,009 µs for 60 moves and a completion. A simulated click with an immediate positive verifier went from 443 to 299 µs. These runs exclude real inference, screen capture and OS input. [Stream tests](../tests/test_stream_repeats.py) cover cancelled reads and [session tests](../tests/test_refused_retry_asks_again.py) check refusal and recovery.
 
+### Limiting pending checks
+
+The planner now keeps at most 12 commands outstanding, including a command waiting for approval. Longer plans advance as each action finishes. A takeover ends pending risk checks. After a completion line the service still checks the stream for gaps, restarts and errors, while skipping the remaining command parsing.
+
+Six alternating pairs of Python processes compared [68cdd40](https://github.com/wisdom222/let-it-cook/commit/68cdd404d5cfce32e3715c5160b650e86f4c31a3) with this change. Values are medians of run medians in ms. Peak Python allocations come from separate tracemalloc runs. The planner, input sink and screen responses were simulated.
+
+| Plan | Earlier ms | Revised ms | Earlier peak KiB | Revised peak KiB |
+|---|---:|---:|---:|---:|
+| 8 clicks, 3 ms per risk check | 4.01 | 4.01 | 34 | 34 |
+| First of 500 clicks denied, 3 ms checks | 6.48 | 4.02 | 1,325 | 52 |
+| Completion followed by 3,500 unused lines in one chunk | 4.13 | 0.10 | 1,639 | 112 |
+| Same reply in 23-character chunks | 5.36 | 0.79 | 158 | 65 |
+| 1,000 allowed clicks with immediate checks | 11.89 | 14.72 | 2,743 | 547 |
+
+Refusing the first click started 12 checks instead of 500. The all-allowed burst traded 2.82 ms for lower peak memory. In 12,000 seeded simulations of cancellation, takeover, refusal, delayed replies and failures, the revised service started no further input or checks after cancellation. [Streaming tests](../tests/test_stream_repeats.py) cover queue limits and [preview tests](../tests/test_gate_preview.py) cover late Mac callbacks. These results exclude recognition, real model calls and macOS input.
+
 ### Waiting for a planner action
 
 The planner now shares each action's response wait with the Mac latency report. The wait starts after dispatch and can overlap the remaining model output. A frame captured before input cannot count just because its JPEG arrived late. If a qualifying frame arrives before the Mac acknowledgement, the service reports zero additional wait at acknowledgement. The app may already have spent time responding on the Mac.

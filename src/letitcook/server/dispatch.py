@@ -551,9 +551,7 @@ class SessionBrain(Brain):
 
     def _stopping(self):
         s = self.executor.s
-        # A Live interruption cancels only the owning tool. A late gate or label may have absorbed it.
-        cancelled = s.acting_owner is not None and s.acting_owner.cancelling() > 0
-        return super()._stopping() or not self._releasing and (cancelled or s.stopping or s.guard_tripped())
+        return super()._stopping() or not self._releasing and (s.stopping or s.guard_tripped())
 
     def notes_app(self):
         """The target app when the session has one (input goes only there),
@@ -628,11 +626,9 @@ class SessionBrain(Brain):
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if not self._releasing and cmd.verb != "release" and self.frame_ready and not self.frame_ready(frame):
             self._not_run(cmd)
-            if assessment:
-                assessment.cancel()
             error = self.executor.s.held_message()
             timing.extra.update(verdict="deny", error=error)
-            self._finish_timing(timing)
+            self.timings.append(timing)
             self.confirmed.append(f"{cmd.as_written} (error: {error})")
             self.killswitch.trigger("screen capture paused")
             return
@@ -646,8 +642,6 @@ class SessionBrain(Brain):
         preview = await self._begin_attempt(cmd, timing, frame)
         try:
             if self._stopping():
-                if assessment is not None:
-                    assessment.cancel()
                 self._skip_stopped(cmd, timing)
             else:
                 await super()._dispatch_checked(cmd, timing, frame, assessment, plan)
@@ -708,18 +702,7 @@ class SessionBrain(Brain):
                 self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):
-        c = timing.clocks()
-        await self.executor.s.emit(
-            "clock.report",
-            cmd_id=timing.extra["cmd_id"],
-            obs=c["observation"],
-            net=c["transport"],
-            inf=c["inference"],
-            line=c["line"],
-            disp=c["dispatch"],
-            app=c["app_response"],
-            fb=c["feedback"],
-        )
+        await self.executor.s.emit("clock.report", cmd_id=timing.extra["cmd_id"], **timing.report())
 
     def _clock_changed(self, timing):
         if cmd_id := timing.extra.get("cmd_id"):  # a refusal before preview has no Mac clock
@@ -728,8 +711,12 @@ class SessionBrain(Brain):
     async def report_updates(self):
         """Send only changed clocks in command order. A later frame may arrive during emit."""
         for cmd_id in sorted(self._clock_updates):
-            await self.report(self._clock_updates[cmd_id])
-            del self._clock_updates[cmd_id]
+            timing = self._clock_updates.pop(cmd_id)
+            try:
+                await self.report(timing)
+            except BaseException:
+                self._clock_updates.setdefault(cmd_id, timing)
+                raise
 
     async def _turn(self, turn, ready=None):
         s = self.executor.s
@@ -792,8 +779,7 @@ class SessionBrain(Brain):
                                 step = latest
                         elif cmd.verb in ("move", "scroll"):
                             self.table = self.elements.for_frame(self.ring.newest() or frame)
-                    t = self.clock.now()
-                    timing = ActionTiming(1, i, cmd.raw, step.t, t, t, t, t, label=cmd.summary())
+                    timing = self.direct_timing(cmd, step.t, 1, i)
                     await self._dispatch(cmd, timing, step)
                     if self._stopping() or timing.extra.get("verdict") == "deny" and not timing.extra.get("soft"):
                         break

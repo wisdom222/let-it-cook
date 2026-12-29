@@ -102,6 +102,37 @@ def test_stopping_during_a_direct_preview_does_not_require_a_completed_line(tmp_
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("when", ["computer.safety.started", "computer.label.updated", "computer.commands"])
+def test_direct_input_stays_cancelled_if_a_mac_callback_returns_late(tmp_path, monkeypatch, when):
+    from test_routines import app
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            brain = client.session.brain()
+            emit = client.session.emit
+            pending = asyncio.Event()
+
+            async def slow(kind, **data):
+                await emit(kind, **data)
+                if kind == when and not pending.is_set():
+                    pending.set()
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        pass
+
+            client.session.emit = slow
+            async with asyncio.timeout(2):
+                job = asyncio.create_task(brain.raw(["click 4 6", "press tab"]))
+                await pending.wait()
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+            assert client.lines == (["click 4 6"] if when == "computer.commands" else [])
+            assert job.cancelled() and not client.session.pending
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("line", ["box 1 1 6 6 @old keep", "box 1 1 6 6 @old", "erase @old", "clear"])
 def test_failed_redraw_keeps_existing_marks(tmp_path, monkeypatch, line):
     from test_routines import app

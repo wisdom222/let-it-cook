@@ -383,6 +383,43 @@ def test_pre_input_frame_cannot_confirm_or_retry_an_action(action, claim):
     assert result.status == "unverified" and "before" in result.error and result.verified_p is None
 
 
+def test_mac_clock_report_preserves_an_update_that_arrives_while_sending():
+    from letitcook.clock import ActionTiming
+
+    async def run():
+        async with client("background") as (_, session):
+            brain = session.brain(model=FakeProvider())
+            t = ActionTiming(1, 2, 'type "private"', 0, 0.1, 0.15, 0.18, 0.2, 0.5, 0.52, extra={"cmd_id": "a"})
+            assert t.format() == "obs=100 net=50 inf=30 line=20 disp=300 app=20 fb=- total=500 ms"
+            sent = []
+
+            async def emit(kind, **data):
+                assert kind == "clock.report"
+                sent.append(data)
+                if len(sent) == 1:
+                    t.feedback_t = 0.63
+                    brain._clock_changed(t)
+
+            session.emit = emit
+            brain._clock_changed(t)
+            await brain.report_updates()
+            await brain.report_updates()
+            want = dict(cmd_id="a", obs=100, net=50, inf=30, line=20, disp=300, app=20, fb=None)
+            assert sent == [want, dict(want, fb=110)]
+            assert not brain._clock_updates and "private" not in str(t.to_dict())
+            brain._clock_changed(t)
+
+            async def interrupted(*args, **kwargs):
+                raise asyncio.CancelledError
+
+            session.emit = interrupted
+            with pytest.raises(asyncio.CancelledError):
+                await brain.report_updates()
+            assert brain._clock_updates == {"a": t}
+
+    asyncio.run(run())
+
+
 def test_mac_gets_only_new_clocks_and_feedback_stays_with_the_capture():
     async def run(restart):
         from letitcook.clock import ActionTiming

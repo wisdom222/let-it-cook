@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from ..brain.loop import RunResult
-from ..clock import ActionTiming
 from ..instant import visible_control
 from ..tasks.routines import Routine
 from .dispatch import recoverable
@@ -120,8 +119,7 @@ async def _replay(brain, routine: Routine, strict: bool) -> RunResult | str:
                     if not brain.executor.search:
                         return RunResult("stopped", "The controls changed. Nothing was submitted.")
         brain.table = table
-        now = brain.clock.now()
-        timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
+        timing = brain.direct_timing(cmd, frame.t, 1, index)
         await brain._dispatch(cmd, timing, frame)
         if brain.ring.blocked(generation):
             return RunResult("stopped", "Screen capture paused during the routine")

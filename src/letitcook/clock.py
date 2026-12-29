@@ -22,7 +22,17 @@ import re
 import time
 from dataclasses import dataclass, field
 
-CLOCKS = ("observation", "transport", "inference", "dispatch", "app_response", "feedback")
+COLUMNS = dict(
+    obs="observation",
+    net="transport",
+    inf="inference",
+    line="line",
+    disp="dispatch",
+    app="app_response",
+    fb="feedback",
+    total="total",
+)
+CLOCKS = tuple(v for k, v in COLUMNS.items() if k not in ("line", "total"))
 
 
 class SessionClock:
@@ -53,7 +63,7 @@ def replay_line(line: str) -> str:
     return "type" if re.match(r"(?i)[^a-z_]*(?:write|type|el_type)\b", line) else line
 
 
-@dataclass
+@dataclass(slots=True)
 class ActionTiming:
     """Session-clock marks (seconds) for one command. Derived ms via clocks()."""
 
@@ -75,45 +85,31 @@ class ActionTiming:
         if self.label is None:
             self.label = replay_line(self.command or "")
 
-    def clocks(self) -> dict[str, float | None]:
+    def report(self) -> dict[str, float | None]:
         headers = self.headers_t if self.headers_t is not None else self.request_t
-        return {
-            "observation": ms(self.frame_t, self.request_t),
-            "transport": ms(self.request_t, self.headers_t),
-            "inference": ms(headers, self.line_start_t),
-            "dispatch": ms(self.line_done_t, self.dispatched_t),
-            "app_response": ms(self.dispatched_t, self.app_response_t),
-            "feedback": ms(self.app_response_t, self.feedback_t),
-            "line": ms(self.line_start_t, self.line_done_t),
-            "total": ms(self.frame_t, self.dispatched_t),
-        }
+        return dict(
+            obs=ms(self.frame_t, self.request_t),
+            net=ms(self.request_t, self.headers_t),
+            inf=ms(headers, self.line_start_t),
+            line=ms(self.line_start_t, self.line_done_t),
+            disp=ms(self.line_done_t, self.dispatched_t),
+            app=ms(self.dispatched_t, self.app_response_t),
+            fb=ms(self.app_response_t, self.feedback_t),
+        )
+
+    def clocks(self) -> dict[str, float | None]:
+        return {COLUMNS[key]: v for key, v in self.report().items()} | {"total": ms(self.frame_t, self.dispatched_t)}
+
+    def cells(self) -> dict[str, str]:
+        values = self.clocks()
+        return {k: "-" if (v := values[name]) is None else f"{v:.0f}" for k, name in COLUMNS.items()}
 
     def format(self) -> str:
-        c = self.clocks()
-
-        def f(name: str, short: str) -> str:
-            v = c[name]
-            return f"{short}={'-' if v is None else f'{v:.0f}'}"
-
-        return (
-            " ".join(
-                [
-                    f("observation", "obs"),
-                    f("transport", "net"),
-                    f("inference", "inf"),
-                    f("line", "line"),
-                    f("dispatch", "disp"),
-                    f("app_response", "app"),
-                    f("feedback", "fb"),
-                    f("total", "total"),
-                ]
-            )
-            + " ms"
-        )
+        return " ".join(f"{k}={v}" for k, v in self.cells().items()) + " ms"
 
     def to_dict(self) -> dict:
         # Keep the exact command and client error in memory for the executor only.
-        row = vars(self).copy()
-        row["command"] = row.pop("label")
+        row = {k: getattr(self, k) for k in self.__slots__ if k not in ("command", "label", "extra")}
+        row["command"] = self.label
         row["extra"] = {k: v for k, v in self.extra.items() if k != "error"}
         return dict(row, clocks=self.clocks())

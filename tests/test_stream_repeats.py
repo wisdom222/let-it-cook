@@ -19,6 +19,157 @@ def _typed(backend):
     return [e.text for e in backend.posted if e.kind == "unicode"]
 
 
+@pytest.mark.parametrize("end", ["deny", "error", "cancel", "finish"])
+def test_long_plan_keeps_only_a_few_checks_in_flight(end):
+    from letitcook.safety.gate import Verdict
+
+    async def check():
+        lines = [f"click {i} 5" for i in range(1, 161)]
+        brain, provider, backend, _ = _live("\n".join([*lines, ""]), max_turns=1)
+        provider.chunk = 100_000
+        active, checked, peak = set(), [], []
+        ready = asyncio.Event()
+
+        async def assess(cmd, *args, **kwargs):
+            checked.append(cmd.raw)
+            active.add(cmd.raw)
+            peak.append(len(active))
+            if len(active) >= 2:
+                ready.set()
+            try:
+                await ready.wait()
+                await asyncio.sleep(0)
+                if end == "error":
+                    raise RuntimeError("gate unavailable")
+                if end == "cancel":
+                    await asyncio.Future()
+                return Verdict("deny" if end == "deny" else "allow", "test")
+            finally:
+                active.remove(cmd.raw)
+
+        brain.gate.assess = assess
+        async with asyncio.timeout(3):
+            job = asyncio.create_task(brain.run("Select rows"))
+            if end == "cancel":
+                await ready.wait()
+                job.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            else:
+                result = await job
+                if end == "finish":
+                    assert checked == [t.command for t in result.timings] == lines
+                else:
+                    assert result.status == ("stopped" if end == "deny" else "error")
+        assert 2 <= max(peak) <= 12
+        assert not active and not brain._reads and asyncio.all_tasks() == {asyncio.current_task()}
+        if end != "finish":
+            assert len(checked) <= 12 and not backend.posted
+
+    asyncio.run(check())
+
+
+def test_a_freed_preflight_slot_cannot_restart_checks_after_a_stop():
+    from letitcook.safety.gate import Verdict
+
+    brain, provider, backend, _ = _live("click 3 5\n" * 60, max_turns=1)
+    provider.chunk = 4096
+    started = []
+
+    async def assess(cmd, *args, **kwargs):
+        started.append(brain._stopping())
+        return Verdict("deny" if cmd.index == 1 else "allow", "test")
+
+    brain.gate.assess = assess
+    result = asyncio.run(brain.run("Select rows"))
+    assert result.status == "stopped" and _clicks(backend) == 1
+    assert started and not any(started)
+
+
+@pytest.mark.parametrize("size", [1, 40])
+@pytest.mark.parametrize("owner", ["takeover", "cancel", "both"])
+def test_takeover_during_slow_risk_checks_releases_the_whole_batch(size, owner):
+    async def check():
+        brain, provider, backend, _ = _live("click 3 5\n" * size, max_turns=1)
+        provider.chunk = 4096
+        active = set()
+
+        async def slow(cmd, *args, **kwargs):
+            active.add(cmd.index)
+            try:
+                await asyncio.Future()
+            finally:
+                active.remove(cmd.index)
+
+        brain.gate.assess = slow
+        async with asyncio.timeout(1):
+            job = asyncio.create_task(brain.run("Pick a row"))
+            while not active:
+                await asyncio.sleep(0)
+            if owner != "cancel":
+                brain.interrupt("user takeover")
+            if owner != "takeover":
+                job.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            else:
+                assert (await job).status != "done"
+        assert not active and not brain._reads and not backend.posted
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("line", ["click 3 5", "move 3 5"])
+def test_parent_cancel_is_visible_before_the_blocked_reader_can_run(line):
+    async def run():
+        brain, provider, backend, _ = _live((line + "\n") * 40, max_turns=1)
+        provider.chunk = 4096
+        assess, execute = brain.gate.assess, brain.executor.execute
+        late = []
+
+        async def score(*args, **kwargs):
+            if job.cancelling():
+                late.append("check")
+            return await assess(*args, **kwargs)
+
+        async def send(cmd, frame):
+            if job.cancelling():
+                late.append("send")
+            result = await execute(cmd, frame)
+            job.cancel()  # reader is full and will observe this on the next loop cycle
+            return result
+
+        brain.executor.execute = send
+        brain.gate.assess = score
+        job = asyncio.create_task(brain.run("Pick a row"))
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert backend.posted and not late
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("first", ['done "ready"', "click 99999 1"])
+def test_stream_parser_skips_the_tail_after_done_or_rejection(monkeypatch, first, split):
+    from letitcook.commands import LineParser
+
+    text = first + "\n" + 'type "discarded"\n' * 250
+    brain, provider, backend, _ = _live(text, max_turns=1, verify_done=False)
+    provider.chunk = len(first) + 1 if split else len(text)
+    seen, parse = [], LineParser._line
+
+    def watch(parser, line):
+        seen.append(line)
+        return parse(parser, line)
+
+    monkeypatch.setattr(LineParser, "_line", watch)
+    result = asyncio.run(brain.run("review"))
+    assert result.status == ("done" if first.startswith("done") else "max_turns")
+    assert not backend.posted and seen == [first]
+
+
 @pytest.mark.parametrize("seed", range(8))
 def test_draft_actions_never_reach_the_executor_even_on_reconnect(seed):
     plan = '<think>\nclick 2 3\ntype "CANARY"\npress return\ndone "wrong"\n</think>type "ok"\ndone "ready"\n'

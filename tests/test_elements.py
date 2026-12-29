@@ -189,6 +189,8 @@ def test_never_toggle_again_to_recover_a_setting(case, presses, ok):
     result = asyncio.run(brain.run("Turn on Show hints"))
     assert len(sent) == presses
     assert result.status == ("done" if ok else "unverified")
+    if case in ("already", "double", "click again", "pixel", "already pixel", "mixed", "inexact"):
+        assert sum("risk" in c["questions"] for c in brain.decider.calls) == presses
     if case in ("same picture", "weak") or "implicit" in case:
         assert len(planner.calls) == 1
 

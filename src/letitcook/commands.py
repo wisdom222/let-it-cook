@@ -626,13 +626,27 @@ class LineParser:
         return "".join(self._parts)
 
     def feed(self, chunk: str) -> list[Parsed]:
+        return list(self.lines(chunk))
+
+    def lines(self, chunk: str):
+        """Let a streaming caller stop at a terminal line, even inside a large chunk."""
         if "\n" not in chunk:
             self._parts.append(chunk)
-            return []
-        lines = chunk.split("\n")
-        lines[0] = self.buffer + lines[0]
-        self._parts = [lines.pop()]
-        return [p for line in lines if (p := self._line(line)) is not None]
+            return ()
+        return self._complete(chunk)
+
+    def _complete(self, chunk: str):
+        start = 0
+        while (end := chunk.find("\n", start)) >= 0:
+            line = chunk[start:end]
+            if self._parts:
+                line = self.buffer + line
+                self._parts.clear()
+            if parsed := self._line(line):
+                yield parsed
+            start = end + 1
+        if start < len(chunk):
+            self._parts.append(chunk[start:])
 
     def flush(self) -> list[Parsed]:
         line, self._parts = self.buffer, []

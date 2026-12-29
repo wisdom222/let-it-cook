@@ -14,7 +14,7 @@ import re
 import sys
 import time
 from collections import deque
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Callable, NamedTuple, TextIO
 
@@ -24,9 +24,10 @@ from ..act.focus import MacFrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..capture.gate import zooms
 from ..capture.ring import FrameRing, InputMark
-from ..clock import ActionTiming, SessionClock
+from ..clock import COLUMNS, ActionTiming, SessionClock
 from .. import draw, instant
 from ..commands import (
+    ACT_LINE_LIMIT,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -278,10 +279,6 @@ class Printer:
         self.out.flush()
 
 
-def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
-    return None if mono is None else clock.from_mono(mono)
-
-
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -393,6 +390,7 @@ class Brain:
         self._inspect_view = None
         self._boxes: dict[tuple[int, int, int, int], None] = {}
         self.interrupted = asyncio.Event()
+        self._owner: asyncio.Task | None = None
         self._reads: set[asyncio.Timeout] = set()
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
@@ -602,18 +600,16 @@ class Brain:
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
             self._planned_held.discard("mouse")
 
-    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+    def _refuse(self, cmd: Command, timing: ActionTiming) -> None:
         self._not_run(cmd)
-        if assessment is not None:
-            assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
+        self.timings.append(timing)
         if self.cfg.guide:
             mode, reason = "guide", "guide mode never acts"
             hint = "Guide mode never acts. Show it with point, circle or arrow and let the user do it."
         elif self._refused_turn:
             self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
-            self._finish_timing(timing)
             return
         else:
             self._refused_turn = True  # Never accept done for a plan we could not run.
@@ -639,9 +635,8 @@ class Brain:
         self.feedback.append(f"{cmd.as_written} refused: {hint}")
         self.print(f"  REFUSED {cmd.summary()}: {mode} mode")
         self._log(f"{mode}_refused", line=cmd.summary())
-        self._finish_timing(timing)
 
-    def _skip_drawing(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def _skip_drawing(self, cmd: Command, timing: ActionTiming) -> bool:
         """Count limits once, in command order, before a preview or an action."""
         if why := self._stroke_limit(cmd):
             self._not_run(cmd)
@@ -663,11 +658,9 @@ class Brain:
             self._log("draw_refused", line=cmd.summary(), reason=why)
         else:
             return False
-        if assessment is not None:
-            assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra.update(verdict="deny", soft=True)
-        self._finish_timing(timing)
+        self.timings.append(timing)
         return True
 
     def _stroke_limit(self, cmd: Command) -> str | None:
@@ -852,8 +845,7 @@ class Brain:
             for key in (["mouse"] if self._held_at is not None else []) + sorted(held):
                 name = {",": "comma", "`": "grave"}.get(key, key)
                 release = parse_line(f"release {name}")
-                now = self.clock.now()
-                timing = ActionTiming(0, 0, f"release {name}  [{why}]", frame.t, now, now, now, now)
+                timing = self.direct_timing(release, frame.t, 0, 0, why)
                 if key == "mouse":
                     await self._release_where_pressed(release, timing, frame)
                 else:
@@ -901,10 +893,7 @@ class Brain:
         for c in (back, release):
             done = asyncio.get_running_loop().create_future()
             done.set_result(Verdict("allow", "release where pressed (the release was refused)"))
-            now = self.clock.now()
-            t = ActionTiming(
-                timing.turn, timing.index, f"{c.raw}  [release where pressed]", timing.frame_t, now, now, now, now
-            )
+            t = self.direct_timing(c, timing.frame_t, timing.turn, timing.index, "release where pressed")
             self._moving_back = c is back  # stays set if the move stalls and is cancelled
             await self._dispatch(c, t, frame, done)
             self._moving_back = False
@@ -942,7 +931,9 @@ class Brain:
     def _stopping(self) -> bool:
         """The kill switch or an interrupt is set, outside the move back and
         release that let go of a held mouse button (those run after a stop)."""
-        return (self.killswitch.stopped or self.interrupted.is_set()) and not self._releasing
+        # A queued dispatcher can run before the owner receives CancelledError.
+        cancelled = self._owner is not None and self._owner.cancelling() > 0
+        return not self._releasing and (cancelled or self.killswitch.stopped or self.interrupted.is_set())
 
     def _skip_stopped(self, cmd: Command, timing: ActionTiming, held: set[str] | None = None) -> None:
         """The run stopped while this line waited for the gate (the decider,
@@ -961,15 +952,26 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
         self.print(f"  SKIPPED {cmd.summary()}: stopped before it was sent")
         self._log("stop_skipped", line=cmd.summary())
-        self._finish_timing(timing)
+        self.timings.append(timing)
 
     async def _begin_attempt(self, cmd: Command, timing: ActionTiming, frame: Frame) -> bool:
         """The app assigns an id per attempt. The CLI has no remote preview."""
         return False
 
-    def _assess(self, cmd: Command, frame: Frame, **plan):
-        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-        return self.gate.assess(cmd, frame, context, **plan)
+    def _risk_context(self) -> str:
+        return f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+
+    async def _assess(self, cmd: Command, frame: Frame, plan: dict, context: str) -> Verdict:
+        if self._stopping():
+            return Verdict("deny", "interrupted")
+        return await self.gate.assess(cmd, frame, context, **plan)
+
+    async def _await_assessment(self, cmd, frame, plan, assessment=None):
+        if assessment is not None and assessment.done():
+            return assessment.result()
+        async with self._reading_plan():
+            return await (assessment or self._assess(cmd, frame, plan, self._risk_context()))
+        return Verdict("deny", "interrupted")
 
     async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
         """gate.finalize. In the CLI the user answers a confirmation at the
@@ -1180,6 +1182,12 @@ class Brain:
                 return front
         return front
 
+    def direct_timing(self, cmd: Command, frame_t, turn, index, note="") -> ActionTiming:
+        """A line without a model stream. Only its summary belongs in diagnostics."""
+        now = self.clock.now()
+        line = f"{cmd.raw}  [{note}]" if note else cmd.raw
+        return ActionTiming(turn, index, line, frame_t, now, now, now, now, label=cmd.summary())
+
     async def _dispatch(
         self,
         cmd: Command,
@@ -1195,18 +1203,14 @@ class Brain:
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
-            if assessment is not None:
-                assessment.cancel()
             return
         if self.refuses(cmd):
-            self._refuse(cmd, timing, assessment)
+            self._refuse(cmd, timing)
             return
-        if self._skip_drawing(cmd, timing, assessment):
+        if self._skip_drawing(cmd, timing):
             return
         self._turn_verbs.add(cmd.verb)
         if cmd.verb == "point":
-            if assessment is not None:
-                assessment.cancel()  # each returned line comes back through dispatch
             await self._point(cmd, timing, frame)
             return
         await self._dispatch_checked(cmd, timing, frame, assessment, plan)
@@ -1234,8 +1238,6 @@ class Brain:
                 self._checkbox = checkbox
         if repeat:
             self._not_run(cmd)
-            if assessment is not None:
-                assessment.cancel()
             # Close the client's pending check without asking or posting the action.
             await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
             timing.dispatched_t = self.clock.now()
@@ -1247,40 +1249,32 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (skipped: {repeat})")
             self.print(f"  SKIPPED {cmd.summary()}: repeated")
             self._log("repeat_skipped", line=cmd.summary())
-            self._finish_timing(timing)
+            self.timings.append(timing)
             return
         cmd = self._snap(cmd)
-        # A note belongs to the task at dispatch, even if the active task
-        # changes while we wait for the client to accept the command. A CLI
-        # run keeps its notes on its own task (note_task_id).
-        note_task_id: int | None = None
-        if cmd.verb == "note":
-            if self.note_task_id is not None:
-                note_task_id = self.note_task_id
-            else:
-                active = self.tasks.active()
-                note_task_id = active.id if active else None
+        # A note belongs to the CLI's task or the task active before the client replies.
+        note_task_id = self.note_task_id
+        if cmd.verb == "note" and note_task_id is None and (active := self.tasks.active()):
+            note_task_id = active.id
         if cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
 
-        if assessment is None:
+        if plan is None and assessment is None:
             plan = self._plan(cmd)
-            assessment = asyncio.create_task(self._assess(cmd, frame, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         held = set(self.gate.held)
         line = self.gate.typed_line, self.gate.typed_overflow
         sending = False
         if mouse and cmd.verb == "hold" and cmd.activation is None:
             # A refused release must be able to move back to the press point.
-            assessment.cancel()
             verdict = Verdict("deny", "hold mouse needs a move or click first, so a refused release can let go safely")
             self.feedback.append(
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            checked = await assessment
+            checked = await self._await_assessment(cmd, frame, plan, assessment)
             # Review the mouse-down first. Releasing it in place completes the same gesture.
             same = cmd.verb == "release" and self._pressed_send and cmd.activation == self._held_at
             if plan and not same and checked.action != "deny":
@@ -1302,7 +1296,7 @@ class Brain:
                 if self._stopping():
                     self._skip_stopped(cmd, timing, held)
                     return
-                again = await self._assess(cmd, frame, allow_fast=False, **(plan or {}))
+                again = await self._await_assessment(cmd, frame, dict(plan or {}, allow_fast=False))
                 verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
             if verdict.fast or retry or verdict.risk is not None:
@@ -1341,10 +1335,9 @@ class Brain:
             if retry or not verdict.fast or res.error != AX_FOCUS_FAILED:
                 break
         uncertain = res.error in UNCERTAIN_ERRORS and (cmd.verb in MUTATING or cmd.verb in ("move", "release"))
-        if checkbox and (not res.error or posted or uncertain):
-            self._checkbox = checkbox
-        if sending and (not res.error or posted or uncertain):
-            self._sent = True
+        if not res.error or posted or uncertain:
+            self._checkbox = checkbox or self._checkbox
+            self._sent |= sending
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if self._moves_focus(cmd):
             self._note_focus_moved()
@@ -1359,12 +1352,9 @@ class Brain:
                 self.tasks.note_for(note_task_id, self.receipt(cmd.args["text"]))
             elif cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.applied(cmd)
-        if mouse and res.error is None:
-            self._held_at = cmd.activation if cmd.verb == "hold" else None
-            self._pressed_send = cmd.verb == "hold" and sending
-        elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
-            self._held_at = None
-            self._pressed_send = False
+            if mouse or cmd.verb == "release" and cmd.args.get("key") == "all":
+                self._held_at = cmd.activation if cmd.verb == "hold" else None
+                self._pressed_send = cmd.verb == "hold" and sending
         if cmd.verb in MUTATING and cmd.verb != "copy" and (res.error is None or posted):
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
@@ -1391,7 +1381,8 @@ class Brain:
             if self.cfg.dry_run and verdict.action == "confirm":
                 status += ", would ask user"
             self.confirmed.append(f"{cmd.as_written} ({status})")
-        self._report(cmd, res.events, verdict, timing)
+        if not self.cfg.app_client:  # Mac sessions send structured clock reports.
+            self._report(res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -1411,13 +1402,13 @@ class Brain:
                 self.delivery_warning = "I couldn't verify the input field. Check the app before continuing."
             self.feedback.append(self.delivery_warning or f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, self.delivery_warning or f"{cmd.verb} failed: {res.error}")
-        self._finish_timing(timing)
+        self.timings.append(timing)
 
     async def _denied(self, cmd, timing, frame, verdict) -> None:
         timing.dispatched_t = self.clock.now()
         self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
         self.print(f"  DENIED {cmd.summary()}: {self.receipt(verdict.reason)}")
-        self._finish_timing(timing)
+        self.timings.append(timing)
         lets_go = cmd.verb == "release" and (
             cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and self._held_at is not None)
         )
@@ -1443,7 +1434,7 @@ class Brain:
                 "point is unavailable here: it needs LET_IT_COOK_POINTER and a client with a target app. "
                 "Use click/move/scroll lines instead."
             )
-            self._finish_timing(timing)
+            self.timings.append(timing)
             return
         sub_index = 0
 
@@ -1459,10 +1450,7 @@ class Brain:
             if not isinstance(sub, Command) or sub.verb == "point":
                 return False
             sub_index += 1
-            now = self.clock.now()
-            t = ActionTiming(
-                timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now, label=sub.summary()
-            )
+            t = self.direct_timing(sub, f.t, timing.turn, timing.index, f"point {sub_index}")
             self.print(f"  point -> {sub.summary()}")
             try:
                 await self._dispatch(sub, t, f)
@@ -1505,22 +1493,18 @@ class Brain:
             first_press_ms=result.first_press_ms,
         )
         self.last_point = result
-        self._finish_timing(timing)
+        self.timings.append(timing)
 
-    def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
+    def _report(self, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
         if verdict.fast or verdict.action == "confirm":
             gate += f" [{self.receipt(verdict.reason)}]"
-        evs = " ".join(e.describe() for e in events if e.kind != "sleep")
-        if self.cfg.show_events and evs:
+        if self.cfg.show_events and (evs := " ".join(e.describe() for e in events if e.kind != "sleep")):
             prefix = "would post" if self.cfg.dry_run else "posted"
             self.print(f"  {prefix}: {evs}")
         self.print(f"  gate: {gate} | {timing.format()}")
-
-    def _finish_timing(self, timing: ActionTiming) -> None:
-        self.timings.append(timing)
 
     def _task_cmd(self, cmd: Command) -> None:
         op = cmd.args["op"]
@@ -1663,7 +1647,7 @@ class Brain:
         )
 
     def _end_reads(self) -> None:
-        # Wake the planner and any overlapping verifier. Never cancel dispatch
+        # Wake the planner, risk checks and verifier. Never cancel dispatch
         # while waiting for a Mac acknowledgement or moving a drag back.
         for limit in self._reads:
             if limit.when() is None:
@@ -1772,6 +1756,11 @@ class Brain:
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
+        # Keep at most one direct batch under review, including the line waiting for approval.
+        slots = asyncio.Semaphore(ACT_LINE_LIMIT)
+        # The checkbox guard needs ordered dispatch before any risk request.
+        preflight = not self.cfg.guide and not self._checkbox and not instant.requested_checkbox(task, table)
+        assessments = set()
         n_cmds = 0
 
         async def dispatcher() -> None:
@@ -1779,13 +1768,20 @@ class Brain:
                 while item := await queue.get():
                     cmd, timing, assessment, plan = item
                     await self._dispatch(cmd, timing, frame, assessment, plan)
+                    if assessment is not None:
+                        if not assessment.done():
+                            await _cancel(assessment)
+                        elif not assessment.cancelled():
+                            assessment.exception()  # collect failures even if the action was skipped
+                        assessments.remove(assessment)
                     if self._stopping() or self._refused_turn or self._stroke_capped:
                         self._end_reads()
+                    else:
+                        slots.release()
             except BaseException:
                 self._end_reads()  # dispatcher errors also stop the provider
                 raise
 
-        assessments = []
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
@@ -1816,13 +1812,11 @@ class Brain:
         line_start: float | None = None
         stopped = broken = done_queued = False
 
-        def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, broken
-            pt = getattr(self.provider, "timing", None)
-            headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+        async def handle(parsed, now: float) -> None:
+            nonlocal n_cmds, done_queued, broken, stopped, preflight
+            headers = getattr(getattr(self.provider, "timing", None), "headers_at", None)
+            headers_t = self.clock.from_mono(headers) if headers is not None else None
             for p in parsed:
-                if done_queued:
-                    return
                 if isinstance(p, Rejected):
                     # A later Return may submit the old field value. Keep only the valid prefix.
                     broken = True
@@ -1834,6 +1828,11 @@ class Brain:
                     self.feedback.append(f"rejected {name!r}: {reason}. The rest did not run. Check the new screen.")
                     self._log("rejected", raw=name, reason=reason)
                     return
+                await slots.acquire()
+                # An earlier dispatch may have released a slot just before Stop.
+                if reading.when() is not None or self._stopping():
+                    stopped = True
+                    return
                 n_cmds += 1
                 t = ActionTiming(
                     turn=turn,
@@ -1843,16 +1842,21 @@ class Brain:
                     frame_t=obs_t,
                     request_t=request_t,
                     headers_t=headers_t,
-                    line_start_t=ls if ls is not None else now,
+                    line_start_t=line_start if line_start is not None else now,
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {t.label}")
                 plan = self._plan(p)
-                assessment = asyncio.create_task(self._assess(p, frame, **plan))
-                assessments.append(assessment)
+                assessment = None
+                if preflight and self.refuses(p):
+                    preflight = False  # Leave the rest to ordered dispatch.
+                if preflight and self.gate.needs_risk_check(p, plan["held"]):
+                    assessment = asyncio.create_task(self._assess(p, frame, plan, self._risk_context()))
+                    assessments.add(assessment)
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":
                     done_queued = True
+                    return
 
         guard, eof = StreamGuard(), object()
         reader = asyncio.current_task()
@@ -1908,10 +1912,10 @@ class Brain:
                             broken = True
                             self._log("stream_gap", turn=turn, waiting=guard.missing)
                             self.feedback.append("Part of the reply was lost. Lines after the gap did not run.")
-                        elif not guard.text.strip():
+                        elif not n_cmds and not guard.text.strip():
                             raise ProviderError("the planner returned no text")
-                        else:
-                            handle(parser.flush(), now, line_start)
+                        elif not done_queued:
+                            await handle(parser.flush(), now)
                         break
                     # Each part of the reply once, in order: a repeated or
                     # reordered chunk, or a retried reply, never runs a line twice.
@@ -1925,15 +1929,14 @@ class Brain:
                         )
                         broken = True
                         break
-                    if not chunk:
+                    if not chunk or done_queued:
                         continue
                     if line_start is None and chunk.strip():
                         line_start = now
-                    if parsed := parser.feed(chunk):
-                        handle(parsed, now, line_start)
-                        if broken:
+                    if lines := parser.lines(chunk):
+                        await handle(lines, now)
+                        if broken or stopped:
                             break
-                    if "\n" in chunk:
                         line_start = now if parser.buffer.strip() else None
             stopped |= reading.expired()
             queue.put_nowait(None)
@@ -2323,10 +2326,17 @@ class Brain:
                 self._watchers = self._response = None
                 self._awaiting_feedback.clear()
 
+    @contextmanager
     def acting(self):
-        """The acting lock when this brain posts real input (not Dry-run or
-        Guide); AgentActing when another run holds it."""
-        return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
+        """Keep cancellation visible through late callbacks, even in direct and replay batches."""
+        with nullcontext() if self.cfg.dry_run or self.cfg.guide else acting():
+            self._owner = asyncio.current_task()
+            try:
+                yield
+                if self._owner.cancelling():
+                    raise asyncio.CancelledError
+            finally:
+                self._owner = None
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
@@ -2525,13 +2535,10 @@ class Brain:
 
 
 def timing_table(timings: list[ActionTiming]) -> str:
-    cols = ["observation", "transport", "inference", "line", "dispatch", "app_response", "feedback", "total"]
-    short = ["obs", "net", "inf", "line", "disp", "app", "fb", "total"]
-    head = f"{'#':>5}  {'command':<34}" + "".join(f"{s:>7}" for s in short)
+    head = f"{'#':>5}  {'command':<34}" + "".join(f"{s:>7}" for s in COLUMNS)
     rows = [head, "-" * len(head)]
     for t in timings:
-        c = t.clocks()
-        cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in cols)
+        cells = "".join(f"{v:>7}" for v in t.cells().values())
         cmd = t.label or ""
         if len(cmd) > 34:
             cmd = cmd[:31] + "..."
