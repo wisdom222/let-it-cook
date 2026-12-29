@@ -239,6 +239,7 @@ def scripted(spec: str | None) -> bool:
 class WireSink(Executor):
     live_aim = None
     launch_scope = None
+    checklist = None
 
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
@@ -277,6 +278,8 @@ class WireSink(Executor):
         behind = s.mode == "background" and s.state.get("keys_front") is False and front[1] == old[1]
         if result.opened_app or behind:
             self.key_scope = after
+            if self.checklist and s.same_input(self.checklist.scope, before):
+                self.checklist.scope = after
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -353,6 +356,9 @@ class WireSink(Executor):
             return ExecResult(cmd, error="stale_target")
         # The label can yield long enough for a new display or crop to arrive.
         latest = s.ring.newest()
+        if self.checklist and cmd.verb in MUTATING and cmd.verb != "release" and not self.releasing():
+            if not self.checklist.valid(s, latest):
+                return self._target_changed(cmd)
         if bound or point:
             if latest is None or latest.layout != frame.layout:
                 return ExecResult(cmd, error="stale_target")

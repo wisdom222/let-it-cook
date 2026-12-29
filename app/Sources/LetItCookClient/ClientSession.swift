@@ -1470,7 +1470,12 @@ public final class ClientSession {
             }
             // Keep the protocol label above for cleanup and below for observers.
             let idle = l.label == AgentLabel.listening.rawValue && !microphoneOpen()
-            overlay?.model.setLabel(idle ? AgentLabel.idle.rawValue : l.label, detail: l.detail)
+            // Release input immediately, even while the summary or error stays visible.
+            if idle, let detail = l.detail, !detail.isEmpty {
+                overlay?.model.set(state: .done, text: CompanionNotice.fit(detail, limit: 28))
+            } else if !idle || overlay?.model.state != .error {
+                overlay?.model.setLabel(idle ? AgentLabel.idle.rawValue : l.label, detail: l.detail)
+            }
             events.label(l)
         case let c as CommandsEvent:
             guard !takeoverPending else { return }
@@ -1507,7 +1512,9 @@ public final class ClientSession {
         case let s as SayEvent: say(s.text)
         case let t as TaskUpdated:
             if t.state == "stopped" || t.state == "done" { submittedSearch = nil }
-            if t.runState == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+            if t.runState == "done", let m = overlay?.model, m.state != .error, m.labelText == m.state.word {
+                m.set(state: .done)
+            }
             events.task(t)
         case let q as AXQuery: answerAX(q)
         case let l as LiveState:

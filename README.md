@@ -36,6 +36,18 @@ For app control, open **System Settings → Privacy & Security**. On macOS 26 an
 | `/search` followed by a query | Review the words and choose Wikipedia or paid OpenAI search. Follow numbered links in an OpenAI answer or expand a source to compare the wording. |
 | History | Review actions and timing, clear completed runs or try a previous request in Dry-run. |
 
+**Run a checklist.** With Live off, paste independent requests into the command box and press Return once. Try this in Dry-run first.
+
+```text
+- [x] Open Mail
+- [ ] Open Notes
+- [ ] Open Calendar
+```
+
+The built-in service skips checked items. The buddy shows progress through up to 20 open tasks. You can also start with `Tasks:` or `任务清单：` on its own line and number the requests from 1. Keep conditions and quoted passages together in a single request. Submit pointer actions, routines and `/search` separately.
+
+Each started task gets its own history entry and may use the selected model. A question from the agent, a declined confirmation, a failure or Stop ends the list. Check History before resubmitting unfinished items. Earlier actions can already have taken effect.
+
 In **Settings → General → Idle position**, choose **Follow cursor** or **Top right**. The buddy pauses as you move toward Stop. Pointing and action previews still move it to the target. Hiding the buddy keeps confirmations available. If the display layout changes during a confirmation, the app declines it.
 
 **Drive** needs macOS Input Monitoring or Accessibility for the Esc shortcut. If the app can’t restore the input monitor, Drive stops and disconnects. Check the permission in System Settings → Privacy & Security before reconnecting. In modes that can run without the monitor, use the Stop control if Esc is unavailable. The command-line option `--no-tap` works only in dry-run.

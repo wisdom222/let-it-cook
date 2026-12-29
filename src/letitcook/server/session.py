@@ -45,7 +45,7 @@ from ..redact import error_text, private_text, redact, retainable
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
-from ..tasks import TaskStore
+from ..tasks import TaskStore, checklist
 from ..tasks.routines import SEARCH_TITLE, Recording, Routine
 from ..elements import ElementStore, parse_controls
 from ..types import Frame, Message
@@ -290,6 +290,7 @@ class Session:
         self.audio_issue = None
         self.next_audio_seq = None
         self.job = None
+        self.checklist = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -397,12 +398,14 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, detail=None):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if detail or value != self.status:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            if self.checklist and value in ("Thinking", "Working"):
+                detail = self.checklist.label
+            await self.emit("computer.label.updated", label=value, **({"detail": detail} if detail else {}))
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -930,8 +933,15 @@ class Session:
                     required and (replay or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
-                if not replay and not required and await self.local_memory(d["text"], event.get("id")):
-                    return
+                if not replay and not required:
+                    try:
+                        items = checklist.pending(d["text"])
+                    except ValueError as exc:
+                        return await self.emit("error", code="checklist", message=str(exc))
+                    if items is not None:
+                        return await self.start_list(items, d.get("pointer"))
+                    if await self.local_memory(d["text"], event.get("id")):
+                        return
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
                 await self.start(
@@ -1181,7 +1191,10 @@ class Session:
                 raise
             decision = None  # instant commands can still use the offline check
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        if planning and self.mode in ("background", "drive"):
+        if self.checklist:
+            sink.checklist = self.checklist
+            sink.key_scope = self.checklist.scope
+        elif planning and self.mode in ("background", "drive"):
             sink.key_scope = self.input_scope()  # before scheduling the task or waiting for capture
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
@@ -1219,6 +1232,9 @@ class Session:
             self.draw_notes = []
         if planning:
             b.recall = lambda: self.recall(query, guide)
+        if self.checklist:
+            b._sent = self.checklist.sent
+            b.last_input = self.checklist.mark
         return b
 
     def recall(self, query, guide):
@@ -1373,7 +1389,7 @@ class Session:
             if not task and not self.stopping:
                 await self.label("Listening")
         if task:
-            await self._finish_task(task)
+            return await self._finish_task(task)
 
     def turn_busy(self):
         """True while a planner task or a Live `act` owns the single turn."""
@@ -1421,7 +1437,76 @@ class Session:
         )
         return self.start_instant(SEARCH_TITLE, intent, target=target)
 
-    async def start(
+    async def start_list(self, items, pointer):
+        """Only an original typed request can own a list. Nothing is enqueued for the planner."""
+        self.idle()
+        if not items:
+            return await self.label("Listening", detail="All items checked")
+        if (
+            self.live is not None
+            or self._opening
+            or pointer is not None
+            or any(
+                text.lower().startswith("/search")
+                or is_stop(text)
+                or memory_question(text)
+                or proposed_name(text)
+                or is_repeat(text)
+                or instant.point_question(text)
+                or routines.match(self.routines, text)
+                or ((intent := instant.match(text)) and intent.gesture)
+                for text in items
+            )
+        ):
+            return await self.emit("error", code="checklist", message="Submit special requests one at a time.")
+        self.job = asyncio.create_task(self._run_list(items, self.input_scope()))
+
+    async def _run_list(self, items, scope):
+        progress = self.checklist = checklist.Progress(len(items), scope)
+        summary = None
+        try:
+            for progress.index, text in enumerate(items, 1):
+                await self.label("Thinking", detail=progress.label)
+                if progress.mark and not await self.next_view(progress.mark, controls=bool(self.target_app)):
+                    raise instant.Unverified("Check the screen before continuing.")
+                if self.stopping or asyncio.current_task().cancelling():
+                    return
+                if self.live or self._opening or routines.match(self.routines, text):
+                    raise instant.InstantError("Submit special requests one at a time.")
+                if self.held or self.state.get("held") or self.frame_hold() or self.guard_tripped():
+                    raise instant.TargetChanged()
+                if not progress.valid(self, self.ring.visible()):
+                    raise instant.TargetChanged()
+                progress.scope = self.input_scope()
+                step = await self._prepare(text, user=True)
+                if step is None:
+                    return
+                task, work = step
+                if not await work or task.id in self.stopped:
+                    break
+            else:
+                title = "Dry-run" if self.mode == "dry-run" else "Done"
+                summary = f"{title} · {progress.total} of {progress.total}"
+        except (instant.InstantError, MissingKey) as exc:
+            await self.emit("error", code="checklist", message=str(exc))
+        except Exception:
+            await self.emit("error", code="checklist", message=f"Stopped at task {progress.index}. Check the app.")
+        finally:
+            self.checklist = None
+            if not self.stopping:
+                await self.label("Listening", detail=summary)
+
+    def _schedule(self, step):
+        if step is not None:
+            task, work = step
+            self.job = asyncio.create_task(work)
+            return self.describe(task)
+
+    async def start(self, text, **options):
+        self.idle()
+        return self._schedule(await self._prepare(text, **options))
+
+    async def _prepare(
         self,
         text,
         mode=None,
@@ -1437,7 +1522,6 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
-        self.idle()
         if not text.strip():
             raise ValueError("empty task")
         if text == SEARCH_TITLE:
@@ -1517,7 +1601,7 @@ class Session:
                         if table is not None and table is not self.current_table(pending=True):
                             raise instant.TargetChanged()
                     self.validate_mode(mode)
-                return self.start_instant(text, intent, mode, decider, user=user, point=point, target=target)
+                return self._instant(text, intent, mode, decider, user=user, point=point, target=target)
         if not routine and user and mode in ("background", "drive") and is_repeat(text):
             # A saved title can help answer a question. It is not proof of
             # what just ran, particularly after a reconnect or an interruption.
@@ -1538,8 +1622,7 @@ class Session:
         if question or pointed:
             self.break_continuity()
             t = self._begin_task(text, user, key)
-            self.job = asyncio.create_task(self.read_answer(text, task=t, pointed=pointed))
-            return self.describe(t)
+            return t, self.read_answer(text, task=t, pointed=pointed)
         try:
             b = self.brain(
                 provider,
@@ -1573,8 +1656,7 @@ class Session:
             b.pointed = locate
         self._turn_until = self._memory_until = math.inf
         self._skip_history = not (self.memory or b.cfg.guide)
-        self.job = asyncio.create_task(self.plan(b, t, routine, local_plan))
-        return self.describe(t)
+        return t, self.plan(b, t, routine, local_plan)
 
     def note_frames_held(self, reason):
         """Revoke visible frames before any work that can yield or fail."""
@@ -1596,13 +1678,15 @@ class Session:
         if self.live:
             self.live.refs.clear()
         # Stop an active upload or review. Requests waiting for a first frame can still wait.
-        if visible and (self.planning or self.reading_point) and self.job and not self.job.cancelling():
+        uses_screen = self.planning or self.reading_point or self.checklist
+        if visible and uses_screen and self.job and not self.job.cancelling():
             note = "Screen sharing paused. Check the app before trying again."
             if self.planning:
                 self.planning.killswitch.trigger(note)
             if self.job is not asyncio.current_task():  # inline dispatch observes the stop directly
                 self.job.cancel()
-            self.tasks.note(note, self.current)
+            if self.current is not None:
+                self.tasks.note(note, self.current)
 
     def frame_hold(self, frame=None):
         if self.frames_held or not self.ring.generation:
@@ -1653,10 +1737,17 @@ class Session:
         self.current = t.id
         return t
 
-    async def _finish_task(self, t, candidate=None):
+    async def _finish_task(self, t, candidate=None, brain=None):
         self.tasks.done(t.id)
         self.current = None
+        # A History edit during publication cannot turn a failure into permission to continue.
+        completed = t.id not in self.stopped and t.id not in self.asked
         await self.publish_tasks(t.id, candidate)
+        if self.checklist:
+            if brain and not brain.cfg.dry_run:
+                self.checklist.sent |= brain._sent
+                self.checklist.mark = brain.last_input
+            return completed
         await self.label("Listening")
 
     async def _cancelled_job(self, t):
@@ -1745,7 +1836,7 @@ class Session:
             await self._task_error(t, exc)
         if t.id in self.stopped or routine_only:
             self.break_continuity()
-        await self._finish_task(t, candidate)
+        return await self._finish_task(t, candidate, b)
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
@@ -1871,7 +1962,10 @@ class Session:
             raise instant.Unverified("Scroll sent. No new screen frame arrived to verify it.")
         raise instant.Unverified("Scroll sent. No movement verified here. Point at the area to scroll.")
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False, point=None, target=None):
+    def start_instant(self, text, intent, **options):
+        return self._schedule(self._instant(text, intent, **options))
+
+    def _instant(self, text, intent, mode=None, decider=None, user=False, point=None, target=None):
         """Run an instant command as a task of its own (src/letitcook/instant.py)."""
         self.mode = mode or self.mode
         learn = len(intent.controls) == 2 and user and self.mode in ("background", "drive") and self.query_templates
@@ -1891,8 +1985,7 @@ class Session:
             target = self.instant_target(point)
         bound = self.elements.latest if intent.table else None
         binding = bound, self.table_layout(bound)
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, point, target, binding))
-        return self.describe(t)
+        return t, self.run_instant(t, intent, decider, point, target, binding)
 
     async def run_instant(self, t, intent, decider, point, target, binding):
         """The matched lines go through the same safety gate, mode checks and
@@ -2020,7 +2113,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
-        await self._finish_task(t, candidate)
+        return await self._finish_task(t, candidate, b)
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
@@ -2059,6 +2152,9 @@ class Session:
         self._live_request = request_id
         self._live_generation += 1  # A refusal also supersedes a previous disconnect.
         spec = provider or cfg.live_provider
+        if self.checklist:
+            await self._live_state(False, spec, error="Stop the checklist before starting Live.")
+            raise LiveStartError("checklist in progress")
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:

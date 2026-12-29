@@ -237,7 +237,7 @@
       },
       "if": {"required": ["search_term"]},
       "then": {"required": ["routine_only"], "properties": {"routine_only": {"const": true}}, "maxProperties": 3},
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "run example", "routine_only": true, "search_term": "Swift UI"}]
+      "examples": [{"text": "show me a dry run"}, {"text": "- [x] Open Mail\n- [ ] Open Notes"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "run example", "routine_only": true, "search_term": "Swift UI"}]
     },
     "RoutineStep": {
       "description": "Resolve a role and label in the live table. A type step uses a reviewed query or a one-based word in a legacy request. A plan step hands off to the normal planner.",
@@ -506,7 +506,7 @@
         "label": {"type": "string", "description": "Listening is the service's resting state. Drop pending commands and release input. Display Listening only while a microphone is open, otherwise show Idle.", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
         "detail": {"type": "string"}
       },
-      "examples": [{"label": "Listening"}]
+      "examples": [{"label": "Listening"}, {"label": "Working", "detail": "Task 2 of 3"}, {"label": "Listening", "detail": "All items checked"}]
     },
     "Commands": {
       "x-events": ["computer.commands"], "x-direction": "brain-to-client", "x-swift": "CommandsEvent",

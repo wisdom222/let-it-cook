@@ -35,6 +35,40 @@ import Testing
         #expect(model.state == .idle && model.labelText.isEmpty)
     }
 
+    @Test func listProgressKeepsTheStopControlAndNeverReplacesReviewText() throws {
+        let s = session()
+        let model = try #require(s.overlay?.model)
+        for state in [BuddyState.thinking, .working] {
+            label(s, state.word, detail: "Task 20 of 20")
+            let item: JSONValue = ["task_id": "1", "title": "Check draft", "state": "done", "outcome": "completed"]
+            s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: item))
+            #expect(model.state == state && model.labelText == "Task 20 of 20")
+            label(s, state.word, detail: "  \n  ")
+            #expect(model.labelText == state.word)
+        }
+        model.requestConfirm(id: "second", summary: "Press Send", countdown: 10)
+        label(s, "Waiting for you", detail: "Task 2 of 3")
+        #expect(model.confirm?.summary == "Press Send" && model.labelText == "Waiting for you")
+        model.answerConfirm(false)
+        label(s, "Paused", detail: "Task 2 of 3")
+        #expect(model.labelText == "Paused")
+    }
+
+    @Test func cleanupLeavesTimeToReadTheReasonForStopping() throws {
+        let s = session()
+        let model = try #require(s.overlay?.model)
+        label(s, "Thinking", detail: "Task 2 of 3")
+        let data: JSONValue = ["code": "checklist", "message": "Check the target app."]
+        s.handle(Envelope(type: EventType.error, ts: 0, data: data))
+        label(s, "Listening")
+        #expect(model.state == .error && model.labelText == "Check the target app.")
+        #expect(model.stateReset != nil && !s.inputUnfinished)
+        label(s, "Thinking")
+        #expect(model.state == .thinking && model.labelText == "Thinking")
+        label(s, "Listening", detail: "All items checked")
+        #expect(model.state == .done && model.labelText == "All items checked")
+    }
+
     @Test func restingLabelWhilePushToTalkIsHeldKeepsListening() throws {
         let s = session()
         let model = try #require(s.overlay?.model)

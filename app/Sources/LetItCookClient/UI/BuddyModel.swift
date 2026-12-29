@@ -156,7 +156,8 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        let progress = s == .thinking || s == .working ? CompanionNotice.fit(detail ?? "", limit: 28) : ""
+        set(state: s, text: progress.isEmpty ? s.word : progress)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
@@ -164,9 +165,11 @@ public final class BuddyModel: ObservableObject {
         if s != state {
             state = s
             lastStateChange = Self.now
-            Announcer.shared.announce("Let it Cook is \(label.isEmpty ? "idle" : label)")
         }
-        if label != labelText { labelText = label }
+        if label != labelText {
+            labelText = label
+            Announcer.shared.announce("Let it Cook, \(label.isEmpty ? "idle" : label)")
+        }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
         stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
